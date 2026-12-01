@@ -80,6 +80,17 @@ that bound (an untrusted length that drives an allocation is itself a V2 DoS fin
    rides the next ceremony build and is labelled until then). An oracle refinement is the auditor's ruling.
 4. When the reproducer stops firing, the replay test says so; move it to `regressions/` and reference the RESP.
 
+### Slow units and timeouts are not findings
+
+libFuzzer also writes `artifacts/<target>/slow-unit-*` and `timeout-*`: inputs the target ran for too long on,
+with **no oracle fired**. They do not belong in `findings/` (the replay gate asserts that every file there still
+fires its oracle) nor in `regressions/` (they would make the gate itself slow). Record the observation where it is
+ruled on and delete the files. On record: the six `dispatch-server` slow units / timeouts of the server run of
+2026-11-24 were the unbounded trusted-descriptor scan (`RESP-r10-fuzzing-p2ii-p2iii-impl-2026-11-25.md` §5,
+C-EXT1-3 / C-EXT1-4), resolved by the R11 derivation cap (`POLICY_TOO_EXPENSIVE`, `DERIVATION_CAP` = 128 000) and
+measured on the T2 node (`deploy/README.md`, 2026-11-25); the artefacts were removed on 2026-12-01 once this entry
+existed. `artifacts/` is gitignored scratch; `scripts/park.sh` reports what is left there.
+
 ## Toolchains
 
 The repo pins `1.92.0` (`rust-toolchain.toml`) for every gate; the replay test runs on it. The libFuzzer
