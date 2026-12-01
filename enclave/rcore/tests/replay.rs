@@ -1578,7 +1578,6 @@ fn override_sees_every_operation_r12() {
     }
     let best = state_of(&blob).chain.best.unwrap();
     assert!(best.height >= act_h && state_of(&blob).pending.is_some(), "due but not yet activated: no op ran");
-    assert!(best.height >= act_h && state_of(&blob).pending.is_some(), "due but not yet activated: no op ran");
     call(op::TEST_RESET_SESSION, &[]);
     let st = status_of(&blob);
     assert!(st.pending.is_none(), "the attested status shows the ACTIVATED policy (status activates a local copy)");
@@ -1610,6 +1609,88 @@ fn override_sees_every_operation_r12() {
     let r = anchor_call(&tpm, &blob, &mk(7, activated_digest));
     assert!(r.ok, "the activated digest — the owner's own authorized loosening — is accepted: {:?}", r.reasons);
     let after = sealed_of(&r);
+    tpm.increment(); // the host increments after persisting the anchored blob (expected = live + 1)
     ops_invariant(&blob, &after, "Anchor (with the activation)");
     assert!(state_of(&after).pending.is_none() && state_of(&after).mandate == looser);
+
+    // --- RESP-r12 (the auditor's optional vector): a due pending-OWNER rotation activated inside the override ---
+    // The rotation pends (ops +1); HEADERS past its activation height never activates; the override activates it
+    // first (REQ-r10-F02), so its signature must be the ROTATED owner's and its policy the post-rotation digest
+    // (`owner_pk` and `pending_owner` are both in the digest).
+    let new_owner = p256_key(0xe9);
+    let mut rot = Message::RotateOwner { enclave_id, nonce: 8, new_owner_pk: new_owner.pk, sig: [0; 64] };
+    owner.sign(&mut rot);
+    let r = fresh_call(&tpm, op::APPLY_MESSAGE, &sealed_with(&after, rot.encode(), None));
+    assert!(r.ok, "the rotation goes pending: {:?}", r.reasons);
+    let pending_rot = sealed_of(&r);
+    tpm.increment();
+    ops_invariant(&after, &pending_rot, "RotateOwner (pending)");
+    let act_h = state_of(&pending_rot).pending_owner.as_ref().expect("pending owner").activation_height;
+    let mut hs = Vec::new();
+    let mut height = state_of(&pending_rot).chain.best.unwrap().height;
+    let mut blob = pending_rot.clone();
+    while height < act_h {
+        let h = mine(&last_hdr, last_hdr.time.checked_add(10).unwrap(), 900u32.checked_add(height).unwrap());
+        hs.push(serialize(&h));
+        last_hdr = h;
+        height = height.checked_add(1).unwrap();
+        if hs.len() == 100 || height == act_h {
+            let r = fresh_call(&tpm, op::HEADERS, &sealed_with(&blob, hs.concat(), None));
+            assert!(r.ok, "headers to {height}: {:?}", r.reasons);
+            let next = proto::HeadersResponse::decode(&r.payload).unwrap().sealed;
+            tpm.increment();
+            ops_invariant(&blob, &next, "HEADERS (towards the rotation's activation)");
+            blob = next;
+            hs.clear();
+        }
+    }
+    let sb = state_of(&blob);
+    assert!(
+        sb.chain.best.unwrap().height >= act_h && sb.pending_owner.is_some() && sb.owner_pk == owner.pk,
+        "due but not yet rotated: no op ran"
+    );
+    call(op::TEST_RESET_SESSION, &[]);
+    let st = status_of(&blob);
+    let rotated_digest = st.policy_digest;
+    let pre_rotation_digest = sb.policy_digest();
+    assert_ne!(rotated_digest, pre_rotation_digest, "the rotation moves the digest (owner_pk, pending_owner)");
+    let anchor_for = |policy: [u8; 32]| Message::Anchor {
+        enclave_id,
+        nonce: 9,
+        boot_challenge: st.boot_challenge,
+        ak_pk: tpm.ak.pk,
+        nv_name: tpm.name,
+        counter: tpm.counter,
+        seq_seen: 1,
+        ops_seen: sb.ops,
+        expected_policy: policy,
+        sig: [0; 64],
+    };
+    // the OLD owner's signature over the right digest: the rotation activates first, the signature no longer verifies
+    let mut a = anchor_for(rotated_digest);
+    owner.sign(&mut a);
+    let r = anchor_call(&tpm, &blob, &a);
+    assert!(
+        !r.ok && r.reasons != vec!["ARM_POLICY_MISMATCH"],
+        "the old owner's signature is refused once the rotation is due (not a policy mismatch): {:?}",
+        r.reasons
+    );
+    // the NEW owner's signature over the pre-rotation digest: the policy check refuses
+    let mut a = anchor_for(pre_rotation_digest);
+    new_owner.sign(&mut a);
+    let r = anchor_call(&tpm, &blob, &a);
+    assert!(
+        !r.ok && r.reasons == vec!["ARM_POLICY_MISMATCH"],
+        "the pre-rotation digest is refused once due: {:?}",
+        r.reasons
+    );
+    // the NEW owner's signature over the post-rotation digest: accepted, the key rotated inside the override
+    let mut a = anchor_for(rotated_digest);
+    new_owner.sign(&mut a);
+    let r = anchor_call(&tpm, &blob, &a);
+    assert!(r.ok, "the rotated owner's override with the post-rotation digest is accepted: {:?}", r.reasons);
+    let done = sealed_of(&r);
+    ops_invariant(&blob, &done, "Anchor (with the rotation)");
+    let sd = state_of(&done);
+    assert!(sd.pending_owner.is_none() && sd.owner_pk == new_owner.pk, "the owner key rotated inside the override");
 }

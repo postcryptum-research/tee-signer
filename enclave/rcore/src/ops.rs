@@ -303,7 +303,8 @@ fn anchor_live_counter(s: &State, msg: &Message) -> Result<u64, signer_core::rea
 /// state leaves with `expected + 1` — the host increments the counter after persisting the blob — and,
 /// when `advance_ops` (every op but `HEADERS`, `OPS_ADVANCES`), the operation count moves by one, here
 /// and nowhere else. A count that cannot advance refuses the seal (`OVERFLOW`): never wrapped, never
-/// saturated.
+/// saturated. **Any new sealing op must route through here and be added to `OPS_ADVANCES`** (RESP-r12 note b):
+/// the table and `ops_table_is_complete` are the record of the rule, the single call site is the guarantee.
 fn seal_or(env: &mut Envelope, advance_ops: bool) -> Result<Vec<u8>, Response> {
     if let Some(s) = env.state.as_mut() {
         if advance_ops && s.bump_ops().is_none() {
