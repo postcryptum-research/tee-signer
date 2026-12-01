@@ -204,6 +204,21 @@ pub const FRESHNESS: &[(u32, Freshness)] = &[
     (op::TEST_RESET_SESSION, Freshness::NoBlob),
 ];
 
+/// REQ-r12 §2.1: which sealing ops advance the operation count. Every op that seals a new blob is listed;
+/// `HEADERS` is the one that does not (the chain view only; it seals at every block and converges on the
+/// real tip). The flag is passed to `seal_or` by each op; the test `ops_table_is_complete` and the replay
+/// test's differential invariant (`child.ops == parent.ops + [child differs outside {chain, tpm.expected}]`)
+/// keep the table, the call sites and the states in agreement.
+#[allow(dead_code)]
+pub const OPS_ADVANCES: &[(u32, bool)] = &[
+    (op::INIT, false), // the keys-only blob carries no State; the count starts at INSTALL (`ops = 1`)
+    (op::INSTALL, true),
+    (op::APPLY_MESSAGE, true),
+    (op::FREEZE, true),
+    (op::HEADERS, false),
+    (op::JUDGE, true),
+];
+
 /// A full blob for an op that only reports (REQ-r9 §2.6): no counter proof, possibly stale.
 fn open_full_stale(sealed: &[u8]) -> Result<(Envelope, State), Response> {
     let env = open(sealed)?;
@@ -284,10 +299,16 @@ fn anchor_live_counter(s: &State, msg: &Message) -> Result<u64, signer_core::rea
     }
 }
 
-/// The one seal helper (C-R9-B): every blob this enclave seals goes through here, and a TPM-bound
-/// state leaves with `expected + 1` — the host increments the counter after persisting the blob.
-fn seal_or(env: &mut Envelope) -> Result<Vec<u8>, Response> {
+/// The one seal helper (C-R9-B, REQ-r12): every blob this enclave seals goes through here. A TPM-bound
+/// state leaves with `expected + 1` — the host increments the counter after persisting the blob — and,
+/// when `advance_ops` (every op but `HEADERS`, `OPS_ADVANCES`), the operation count moves by one, here
+/// and nowhere else. A count that cannot advance refuses the seal (`OVERFLOW`): never wrapped, never
+/// saturated.
+fn seal_or(env: &mut Envelope, advance_ops: bool) -> Result<Vec<u8>, Response> {
     if let Some(s) = env.state.as_mut() {
+        if advance_ops && s.bump_ops().is_none() {
+            return Err(refuse(Reason::Overflow.into()));
+        }
         s.bump_tpm();
     }
     env.seal().ok_or_else(|| refuse_code("SEAL_FAILED"))
@@ -372,7 +393,7 @@ fn build_init(
     let card_sig = sign_digest_secp(&secp, &id_sk, &card.digest());
     let mut env =
         Envelope { network: network as u8, seed, identity_sk, owner_pk, recovery_pk, state, last_judged: None };
-    let sealed = match seal_or(&mut env) {
+    let sealed = match seal_or(&mut env, false) {
         Ok(s) => s,
         Err(r) => return r,
     };
@@ -433,7 +454,7 @@ fn install(input: &[u8]) -> Response {
         return refuse(Reason::PolicyInvalid.into());
     };
     env.state = Some(state);
-    match seal_or(&mut env) {
+    match seal_or(&mut env, true) {
         Ok(sealed) => Response::ok(proto::SealedResponse { sealed }.encode()),
         Err(r) => r,
     }
@@ -520,8 +541,11 @@ fn status(input: &[u8]) -> Response {
             tpm_bound: false,
             tpm_expected: 0,
             tpm_last_fresh: session::tpm_last_fresh(),
+            ops: 0,
+            policy_digest: [0; 32],
+            attest_sig: [0; 64],
         };
-        return Response::ok(r.encode());
+        return attest_status(&secp, &env.identity_sk, r);
     };
     let mut st = s.clone();
     st.activate_pending();
@@ -556,7 +580,21 @@ fn status(input: &[u8]) -> Response {
         tpm_bound: st.tpm.is_some(),
         tpm_expected: st.tpm.as_ref().map(|t| t.expected).unwrap_or(0),
         tpm_last_fresh: session::tpm_last_fresh(),
+        ops: st.ops,
+        policy_digest: st.policy_digest(),
+        attest_sig: [0; 64],
     };
+    attest_status(&secp, &env.identity_sk, r)
+}
+
+/// REQ-r12 §2.8 (C-R12-4): sign the status with the identity key under the status-attestation domain, so
+/// the owner's tool can tell the policy and the counts of the blob the enclave actually loaded from
+/// anything the host relays. The signature covers `attest_digest()`: the policy digest, the three counts,
+/// this load's session id and challenge, the TPM binding. It proves what the loaded blob says, not that
+/// the blob is the latest — that is the counts' and the override's job.
+fn attest_status(secp: &Secp256k1<All>, identity_sk: &[u8; 32], mut r: proto::StatusResponse) -> Response {
+    let Ok(id_sk) = SecretKey::from_slice(identity_sk) else { return refuse_code("KEY_DERIVATION") };
+    r.attest_sig = sign_digest_secp(secp, &id_sk, &r.attest_digest());
     Response::ok(r.encode())
 }
 
@@ -620,7 +658,7 @@ fn apply_message(input: &[u8]) -> Response {
                 session::arm();
             }
             env.state = Some(ns);
-            match seal_or(&mut env) {
+            match seal_or(&mut env, true) {
                 Ok(sealed) => Response::ok(proto::SealedResponse { sealed }.encode()),
                 Err(r) => r,
             }
@@ -636,7 +674,7 @@ fn freeze(input: &[u8]) -> Response {
     };
     s.freeze();
     env.state = Some(s);
-    match seal_or(&mut env) {
+    match seal_or(&mut env, true) {
         Ok(sealed) => Response::ok(proto::SealedResponse { sealed }.encode()),
         Err(r) => r,
     }
@@ -669,7 +707,8 @@ fn headers(input: &[u8]) -> Response {
     let res = apply_headers(&mut s, &hs);
     let best_height = s.chain.best.map(|b| b.height).unwrap_or(0);
     env.state = Some(s);
-    let sealed = match seal_or(&mut env) {
+    // HEADERS: the chain view only — the one seal that does not advance the operation count (REQ-r12 §2.1)
+    let sealed = match seal_or(&mut env, false) {
         Ok(x) => x,
         Err(r) => return r,
     };
@@ -722,7 +761,7 @@ fn judge_op(input: &[u8]) -> Response {
                 receipt: receipt.clone(),
             });
             env.state = Some(state);
-            match seal_or(&mut env) {
+            match seal_or(&mut env, true) {
                 Ok(sealed) => Response::ok(proto::JudgeResponse { sealed, receipt }.encode()),
                 Err(r) => r,
             }
@@ -731,7 +770,7 @@ fn judge_op(input: &[u8]) -> Response {
             None => refuse(refusal),
             Some(st) => {
                 env.state = Some(st);
-                match seal_or(&mut env) {
+                match seal_or(&mut env, true) {
                     Ok(sealed) => refuse_with(refusal, proto::SealedResponse { sealed }.encode()),
                     Err(r) => r,
                 }
@@ -858,6 +897,26 @@ mod tests {
                 op::STATUS | op::POLICY | op::REPORT => assert_eq!(*f, Freshness::Stale),
                 _ => assert_eq!(*f, Freshness::NoBlob),
             }
+        }
+    }
+
+    /// REQ-r12 §2.1: every op that seals a blob is classified in `OPS_ADVANCES`, exactly those, and `HEADERS`
+    /// is the one that does not advance the count. The sealing set is the hand-kept list below; the replay
+    /// test's differential invariant checks the call sites against the states they produce.
+    #[test]
+    fn ops_table_is_complete() {
+        let sealing: &[u32] = &[op::INIT, op::INSTALL, op::APPLY_MESSAGE, op::FREEZE, op::HEADERS, op::JUDGE];
+        for o in sealing {
+            assert!(OPS_ADVANCES.iter().any(|(c, _)| c == o), "sealing op {o} is not classified in OPS_ADVANCES");
+        }
+        for (c, advances) in OPS_ADVANCES {
+            assert!(sealing.contains(c), "OPS_ADVANCES names an op {c} that does not seal");
+            assert_eq!(
+                *advances,
+                !matches!(*c, op::HEADERS | op::INIT),
+                "op {c}: only HEADERS and INIT leave the count"
+            );
+            assert!(FRESHNESS.iter().any(|(f, _)| f == c), "op {c} is sealing but not in FRESHNESS");
         }
     }
 }

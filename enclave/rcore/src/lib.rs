@@ -26,6 +26,17 @@ use alloc::vec::Vec;
 
 use signer_core::proto::Response;
 
+/// Test-build only (`test-init`, never in a release enclave — gate 2): open a sealed blob and hand back its
+/// `State`, so the replay test can check the REQ-r12 differential invariant between a parent blob and the
+/// child an op sealed from it. Nothing in the product calls this.
+#[cfg(feature = "test-init")]
+pub mod test_support {
+    /// The state inside `sealed`, or `None` when the blob does not open or holds no state.
+    pub fn unseal_state(sealed: &[u8]) -> Option<signer_core::state::State> {
+        crate::envelope::Envelope::unseal(sealed)?.state.clone()
+    }
+}
+
 /// Status codes returned by `rcore_call` (the response bytes carry the detail).
 pub mod status {
     /// Success: `out` holds a canonical `Response`.

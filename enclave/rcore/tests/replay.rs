@@ -429,8 +429,19 @@ fn full_flow_init_install_headers_judge_sign_and_fork_refusal() {
     assert_ne!(st3.session_id, st.session_id);
     assert!(!st3.boot_armed && !st3.auto_arm);
     assert_ne!(st3.boot_challenge, st.boot_challenge, "a fresh challenge per load");
+    // REQ-r12: every override carries the record's expected policy — here the attested digest of the blob it is
+    // applied to — and the owner's operation count (0: the owner has seen at least nothing)
+    let pol = |b: &[u8]| status_of(b).policy_digest;
     // a replayed Arm — an earlier load's challenge — is refused
-    let mut stale = Message::Arm { enclave_id, nonce: 1, boot_challenge: st.boot_challenge, seq_seen: 2, sig: [0; 64] };
+    let mut stale = Message::Arm {
+        enclave_id,
+        nonce: 1,
+        boot_challenge: st.boot_challenge,
+        seq_seen: 2,
+        ops_seen: 0,
+        expected_policy: pol(&charged2),
+        sig: [0; 64],
+    };
     owner.sign(&mut stale);
     let r = call(
         op::APPLY_MESSAGE,
@@ -438,8 +449,15 @@ fn full_flow_init_install_headers_judge_sign_and_fork_refusal() {
     );
     assert!(!r.ok && r.reasons == vec!["ARM_CHALLENGE"], "{:?}", r.reasons);
     // the owner saw #2: a rolled-back blob (#0) cannot be armed with that knowledge
-    let mut arm_old =
-        Message::Arm { enclave_id, nonce: 1, boot_challenge: st3.boot_challenge, seq_seen: 2, sig: [0; 64] };
+    let mut arm_old = Message::Arm {
+        enclave_id,
+        nonce: 1,
+        boot_challenge: st3.boot_challenge,
+        seq_seen: 2,
+        ops_seen: 0,
+        expected_policy: pol(&sealed1),
+        sig: [0; 64],
+    };
     owner.sign(&mut arm_old);
     let r = call(
         op::APPLY_MESSAGE,
@@ -448,16 +466,30 @@ fn full_flow_init_install_headers_judge_sign_and_fork_refusal() {
     assert!(!r.ok && r.reasons == vec!["ARM_SEQ_BEHIND"], "{:?}", r.reasons);
     // the wrong key, the wrong nonce
     let thief = p256_key(0xb2);
-    let mut arm_thief =
-        Message::Arm { enclave_id, nonce: 1, boot_challenge: st3.boot_challenge, seq_seen: 2, sig: [0; 64] };
+    let mut arm_thief = Message::Arm {
+        enclave_id,
+        nonce: 1,
+        boot_challenge: st3.boot_challenge,
+        seq_seen: 2,
+        ops_seen: 0,
+        expected_policy: pol(&charged2),
+        sig: [0; 64],
+    };
     thief.sign(&mut arm_thief);
     let r = call(
         op::APPLY_MESSAGE,
         &proto::SealedWith { sealed: charged2.clone(), data: arm_thief.encode(), extra: None }.encode(),
     );
     assert!(!r.ok && r.reasons == vec!["POLICY_SIG"], "{:?}", r.reasons);
-    let mut arm_nonce =
-        Message::Arm { enclave_id, nonce: 7, boot_challenge: st3.boot_challenge, seq_seen: 2, sig: [0; 64] };
+    let mut arm_nonce = Message::Arm {
+        enclave_id,
+        nonce: 7,
+        boot_challenge: st3.boot_challenge,
+        seq_seen: 2,
+        ops_seen: 0,
+        expected_policy: pol(&charged2),
+        sig: [0; 64],
+    };
     owner.sign(&mut arm_nonce);
     let r = call(
         op::APPLY_MESSAGE,
@@ -467,7 +499,15 @@ fn full_flow_init_install_headers_judge_sign_and_fork_refusal() {
     // still unarmed after all of that
     assert!(!proto::StatusResponse::decode(&call(op::STATUS, &charged2).payload).unwrap().boot_armed);
     // the genuine Arm over THIS load's challenge, on the current blob
-    let mut arm = Message::Arm { enclave_id, nonce: 1, boot_challenge: st3.boot_challenge, seq_seen: 2, sig: [0; 64] };
+    let mut arm = Message::Arm {
+        enclave_id,
+        nonce: 1,
+        boot_challenge: st3.boot_challenge,
+        seq_seen: 2,
+        ops_seen: 0,
+        expected_policy: pol(&charged2),
+        sig: [0; 64],
+    };
     owner.sign(&mut arm);
     let r = call(
         op::APPLY_MESSAGE,
@@ -775,23 +815,27 @@ fn tpm_counter_freshness_r9() {
 
     // --- Anchor negatives first: wrong challenge, seq ahead, malformed key, wrong nonce, wrong signer ---
     let challenge = st.boot_challenge;
-    let mk = |nonce: u64, challenge: [u8; 32], ak_pk: [u8; 65], name: [u8; 34], counter: u64, seq_seen: u64| {
-        Message::Anchor {
-            enclave_id,
-            nonce,
-            boot_challenge: challenge,
-            ak_pk,
-            nv_name: name,
-            counter,
-            seq_seen,
-            sig: [0; 64],
-        }
-    };
-    let mut bad = mk(1, [9; 32], tpm.ak.pk, tpm.name, tpm.counter, 0);
+    // REQ-r12: the Anchor carries the record's expected policy — the attested digest of the blob it targets
+    let mk =
+        |nonce: u64, challenge: [u8; 32], ak_pk: [u8; 65], name: [u8; 34], counter: u64, seq_seen: u64, on: &[u8]| {
+            Message::Anchor {
+                enclave_id,
+                nonce,
+                boot_challenge: challenge,
+                ak_pk,
+                nv_name: name,
+                counter,
+                seq_seen,
+                ops_seen: 0,
+                expected_policy: status_of(on).policy_digest,
+                sig: [0; 64],
+            }
+        };
+    let mut bad = mk(1, [9; 32], tpm.ak.pk, tpm.name, tpm.counter, 0, &unbound);
     owner.sign(&mut bad);
     let r = anchor_call(&tpm, &unbound, &bad);
     assert!(!r.ok && r.reasons == vec!["ARM_CHALLENGE"], "{:?}", r.reasons);
-    let mut bad = mk(1, challenge, tpm.ak.pk, tpm.name, tpm.counter, 5);
+    let mut bad = mk(1, challenge, tpm.ak.pk, tpm.name, tpm.counter, 5, &unbound);
     owner.sign(&mut bad);
     let r = anchor_call(&tpm, &unbound, &bad);
     assert!(!r.ok && r.reasons == vec!["ARM_SEQ_BEHIND"], "{:?}", r.reasons);
@@ -799,22 +843,22 @@ fn tpm_counter_freshness_r9() {
     assert!(!status_of(&unbound).tpm_last_fresh, "a core refusal behind a verified proof clears the flag");
     let mut sha1_name = tpm.name;
     sha1_name[1] = 0x04;
-    let mut bad = mk(1, challenge, tpm.ak.pk, sha1_name, tpm.counter, 0);
+    let mut bad = mk(1, challenge, tpm.ak.pk, sha1_name, tpm.counter, 0, &unbound);
     owner.sign(&mut bad);
     let r = anchor_call(&tpm, &unbound, &bad);
     assert!(!r.ok && r.reasons == vec!["POLICY_INVALID"], "{:?}", r.reasons);
     assert!(!status_of(&unbound).tpm_last_fresh, "a malformed identity clears the flag (no proof was verified)");
-    let mut bad = mk(3, challenge, tpm.ak.pk, tpm.name, tpm.counter, 0);
+    let mut bad = mk(3, challenge, tpm.ak.pk, tpm.name, tpm.counter, 0, &unbound);
     owner.sign(&mut bad);
     let r = anchor_call(&tpm, &unbound, &bad);
     assert!(!r.ok && r.reasons == vec!["POLICY_NONCE"], "{:?}", r.reasons);
-    let mut bad = mk(1, challenge, tpm.ak.pk, tpm.name, tpm.counter, 0);
+    let mut bad = mk(1, challenge, tpm.ak.pk, tpm.name, tpm.counter, 0, &unbound);
     recovery.sign(&mut bad);
     let r = anchor_call(&tpm, &unbound, &bad);
     assert!(!r.ok && r.reasons == vec!["POLICY_SIG"], "{:?}", r.reasons);
 
     // --- the genuine Anchor: the state pins the TPM and expects counter+1 after the seal ---
-    let mut anchor = mk(1, challenge, tpm.ak.pk, tpm.name, tpm.counter, 0);
+    let mut anchor = mk(1, challenge, tpm.ak.pk, tpm.name, tpm.counter, 0, &unbound);
     owner.sign(&mut anchor);
     // REQ-r9a C4: even the first, binding anchor needs the host's live proof — no proof-less path
     let r = bare_apply(&unbound, &anchor);
@@ -930,7 +974,7 @@ fn tpm_counter_freshness_r9() {
     // the live, attested value becomes the new expectation; the blob's nonce is 1 → next 2
     let st = status_of(&bound1);
     assert!(st.tpm_expected == 1001 && st.nonce == 1, "{st:?}");
-    let mut re = mk(2, st.boot_challenge, tpm.ak.pk, tpm.name, tpm.counter, 0);
+    let mut re = mk(2, st.boot_challenge, tpm.ak.pk, tpm.name, tpm.counter, 0, &bound1);
     owner.sign(&mut re);
     let r = bare_apply(&bound1, &re);
     assert!(!r.ok && r.reasons == vec!["TPM_REQUIRED"], "REQ-r9a C4, no proof-less Anchor: {:?}", r.reasons);
@@ -984,7 +1028,8 @@ fn anchor_pins_the_live_counter_r9a() {
     );
     assert!(r.ok, "{:?}", r.reasons);
     let unbound = proto::SealedResponse::decode(&r.payload).unwrap().sealed;
-    let mk = |nonce: u64, challenge: [u8; 32], ak_pk: [u8; 65], name: [u8; 34], counter: u64| {
+    // REQ-r12: the Anchor carries the record's expected policy — the attested digest of the blob it targets
+    let mk = |nonce: u64, challenge: [u8; 32], ak_pk: [u8; 65], name: [u8; 34], counter: u64, on: &[u8]| {
         let mut a = Message::Anchor {
             enclave_id,
             nonce,
@@ -993,6 +1038,8 @@ fn anchor_pins_the_live_counter_r9a() {
             nv_name: name,
             counter,
             seq_seen: 0,
+            ops_seen: 0,
+            expected_policy: status_of(on).policy_digest,
             sig: [0; 64],
         };
         owner.sign(&mut a);
@@ -1003,7 +1050,7 @@ fn anchor_pins_the_live_counter_r9a() {
     // the node's TPM, at 500 when the owner reads it
     let mut tpm = SoftTpm::new(0xe5, 0x5B, 500);
     let st = status_of(&unbound);
-    let a1 = mk(1, st.boot_challenge, tpm.ak.pk, tpm.name, tpm.counter);
+    let a1 = mk(1, st.boot_challenge, tpm.ak.pk, tpm.name, tpm.counter, &unbound);
 
     // --- vector 2: no proof → TPM_REQUIRED, nothing bound ---
     let r = bare_apply(&unbound, &a1);
@@ -1043,7 +1090,7 @@ fn anchor_pins_the_live_counter_r9a() {
 
     // --- vector 3: the host's live proof certifies a counter BELOW what the owner saw → ANCHOR_COUNTER_BEHIND,
     // proof consumed, state unchanged ---
-    let a3 = mk(3, st.boot_challenge, tpm.ak.pk, tpm.name, tpm.counter);
+    let a3 = mk(3, st.boot_challenge, tpm.ak.pk, tpm.name, tpm.counter, &live1);
     assert!(status_of(&live1).tpm_last_fresh, "the Unfreeze that made live1 applied on a fresh proof");
     let n = nonce_issue();
     assert!(call(op::TPM_PROOF, &tpm.certify_as(&n, &tpm.name, tpm.counter - 1, &tpm.ak).encode()).ok);
@@ -1091,7 +1138,7 @@ fn anchor_pins_the_live_counter_r9a() {
     // --- vector 7 (negative): a bound state; the host handed the owner ANOTHER TPM's identity and deposits a
     // valid proof from that TPM → ANCHOR_TPM_MISMATCH, proof consumed, state unchanged ---
     let rogue = SoftTpm::new(0xf7, 0x5C, tpm.counter + 40);
-    let a7 = mk(3, st.boot_challenge, rogue.ak.pk, rogue.name, rogue.counter);
+    let a7 = mk(3, st.boot_challenge, rogue.ak.pk, rogue.name, rogue.counter, &live1);
     // a proven op first (its blob is discarded): the flag reads true going into the mismatch
     assert!(fresh_call(&tpm, op::FREEZE, &live1).ok);
     assert!(status_of(&live1).tpm_last_fresh);
@@ -1119,7 +1166,7 @@ fn anchor_pins_the_live_counter_r9a() {
     call(op::TEST_RESET_SESSION, &[]);
     assert!(!status_of(&live1).boot_armed, "a reload onto a stale blob stays unarmed");
     let st = status_of(&live1);
-    let a7b = mk(3, st.boot_challenge, tpm.ak.pk, tpm.name, tpm.counter);
+    let a7b = mk(3, st.boot_challenge, tpm.ak.pk, tpm.name, tpm.counter, &live1);
     let r = anchor_call(&tpm, &live1, &a7b);
     assert!(r.ok, "vector 7b, the honest same-identity re-pin must apply as cleanly as 7 refuses: {:?}", r.reasons);
     let live2 = proto::SealedResponse::decode(&r.payload).unwrap().sealed;
@@ -1143,7 +1190,7 @@ fn anchor_pins_the_live_counter_r9a() {
     // --- vector 1 again on a LIVE bound state (a re-pin while the feed runs, k=1 — exactly 2026-11-18 16:11):
     // the owner attests 509, one persist lands before the apply, the anchor pins 510 ---
     let st = status_of(&frozen2);
-    let a_live = mk(4, st.boot_challenge, tpm.ak.pk, tpm.name, tpm.counter);
+    let a_live = mk(4, st.boot_challenge, tpm.ak.pk, tpm.name, tpm.counter, &frozen2);
     tpm.increment(); // the feed persisted a block inside the owner's window
     let r = anchor_call(&tpm, &frozen2, &a_live);
     assert!(r.ok, "{:?}", r.reasons);
