@@ -1104,9 +1104,21 @@ impl Signerd {
             }
         };
         if path == "/v1/status" {
-            if let (Some(rec), Some(seq)) = (&self.record, v["seq"].as_u64()) {
-                if let Err(e) = note_seq(rec, seq) {
-                    eprintln!("warning: could not record the sequence in {}: {e}", rec.display());
+            match &self.record {
+                Some(rec) => {
+                    // REQ-r12 §2.8: nothing from a status is shown, recorded or compared before the enclave's
+                    // identity-key attestation over it verifies — the daemon that relayed it is root's
+                    let w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(rec)?)
+                        .with_context(|| format!("reading {}", rec.display()))?;
+                    verify_status_attestation(&v, &w.identity_pk)?;
+                    if let Err(e) = note_status(rec, &v) {
+                        eprintln!("warning: could not update the record {}: {e}", rec.display());
+                    }
+                }
+                None => {
+                    if v["initialised"].as_bool() == Some(true) {
+                        eprintln!("UNVERIFIED STATUS: no --wallet-record given, so the enclave's attestation over this status cannot be checked — do not act on it");
+                    }
                 }
             }
             if v["auto_arm"].as_bool() == Some(true) {
@@ -1157,15 +1169,162 @@ struct AttestRecord {
     quote_sha256: String,
 }
 
-/// Raise the record's `last_seen_seq` to `seq` (never lowered here; `arm --i-have-investigated`
-/// is the one place it is reset, and that is logged in the record).
-fn note_seq(path: &Path, seq: u64) -> Result<()> {
+/// Raise the record's three counts (`last_seen_seq`, `last_seen_ops`, `last_seen_nonce`) to an ATTESTED status's
+/// — never lowered here (`arm`/`anchor --i-have-investigated` is the one place they are reset, logged in the
+/// record) — and reconcile the expected policy in the safe directions only (REQ-r12 §2.4). The differences it
+/// does not accept are reported again by `arm`/`anchor`, which refuse to build over them.
+fn note_status(path: &Path, st: &serde_json::Value) -> Result<()> {
     let mut w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(path)?)?;
-    if seq > w.last_seen_seq.unwrap_or(0) {
-        w.last_seen_seq = Some(seq);
+    let before = serde_json::to_string(&w)?;
+    if let Some(seq) = st["seq"].as_u64() {
+        if seq > w.last_seen_seq.unwrap_or(0) {
+            w.last_seen_seq = Some(seq);
+        }
+    }
+    if let Some(ops) = st["ops"].as_u64() {
+        if ops > w.last_seen_ops.unwrap_or(0) {
+            w.last_seen_ops = Some(ops);
+        }
+    }
+    if let Some(n) = st["nonce"].as_u64() {
+        if n > w.last_seen_nonce.unwrap_or(0) {
+            w.last_seen_nonce = Some(n);
+        }
+    }
+    // what the record could not accept is said at every read (arm/anchor refuse over it; `status` only tells)
+    for d in reconcile_policy(&mut w, st) {
+        eprintln!("POLICY DIFFERS (not accepted; arm/anchor will refuse): {d}");
+    }
+    if serde_json::to_string(&w)? != before {
         std::fs::write(path, serde_json::to_string_pretty(&w)?)?;
     }
     Ok(())
+}
+
+/// REQ-r12 §2.4: record an owner operation this tool just signed, so the attested status that shows its effect
+/// reconciles as the owner's act and not as a revert. No record given → nothing to authorize (the owner is told).
+fn authorize(cli: &Cli, f: impl FnOnce(&mut PolicyRecord)) -> Result<()> {
+    let Some(path) = cli.wallet_record.as_ref() else {
+        eprintln!("note: no --wallet-record given — this operation is not recorded as yours; the next arm/anchor will show it as a policy difference to accept");
+        return Ok(());
+    };
+    let mut w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+    let p = w.policy.get_or_insert_with(PolicyRecord::default);
+    f(p);
+    std::fs::write(path, serde_json::to_string_pretty(&w)?)?;
+    Ok(())
+}
+
+/// REQ-r12 §2.4(a–c): the one check behind `arm` and `anchor`. `w` is the record as read BEFORE the status
+/// (so the counts compare against what the owner saw, not against what `get` just raised). Refuses a regression
+/// of any of the three counts unless `--i-have-investigated`; prints the policy differences the record did not
+/// accept and refuses to build over them unless `--accept-policy <attested digest>` names exactly the enclave's;
+/// returns the bindings the signed message carries.
+struct OverrideBindings {
+    seq_seen: u64,
+    ops_seen: u64,
+    expected_policy: [u8; 32],
+}
+
+fn override_check(
+    w: &mut WalletRecord,
+    rec_path: &Path,
+    st: &serde_json::Value,
+    investigated: bool,
+    accept_policy: &Option<String>,
+    what: &str,
+) -> Result<OverrideBindings> {
+    let seq = json_u64(&st["seq"], "status seq")?;
+    let ops = json_u64(&st["ops"], "status ops")?;
+    let nonce = json_u64(&st["nonce"], "status nonce")?;
+    let (last_seq, last_ops, last_nonce) =
+        (w.last_seen_seq.unwrap_or(0), w.last_seen_ops.unwrap_or(0), w.last_seen_nonce.unwrap_or(0));
+    println!("enclave remembers seq {seq}, ops {ops}, nonce {nonce}; you last saw seq {last_seq}, ops {last_ops}, nonce {last_nonce}");
+    let mut regressions = Vec::new();
+    if seq < last_seq {
+        regressions.push(format!("seq {seq} < {last_seq} ({} signings undone)", last_seq.saturating_sub(seq)));
+    }
+    if ops < last_ops {
+        regressions.push(format!(
+            "ops {ops} < {last_ops} ({} operations undone — a tightening, a freeze or a signing)",
+            last_ops.saturating_sub(ops)
+        ));
+    }
+    if nonce < last_nonce {
+        regressions
+            .push(format!("nonce {nonce} < {last_nonce} ({} owner messages undone)", last_nonce.saturating_sub(nonce)));
+    }
+    let (mut seq_seen, mut ops_seen) = (last_seq, last_ops);
+    if !regressions.is_empty() {
+        eprintln!("ROLLBACK SIGNATURE: {}. The enclave remembers less than you last saw: a rolled-back state. Do not {what} before you know why.", regressions.join("; "));
+        if !investigated {
+            bail!("REFUSED to {what} over a rollback signature; after investigating, repeat with --i-have-investigated (logged in the record)");
+        }
+        let line = format!("{} {what} with --i-have-investigated over: {}", now_utc(), regressions.join("; "));
+        eprintln!("ACCEPTED BY THE OWNER and logged: {line}");
+        w.rollback_acceptances.get_or_insert_with(Vec::new).push(line);
+        w.last_seen_seq = Some(seq);
+        w.last_seen_ops = Some(ops);
+        w.last_seen_nonce = Some(nonce);
+        seq_seen = seq;
+        ops_seen = ops;
+    }
+    // the policy: what the record expects against what the enclave attests it holds
+    let diffs = reconcile_policy(w, st);
+    let attested_digest = st["policy_digest"].as_str().unwrap_or("").to_string();
+    let expected_hex = match (&diffs[..], accept_policy) {
+        ([], _) => {
+            let Some(p) = w.policy.as_ref() else {
+                bail!("the record holds no policy to bind: read an attested status after the install first")
+            };
+            println!("policy: the enclave holds what you installed (mandate {}…, frozen {}, pending {}, tpm_bound {}; digest {}…)", &p.mandate_hash[..p.mandate_hash.len().min(16)], p.frozen, p.pending.is_some(), p.tpm_bound, &p.digest[..p.digest.len().min(16)]);
+            p.digest.clone()
+        }
+        (ds, None) => {
+            for d in ds {
+                eprintln!("POLICY DIFFERS: {d}");
+            }
+            bail!(
+                "REFUSED to {what}: the policy the enclave holds is not the one your record expects (see the lines above). If, after investigating, the enclave's policy is the one you want, repeat with --accept-policy {attested_digest} --i-have-investigated; both digests are logged"
+            );
+        }
+        (ds, Some(acc)) => {
+            for d in ds {
+                eprintln!("POLICY DIFFERS: {d}");
+            }
+            if !investigated {
+                bail!("--accept-policy needs --i-have-investigated: accepting the enclave's policy over your record is an owner decision that is logged");
+            }
+            if acc.trim().to_lowercase() != attested_digest {
+                bail!("--accept-policy {acc} is not the digest the enclave attests ({attested_digest}); type the attested one, or none");
+            }
+            let line = format!(
+                "{} {what}: accepted the enclave's policy digest {attested_digest} over the record's {} ({})",
+                now_utc(),
+                w.policy.as_ref().map(|p| p.digest.clone()).unwrap_or_default(),
+                ds.join(" | ")
+            );
+            eprintln!("ACCEPTED BY THE OWNER and logged: {line}");
+            w.rollback_acceptances.get_or_insert_with(Vec::new).push(line);
+            w.policy = Some(WalletRecord_policy_fresh(
+                st["mandate_hash"].as_str().unwrap_or(""),
+                st["frozen"].as_bool().unwrap_or(false),
+                st["pending"]
+                    .as_array()
+                    .and_then(|a| Some((a.first()?.as_str()?.to_string(), u32::try_from(a.get(1)?.as_u64()?).ok()?))),
+                st["pending_owner"].as_u64().and_then(|h| u32::try_from(h).ok()),
+                st["tpm_bound"].as_bool().unwrap_or(false),
+                &attested_digest,
+            ));
+            attested_digest.clone()
+        }
+    };
+    std::fs::write(rec_path, serde_json::to_string_pretty(&w)?)?;
+    let expected_policy: [u8; 32] = hex::decode(&expected_hex)
+        .ok()
+        .and_then(|v| v.as_slice().try_into().ok())
+        .ok_or_else(|| anyhow!("the record's policy digest is not 32 bytes hex"))?;
+    Ok(OverrideBindings { seq_seen, ops_seen, expected_policy })
 }
 
 /// A value given directly, or read (trimmed) from a carried file.
@@ -1237,6 +1396,287 @@ struct WalletRecord {
     /// when this record is given (`key-hint --pin --set …`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     owner_pin_hint: Option<String>,
+    /// REQ-r12: the highest operation count this machine has seen (every sealing op but the header feed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_seen_ops: Option<u64>,
+    /// REQ-r12: the highest owner-message nonce this machine has seen (defence in depth; not load-bearing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_seen_nonce: Option<u64>,
+    /// REQ-r12 §2.4: the policy this owner believes installed — maintained from this tool's own signed operations
+    /// and from safe-direction observations of ATTESTED statuses only; its `digest` is what `arm`/`anchor` bind
+    /// into the signed override (`ARM_POLICY_MISMATCH` in the enclave on any difference).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    policy: Option<PolicyRecord>,
+}
+
+/// REQ-r12 §2.4: the owner's expected policy and the changes this tool has authorized but not yet observed.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+struct PolicyRecord {
+    mandate_hash: String,
+    frozen: bool,
+    /// (mandate hash, activation height) of the pending loosening, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending: Option<(String, u32)>,
+    /// (new owner key hex if this tool knows it, activation height) of the pending rotation, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_owner: Option<(Option<String>, u32)>,
+    tpm_bound: bool,
+    /// The enclave's `policy_digest` for this policy, hex — taken from an attested status the record agreed with,
+    /// or from an explicit `--accept-policy`.
+    digest: String,
+    /// Mandate hashes this tool signed (`policy-sign`) and has not yet seen installed or activated.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    authorized_mandates: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    authorized_unfreeze: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    authorized_cancel: bool,
+    /// The new owner key this tool rotated or recovered to, until the enclave shows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    authorized_owner_pk: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    authorized_anchor: bool,
+}
+
+/// REQ-r12 §2.4: reconcile the record's expected policy with an ATTESTED status. Accepts only the safe
+/// directions — a freeze (`frozen` false → true), and changes this tool itself authorized (a mandate it signed, an
+/// unfreeze, a cancel, a rotation or recovery to a key it named, an anchor); returns every other difference with
+/// its direction spelled out, which `arm`/`anchor` print and refuse to build over without `--accept-policy`.
+fn reconcile_policy(w: &mut WalletRecord, st: &serde_json::Value) -> Vec<String> {
+    if st["installed"].as_bool() != Some(true) {
+        return Vec::new();
+    }
+    let obs_mandate = st["mandate_hash"].as_str().unwrap_or("").to_string();
+    let obs_frozen = st["frozen"].as_bool().unwrap_or(false);
+    let obs_pending = st["pending"]
+        .as_array()
+        .and_then(|a| Some((a.first()?.as_str()?.to_string(), u32::try_from(a.get(1)?.as_u64()?).ok()?)));
+    let obs_pending_owner = st["pending_owner"].as_u64().and_then(|h| u32::try_from(h).ok());
+    let obs_tpm = st["tpm_bound"].as_bool().unwrap_or(false);
+    let obs_digest = st["policy_digest"].as_str().unwrap_or("").to_string();
+    let mut diffs = Vec::new();
+    // an accepted change of a compared field in this pass: the digest is expected to move with it, and the
+    // "invisible field" check below is only for a digest that moved while every compared field stood still
+    let mut visible_change = false;
+    let Some(p) = w.policy.as_mut() else {
+        // the first observation: the install this tool signed, or nothing this record knows about
+        let fresh = WalletRecord_policy_fresh(
+            &obs_mandate,
+            obs_frozen,
+            obs_pending.clone(),
+            obs_pending_owner,
+            obs_tpm,
+            &obs_digest,
+        );
+        if !obs_frozen && obs_pending.is_none() && obs_pending_owner.is_none() && !obs_tpm {
+            // a record from before R12, or a wallet whose install this tool did not record: adopt the enclave's first
+            // policy only when nothing has happened yet that a revert could hide behind (no freeze, nothing pending, no
+            // TPM binding) — from here on every change needs this tool's authorization or the owner's explicit accept
+            w.policy = Some(fresh);
+            return Vec::new();
+        }
+        diffs.push(format!(
+            "no policy on record; the enclave holds mandate {}… frozen {obs_frozen} pending {:?} tpm_bound {obs_tpm} (digest {}…) — accept it with --accept-policy only if it is yours",
+            &obs_mandate[..obs_mandate.len().min(16)],
+            obs_pending.as_ref().map(|(h, a)| (h[..h.len().min(16)].to_string(), *a)),
+            &obs_digest[..obs_digest.len().min(16)]
+        ));
+        return diffs;
+    };
+    // the mandate
+    if p.mandate_hash != obs_mandate {
+        if let Some(i) = p.authorized_mandates.iter().position(|h| *h == obs_mandate) {
+            p.authorized_mandates.remove(i);
+            if p.pending.as_ref().is_some_and(|(h, _)| *h == obs_mandate) {
+                p.pending = None; // the owner's own loosening activated (C-R12-3)
+            }
+            p.mandate_hash = obs_mandate.clone();
+            visible_change = true;
+        } else {
+            diffs.push(format!(
+                "mandate: you installed {}…, the enclave holds {}… — a REVERT or a substitution",
+                &p.mandate_hash[..p.mandate_hash.len().min(16)],
+                &obs_mandate[..obs_mandate.len().min(16)]
+            ));
+        }
+    }
+    // the freeze flag: a freeze is fail-closed and accepted from observation; an unfreeze only if this tool signed it
+    if p.frozen != obs_frozen {
+        if obs_frozen {
+            p.frozen = true;
+            visible_change = true;
+        } else if p.authorized_unfreeze {
+            p.frozen = false;
+            p.authorized_unfreeze = false;
+            visible_change = true;
+        } else {
+            diffs.push("frozen: you froze the signer (true), the enclave is NOT frozen — a REVERT of your freeze (the emergency stop)".to_string());
+        }
+    }
+    // the pending loosening
+    match (p.pending.clone(), obs_pending.clone()) {
+        (None, Some((h, a))) => {
+            if p.authorized_mandates.contains(&h) {
+                p.pending = Some((h, a)); // the loosening this tool signed went pending; stays authorized until it activates
+                visible_change = true;
+            } else {
+                diffs.push(format!(
+                    "pending: a loosening you did not sign ({}…) is pending at height {a}",
+                    &h[..h.len().min(16)]
+                ));
+            }
+        }
+        (Some((h, _)), None) => {
+            if p.mandate_hash == h {
+                // activated into the mandate above
+                visible_change = true;
+            } else if p.authorized_cancel {
+                p.pending = None;
+                p.authorized_cancel = false;
+                p.authorized_mandates.retain(|x| *x != h);
+                visible_change = true;
+            } else {
+                diffs.push(format!(
+                    "pending: your loosening {}… VANISHED — neither activated nor cancelled by you; a REVERT",
+                    &h[..h.len().min(16)]
+                ));
+            }
+        }
+        (Some(x), Some(y)) if x != y => diffs.push(format!(
+            "pending: the record has {:?}, the enclave {:?}",
+            (x.0[..x.0.len().min(16)].to_string(), x.1),
+            (y.0[..y.0.len().min(16)].to_string(), y.1)
+        )),
+        _ => {}
+    }
+    // the pending rotation (the status shows its height only)
+    match (p.pending_owner.clone(), obs_pending_owner) {
+        (None, Some(a)) => {
+            if let Some(pk) = p.authorized_owner_pk.clone() {
+                p.pending_owner = Some((Some(pk), a));
+                visible_change = true;
+            } else {
+                diffs.push(format!("pending owner: a rotation you did not sign is pending at height {a}"));
+            }
+        }
+        (Some((pk, _)), None) => {
+            if let Some(newpk) = pk.clone().or(p.authorized_owner_pk.clone()) {
+                // activated: the owner key is now the one this tool rotated to
+                w.owner_pk = newpk;
+                p.pending_owner = None;
+                p.authorized_owner_pk = None;
+                visible_change = true;
+            } else if p.authorized_cancel {
+                p.pending_owner = None;
+                p.authorized_cancel = false;
+                visible_change = true;
+            } else {
+                diffs.push("pending owner: your rotation VANISHED — neither activated nor cancelled by you; a REVERT (you may be stranded on the key you were leaving)".to_string());
+            }
+        }
+        (Some((_, a)), Some(b)) if a != b => {
+            diffs.push(format!("pending owner: the record says activation at {a}, the enclave {b}"))
+        }
+        _ => {}
+    }
+    // the TPM binding (C-R12-2): bound only by this tool's anchor; a removed binding is a revert
+    if p.tpm_bound != obs_tpm {
+        if obs_tpm && p.authorized_anchor {
+            p.tpm_bound = true;
+            p.authorized_anchor = false;
+            visible_change = true;
+        } else if obs_tpm {
+            diffs.push("tpm_bound: the enclave is TPM-bound and this record never anchored it".to_string());
+        } else {
+            diffs.push("tpm_bound: you anchored this wallet to a TPM, the enclave holds NO binding — a REVERT of the anti-rollback counter (C-R12-2)".to_string());
+        }
+    }
+    // a recovery (no pending step) changes the owner key invisibly to the status; this tool knows what it did
+    if diffs.is_empty() && p.digest != obs_digest && !visible_change {
+        if let Some(newpk) = p.authorized_owner_pk.clone() {
+            w.owner_pk = newpk;
+            p.authorized_owner_pk = None;
+        } else if !p.digest.is_empty() {
+            diffs.push(format!(
+                "policy digest: the record expects {}…, the enclave holds {}… although every visible field agrees — an invisible field changed (a key?); accept only after investigating",
+                &p.digest[..p.digest.len().min(16)],
+                &obs_digest[..obs_digest.len().min(16)]
+            ));
+        }
+    }
+    if diffs.is_empty() {
+        p.digest = obs_digest; // the enclave's digest of the policy the record agrees with
+    }
+    diffs
+}
+
+#[allow(non_snake_case)]
+fn WalletRecord_policy_fresh(
+    mandate_hash: &str,
+    frozen: bool,
+    pending: Option<(String, u32)>,
+    pending_owner: Option<u32>,
+    tpm_bound: bool,
+    digest: &str,
+) -> PolicyRecord {
+    PolicyRecord {
+        mandate_hash: mandate_hash.to_string(),
+        frozen,
+        pending,
+        pending_owner: pending_owner.map(|a| (None, a)),
+        tpm_bound,
+        digest: digest.to_string(),
+        ..PolicyRecord::default()
+    }
+}
+
+/// REQ-r12 §2.8: verify the enclave's identity-key attestation over a relayed status. The daemon is root's;
+/// what it relays is believed only under this signature. A status before `init` carries none and is passed
+/// through (nothing in it is a policy); an initialised status without a valid signature is `STATUS_UNATTESTED`.
+fn verify_status_attestation(st: &serde_json::Value, identity_pk_hex: &str) -> Result<()> {
+    if st["initialised"].as_bool() == Some(false) {
+        return Ok(());
+    }
+    let fail = |what: &str| {
+        anyhow!("STATUS_UNATTESTED: {what} — the status the server returned does not carry a valid attestation by the enclave's identity key; nothing in it is shown or trusted")
+    };
+    let pk = hex::decode(identity_pk_hex).map_err(|_| fail("record identity_pk"))?;
+    let pk: [u8; 33] = pk.as_slice().try_into().map_err(|_| fail("record identity_pk length"))?;
+    let h32 = |k: &str| -> Result<[u8; 32]> {
+        hex::decode(st[k].as_str().ok_or_else(|| fail(&format!("missing {k}")))?)
+            .map_err(|_| fail(&format!("{k} hex")))?
+            .as_slice()
+            .try_into()
+            .map_err(|_| fail(&format!("{k} length")))
+    };
+    let policy_digest = h32("policy_digest")?;
+    let boot_challenge = h32("boot_challenge")?;
+    let session: [u8; 16] = hex::decode(st["session_id"].as_str().ok_or_else(|| fail("missing session_id"))?)
+        .map_err(|_| fail("session_id hex"))?
+        .as_slice()
+        .try_into()
+        .map_err(|_| fail("session_id length"))?;
+    let sig: [u8; 64] =
+        hex::decode(st["attest_sig"].as_str().ok_or_else(|| fail("missing attest_sig (an enclave before R12?)"))?)
+            .map_err(|_| fail("attest_sig hex"))?
+            .as_slice()
+            .try_into()
+            .map_err(|_| fail("attest_sig length"))?;
+    let digest = signer_core::proto::status_attest_digest(
+        &policy_digest,
+        json_u64(&st["ops"], "status ops")?,
+        json_u64(&st["seq"], "status seq")?,
+        json_u64(&st["nonce"], "status nonce")?,
+        &session,
+        &boot_challenge,
+        st["tpm_bound"].as_bool().unwrap_or(false),
+        json_u64(&st["tpm_expected"], "status tpm_expected")?,
+    );
+    let secp = bitcoin::secp256k1::Secp256k1::verification_only();
+    if !signer_core::sign::verify_digest_secp(&secp, &pk, &digest, &sig) {
+        return Err(fail("signature does not verify"));
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- CLI
@@ -1419,9 +1859,13 @@ enum Cmd {
     Arm {
         #[arg(long)]
         key: String,
-        /// Arm over a sequence regression anyway (an owner-attested acceptance of a rollback; logged).
+        /// Arm over a regression of the counts anyway (an owner-attested acceptance of a rollback; logged).
         #[arg(long)]
         i_have_investigated: bool,
+        /// REQ-r12: accept the policy the enclave ATTESTS it holds (its `policy_digest`, as the tool printed it) in
+        /// place of the one your record expects — only with --i-have-investigated; both digests are logged.
+        #[arg(long)]
+        accept_policy: Option<String>,
     },
     /// REQ-r9: pin the TPM counter that proves the state's freshness (or re-pin it after a mismatch).
     /// The counter value is taken from an ATTESTED read — the `signerd tpm-certify` answer over a nonce
@@ -1443,9 +1887,13 @@ enum Cmd {
         /// The nonce you gave to `tpm-certify` (32 bytes hex), the file you carried there.
         #[arg(long)]
         proof_nonce_file: PathBuf,
-        /// Anchor over a sequence regression anyway (an owner-attested acceptance of a rollback; logged).
+        /// Anchor over a regression of the counts anyway (an owner-attested acceptance of a rollback; logged).
         #[arg(long)]
         i_have_investigated: bool,
+        /// REQ-r12: accept the policy the enclave ATTESTS it holds in place of the one your record expects — only
+        /// with --i-have-investigated; both digests are logged.
+        #[arg(long)]
+        accept_policy: Option<String>,
     },
     /// Hand the owner role to another key (a timelocked loosening, signed by the current owner).
     RotateOwner {
@@ -1913,6 +2361,9 @@ fn main() -> Result<()> {
                 last_seen_seq: Some(0),
                 rollback_acceptances: None,
                 owner_pin_hint: None,
+                last_seen_ops: Some(0),
+                last_seen_nonce: Some(0),
+                policy: None,
             };
             if is_auto_arm(&rec.tier) {
                 eprintln!("AUTO_ARM: this enclave was built with the pause after a restart compiled OUT (REQ-r7 §2.6). Rollback protection is OFF: the loss bound against root is the hot-wallet float. It has its own MRENCLAVE and is never ceremony-signed.");
@@ -2104,6 +2555,9 @@ fn main() -> Result<()> {
                 println!("message hex: {}", hex::encode(msg.encode()));
                 return Ok(());
             }
+            // REQ-r12 §2.4: this mandate is the owner's own — the record accepts it when the attested status shows it
+            // installed (a tightening) or pending (a loosening), and at its activation
+            authorize(&cli, |p| p.authorized_mandates.push(hex::encode(m.hash())))?;
             if nonce == 0 {
                 if sd.out.is_some() {
                     submit_message(&sd, &msg)?; // `signerd submit` routes a nonce-0 PolicyUpdate to /v1/install
@@ -2123,6 +2577,7 @@ fn main() -> Result<()> {
             let okey = open_locator(key)?;
             let mut msg = Message::Cancel { enclave_id: sd.enclave_id()?, nonce: sd.next_nonce()?, sig: [0; 64] };
             sign_message(&okey, &mut msg)?;
+            authorize(&cli, |p| p.authorized_cancel = true)?;
             submit_message(&sd, &msg)?;
         }
         Cmd::Unfreeze { key } => {
@@ -2130,6 +2585,7 @@ fn main() -> Result<()> {
             let okey = open_locator(key)?;
             let mut msg = Message::Unfreeze { enclave_id: sd.enclave_id()?, nonce: sd.next_nonce()?, sig: [0; 64] };
             sign_message(&okey, &mut msg)?;
+            authorize(&cli, |p| p.authorized_unfreeze = true)?;
             submit_message(&sd, &msg)?;
         }
         Cmd::Rearm { key, seq } => {
@@ -2152,6 +2608,7 @@ fn main() -> Result<()> {
                 sig: [0; 64],
             };
             sign_message(&okey, &mut msg)?;
+            authorize(&cli, |p| p.authorized_owner_pk = Some(hex::encode(new_owner_pk)))?;
             submit_message(&sd, &msg)?;
         }
         Cmd::Recover { recovery_key, new_owner } => {
@@ -2162,6 +2619,7 @@ fn main() -> Result<()> {
             let mut msg =
                 Message::Recover { enclave_id: sd.enclave_id()?, nonce: sd.next_nonce()?, new_owner_pk, sig: [0; 64] };
             sign_message(&rkey, &mut msg)?;
+            authorize(&cli, |p| p.authorized_owner_pk = Some(hex::encode(new_owner_pk)))?;
             submit_message(&sd, &msg)?;
         }
         Cmd::Freeze => {
@@ -2260,19 +2718,30 @@ fn main() -> Result<()> {
             let sd = client(&cli)?;
             let st = sd.get("/v1/status")?;
             println!("{}", serde_json::to_string_pretty(&st)?);
+            if st["installed"].as_bool() == Some(true) {
+                // stderr: `status` stdout is the JSON alone (scripts pipe it into a JSON reader)
+                eprintln!(
+                    "attested by the enclave's identity key: {} (ops {}, policy digest {}…)",
+                    if cli.wallet_record.is_some() {
+                        "verified against your record"
+                    } else {
+                        "NOT CHECKED (no --wallet-record)"
+                    },
+                    st["ops"],
+                    st["policy_digest"].as_str().map(|d| &d[..d.len().min(16)]).unwrap_or("?")
+                );
+            }
             if st["initialised"].as_bool() == Some(true) && st["boot_armed"].as_bool() == Some(false) {
                 eprintln!("NOT ARMED: the enclave was (re)started and signs nothing until you approve this load: owner-cli arm --key <owner> --wallet-record <wallet.json> (REQ-r7)");
             }
         }
-        Cmd::Arm { key, i_have_investigated } => {
+        Cmd::Arm { key, i_have_investigated, accept_policy } => {
             let sd = client(&cli)?;
-            let rec_path = cli.wallet_record.clone().ok_or_else(|| anyhow!("arm needs --wallet-record <wallet.json> (or OWNER_WALLET): the sequence you last saw lives there, on this machine (C-R7-5)"))?;
-            // the record FIRST: a status read raises its last_seen_seq to the enclave's, and the whole
-            // point of this command is to compare the enclave against what the owner saw BEFORE
+            let rec_path = cli.wallet_record.clone().ok_or_else(|| anyhow!("arm needs --wallet-record <wallet.json> (or OWNER_WALLET): the counts and the policy you last saw live there"))?;
+            // the record FIRST: a status read raises its counts to the enclave's and reconciles the safe directions,
+            // and the whole point of this command is to compare the enclave against what the owner saw BEFORE
             let mut w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(&rec_path)?)?;
-            let last = w.last_seen_seq.unwrap_or(0);
             let st = sd.get("/v1/status")?;
-            let seq = json_u64(&st["seq"], "status seq")?;
             let armed = st["boot_armed"].as_bool().unwrap_or(false);
             let challenge_hex = st["boot_challenge"].as_str().unwrap_or("").to_string();
             let session = st["session_id"].as_str().unwrap_or("").to_string();
@@ -2280,21 +2749,7 @@ fn main() -> Result<()> {
                 bail!("this enclave load is already armed (session {session}); nothing to do");
             }
             println!("enclave load {session}: boot challenge {challenge_hex}");
-            println!("enclave remembers seq {seq}; you last saw seq {last}");
-            let mut seq_seen = last;
-            if seq < last {
-                eprintln!("ROLLBACK SIGNATURE: the enclave remembers {} fewer operations than you last saw (it has {seq}, you saw {last}). This is what a restored older state file looks like. Do NOT arm unless you know why (a restore from backup you did yourself, a crash between an operation and this record).", last.saturating_sub(seq));
-                if !*i_have_investigated {
-                    bail!("REFUSED to arm over a sequence regression; after investigating, repeat with --i-have-investigated (this acceptance is logged in the record)");
-                }
-                let line =
-                    format!("{} enclave seq {seq} < last seen {last}: armed with --i-have-investigated", now_utc());
-                eprintln!("ACCEPTED BY THE OWNER and logged: {line}");
-                w.rollback_acceptances.get_or_insert_with(Vec::new).push(line);
-                w.last_seen_seq = Some(seq);
-                std::fs::write(&rec_path, serde_json::to_string_pretty(&w)?)?;
-                seq_seen = seq;
-            }
+            let b = override_check(&mut w, &rec_path, &st, *i_have_investigated, accept_policy, "arm")?;
             let boot_challenge = <[u8; 32]>::try_from(hex::decode(&challenge_hex)?.as_slice())
                 .map_err(|_| anyhow!("boot challenge is not 32 bytes"))?;
             let okey = open_locator(key)?;
@@ -2302,7 +2757,9 @@ fn main() -> Result<()> {
                 enclave_id: sd.enclave_id()?,
                 nonce: sd.next_nonce()?,
                 boot_challenge,
-                seq_seen,
+                seq_seen: b.seq_seen,
+                ops_seen: b.ops_seen,
+                expected_policy: b.expected_policy,
                 sig: [0; 64],
             };
             sign_message(&okey, &mut msg)?;
@@ -2326,11 +2783,11 @@ fn main() -> Result<()> {
             proof_file,
             proof_nonce_file,
             i_have_investigated,
+            accept_policy,
         } => {
             let sd = client(&cli)?;
-            let rec_path = cli.wallet_record.clone().ok_or_else(|| anyhow!("anchor needs --wallet-record <wallet.json> (or OWNER_WALLET): the sequence you last saw lives there (C-R7-5)"))?;
+            let rec_path = cli.wallet_record.clone().ok_or_else(|| anyhow!("anchor needs --wallet-record <wallet.json> (or OWNER_WALLET): the counts and the policy you last saw live there (C-R7-5, REQ-r12)"))?;
             let mut w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(&rec_path)?)?;
-            let last = w.last_seen_seq.unwrap_or(0);
             // the pinned material: from the transport's info file, or from the owner's own two files
             let (ak_pk, nv_name): ([u8; 65], [u8; signer_core::tpm_attest::NV_NAME_LEN]) =
                 match (tpm_info_file, ak_pk_file, nv_name_file) {
@@ -2377,7 +2834,6 @@ fn main() -> Result<()> {
                 hex::encode(&ak_pk[1..7])
             );
             let st = sd.get("/v1/status")?;
-            let seq = json_u64(&st["seq"], "status seq")?;
             let challenge_hex = st["boot_challenge"].as_str().unwrap_or("").to_string();
             let session = st["session_id"].as_str().unwrap_or("").to_string();
             if st["tpm_bound"].as_bool() == Some(true) {
@@ -2387,21 +2843,12 @@ fn main() -> Result<()> {
                 );
             }
             println!("enclave load {session}: boot challenge {challenge_hex}");
-            println!("enclave remembers seq {seq}; you last saw seq {last}");
-            let mut seq_seen = last;
-            if seq < last {
-                eprintln!("ROLLBACK SIGNATURE: the enclave remembers {} fewer operations than you last saw (it has {seq}, you saw {last}). Do NOT anchor unless you know why.", last.saturating_sub(seq));
-                if !*i_have_investigated {
-                    bail!("REFUSED to anchor over a sequence regression; after investigating, repeat with --i-have-investigated (logged in the record)");
-                }
-                let line =
-                    format!("{} enclave seq {seq} < last seen {last}: anchored with --i-have-investigated", now_utc());
-                eprintln!("ACCEPTED BY THE OWNER and logged: {line}");
-                w.rollback_acceptances.get_or_insert_with(Vec::new).push(line);
-                w.last_seen_seq = Some(seq);
-                std::fs::write(&rec_path, serde_json::to_string_pretty(&w)?)?;
-                seq_seen = seq;
+            // this anchor is the owner's own: the TPM binding it creates is authorized before the check runs, so a
+            // first anchor's `tpm_bound false → true` reconciles as the owner's act when the status is read back
+            if let Some(p) = w.policy.as_mut() {
+                p.authorized_anchor = true;
             }
+            let b = override_check(&mut w, &rec_path, &st, *i_have_investigated, accept_policy, "anchor")?;
             let boot_challenge = <[u8; 32]>::try_from(hex::decode(&challenge_hex)?.as_slice())
                 .map_err(|_| anyhow!("boot challenge is not 32 bytes"))?;
             let okey = open_locator(key)?;
@@ -2412,7 +2859,9 @@ fn main() -> Result<()> {
                 ak_pk,
                 nv_name,
                 counter,
-                seq_seen,
+                seq_seen: b.seq_seen,
+                ops_seen: b.ops_seen,
+                expected_policy: b.expected_policy,
                 sig: [0; 64],
             };
             sign_message(&okey, &mut msg)?;
@@ -3101,5 +3550,121 @@ mod scan_cost_tests {
         ));
         assert!(lines[1].starts_with("!! about 12.2 s per signing"));
         assert!(describe(&m).iter().any(|(k, v)| k == "trusted.scanCost" && v.starts_with("128000 key derivations")));
+    }
+}
+
+/// REQ-r12 §2.4 (C-R12-3): the record's reconciliation accepts the safe directions and the owner's own
+/// authorized changes, names every other difference with its direction, and raises the "invisible field"
+/// alarm only when the digest moved while every compared field stood still.
+#[cfg(test)]
+mod reconcile_tests {
+    use super::*;
+
+    fn record(policy: Option<PolicyRecord>) -> WalletRecord {
+        let mut v = serde_json::json!({
+            "network": "regtest", "xpub": "tpub", "fingerprint": "00000000", "identity_pk": "02aa", "enclave_id": "bb",
+            "card_hex": "", "card_sig_hex": "", "mrenclave": "", "tier": "T0-nosgx", "recovery_blob_hex": "",
+            "owner_pk": "02cc", "recovery_pk": "02dd"
+        });
+        if let Some(p) = policy {
+            v["policy"] = serde_json::to_value(p).unwrap();
+        }
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn status(
+        mandate: &str,
+        frozen: bool,
+        pending: Option<(&str, u32)>,
+        tpm_bound: bool,
+        digest: &str,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "installed": true, "mandate_hash": mandate, "frozen": frozen,
+            "pending": pending.map(|(h, a)| serde_json::json!([h, a])).unwrap_or(serde_json::Value::Null),
+            "pending_owner": serde_json::Value::Null, "tpm_bound": tpm_bound, "policy_digest": digest
+        })
+    }
+
+    fn installed(mandate: &str, digest: &str) -> PolicyRecord {
+        PolicyRecord { mandate_hash: mandate.into(), digest: digest.into(), ..PolicyRecord::default() }
+    }
+
+    #[test]
+    fn an_accepted_visible_change_adopts_the_new_digest_without_the_invisible_alarm() {
+        let mut w = record(Some(installed("aa", "d0")));
+        // a freeze is taken on sight; the digest moves with it — no diff, the new digest recorded
+        assert!(reconcile_policy(&mut w, &status("aa", true, None, false, "d1")).is_empty());
+        let p = w.policy.as_ref().unwrap();
+        assert!(p.frozen);
+        assert_eq!(p.digest, "d1");
+        // the same fields, another digest: an invisible field moved — named, nothing adopted
+        let diffs = reconcile_policy(&mut w, &status("aa", true, None, false, "d2"));
+        assert_eq!(diffs.len(), 1, "{diffs:?}");
+        assert!(diffs[0].contains("invisible field"), "{diffs:?}");
+        assert_eq!(w.policy.as_ref().unwrap().digest, "d1", "a refused observation never moves the record");
+    }
+
+    #[test]
+    fn the_owners_own_changes_are_accepted_and_consumed() {
+        let mut p = installed("aa", "d0");
+        p.authorized_mandates.push("bb".into());
+        let mut w = record(Some(p));
+        // the tightening this tool signed is installed
+        assert!(reconcile_policy(&mut w, &status("bb", false, None, false, "d1")).is_empty());
+        let p = w.policy.as_ref().unwrap();
+        assert_eq!((p.mandate_hash.as_str(), p.digest.as_str()), ("bb", "d1"));
+        assert!(p.authorized_mandates.is_empty(), "an authorization is spent once seen");
+        // a loosening this tool signed goes pending, then activates into the mandate (C-R12-3)
+        w.policy.as_mut().unwrap().authorized_mandates.push("cc".into());
+        assert!(reconcile_policy(&mut w, &status("bb", false, Some(("cc", 144)), false, "d2")).is_empty());
+        assert_eq!(w.policy.as_ref().unwrap().pending, Some(("cc".to_string(), 144)));
+        assert!(reconcile_policy(&mut w, &status("cc", false, None, false, "d3")).is_empty());
+        let p = w.policy.as_ref().unwrap();
+        assert_eq!((p.mandate_hash.as_str(), p.pending.clone(), p.digest.as_str()), ("cc", None, "d3"));
+        // an unfreeze this tool signed; an anchor this tool made
+        w.policy.as_mut().unwrap().frozen = true;
+        w.policy.as_mut().unwrap().authorized_unfreeze = true;
+        w.policy.as_mut().unwrap().authorized_anchor = true;
+        assert!(reconcile_policy(&mut w, &status("cc", false, None, true, "d4")).is_empty());
+        let p = w.policy.as_ref().unwrap();
+        assert!(!p.frozen && p.tpm_bound && !p.authorized_unfreeze && !p.authorized_anchor);
+    }
+
+    #[test]
+    fn every_other_difference_is_named_with_its_direction() {
+        let mut p = installed("bb", "d1");
+        p.frozen = true;
+        p.tpm_bound = true;
+        let mut w = record(Some(p));
+        // the pre-tightening blob, unfrozen, unanchored: three reverts, each named; nothing adopted
+        let diffs = reconcile_policy(&mut w, &status("aa", false, None, false, "d9"));
+        assert_eq!(diffs.len(), 3, "{diffs:?}");
+        assert!(diffs[0].contains("you installed bb") && diffs[0].contains("REVERT"), "{diffs:?}");
+        assert!(diffs[1].contains("REVERT of your freeze"), "{diffs:?}");
+        assert!(diffs[2].contains("C-R12-2"), "{diffs:?}");
+        let p = w.policy.as_ref().unwrap();
+        assert!(p.frozen && p.tpm_bound && p.mandate_hash == "bb" && p.digest == "d1");
+        // a loosening the owner did not sign
+        let mut w = record(Some(installed("aa", "d0")));
+        let diffs = reconcile_policy(&mut w, &status("aa", false, Some(("zz", 144)), false, "d5"));
+        assert_eq!(diffs.len(), 1, "{diffs:?}");
+        assert!(diffs[0].contains("a loosening you did not sign"), "{diffs:?}");
+    }
+
+    #[test]
+    fn the_first_observation_adopts_only_a_quiet_policy() {
+        let mut w = record(None);
+        let diffs = reconcile_policy(&mut w, &status("aa", true, None, false, "d0"));
+        assert_eq!(diffs.len(), 1, "a frozen first observation is not adopted: {diffs:?}");
+        assert!(diffs[0].contains("no policy on record"), "{diffs:?}");
+        assert!(w.policy.is_none());
+        assert!(reconcile_policy(&mut w, &status("aa", false, None, false, "d1")).is_empty());
+        let p = w.policy.as_ref().unwrap();
+        assert_eq!((p.mandate_hash.as_str(), p.digest.as_str(), p.frozen), ("aa", "d1", false));
+        // a status before the install says nothing about policy
+        let mut w = record(None);
+        assert!(reconcile_policy(&mut w, &serde_json::json!({ "installed": false })).is_empty());
+        assert!(w.policy.is_none());
     }
 }

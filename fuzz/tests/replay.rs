@@ -214,6 +214,9 @@ fn proto_seeds() -> Vec<(u8, Vec<u8>)> {
         tpm_bound: true,
         tpm_expected: 42,
         tpm_last_fresh: true,
+        ops: 0,
+        policy_digest: [0; 32],
+        attest_sig: [0; 64],
     };
     vec![
         (0, TpmProof { attest: h.attest.clone(), sig: h.attest_sig }.encode()),

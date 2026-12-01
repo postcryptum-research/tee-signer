@@ -338,15 +338,68 @@ pub fn message_tweaks(m: &Message) -> Vec<Message> {
             out.push(Recover { enclave_id, nonce, new_owner_pk: flip(new_owner_pk), sig });
             out.push(RotateOwner { enclave_id, nonce, new_owner_pk, sig });
         }
-        Arm { enclave_id, nonce, boot_challenge, seq_seen, sig } => {
-            out.push(Arm { enclave_id: flip(enclave_id), nonce, boot_challenge, seq_seen, sig });
-            out.push(Arm { enclave_id, nonce: nonce.wrapping_add(1), boot_challenge, seq_seen, sig });
-            out.push(Arm { enclave_id, nonce, boot_challenge: flip(boot_challenge), seq_seen, sig });
-            out.push(Arm { enclave_id, nonce, boot_challenge, seq_seen: seq_seen.wrapping_add(1), sig });
-        }
-        Anchor { enclave_id, nonce, boot_challenge, ak_pk, nv_name, counter, seq_seen, sig } => {
+        Arm { enclave_id, nonce, boot_challenge, seq_seen, ops_seen, expected_policy, sig } => {
             let base = |f: &dyn Fn(&mut Message)| {
-                let mut m = Anchor { enclave_id, nonce, boot_challenge, ak_pk, nv_name, counter, seq_seen, sig };
+                let mut m = Arm { enclave_id, nonce, boot_challenge, seq_seen, ops_seen, expected_policy, sig };
+                f(&mut m);
+                m
+            };
+            out.push(base(&|m| {
+                if let Arm { enclave_id, .. } = m {
+                    enclave_id[0] ^= 1
+                }
+            }));
+            out.push(base(&|m| {
+                if let Arm { nonce, .. } = m {
+                    *nonce = nonce.wrapping_add(1)
+                }
+            }));
+            out.push(base(&|m| {
+                if let Arm { boot_challenge, .. } = m {
+                    boot_challenge[0] ^= 1
+                }
+            }));
+            out.push(base(&|m| {
+                if let Arm { seq_seen, .. } = m {
+                    *seq_seen = seq_seen.wrapping_add(1)
+                }
+            }));
+            out.push(base(&|m| {
+                if let Arm { ops_seen, .. } = m {
+                    *ops_seen = ops_seen.wrapping_add(1)
+                }
+            }));
+            out.push(base(&|m| {
+                if let Arm { expected_policy, .. } = m {
+                    expected_policy[0] ^= 1
+                }
+            }));
+        }
+        Anchor {
+            enclave_id,
+            nonce,
+            boot_challenge,
+            ak_pk,
+            nv_name,
+            counter,
+            seq_seen,
+            ops_seen,
+            expected_policy,
+            sig,
+        } => {
+            let base = |f: &dyn Fn(&mut Message)| {
+                let mut m = Anchor {
+                    enclave_id,
+                    nonce,
+                    boot_challenge,
+                    ak_pk,
+                    nv_name,
+                    counter,
+                    seq_seen,
+                    ops_seen,
+                    expected_policy,
+                    sig,
+                };
                 f(&mut m);
                 m
             };
@@ -451,7 +504,18 @@ pub fn message_decode(data: &[u8]) {
 /// Raw bytes → `State`.
 pub fn state_decode(data: &[u8]) {
     let Ok(s) = State::decode(data) else { return };
-    assert_eq!(s.encode(), data, "C-R10-2: State accepted non-canonical bytes");
+    // REQ-r12 §2.6: a version-1 or -2 blob (before the operation count) decodes with `ops = 0` and re-seals as
+    // version 3 by design — the one non-canonical acceptance; its re-encoding must be the canonical v3 of the same
+    // state. A version-3 input must be canonical.
+    let version = u16::from_le_bytes([data[0], data[1]]);
+    if version == signer_core::state::STATE_VERSION_OPS {
+        assert_eq!(s.encode(), data, "C-R10-2: State accepted non-canonical bytes");
+    } else {
+        assert_eq!(s.ops, 0, "an old-version blob decodes with ops = 0");
+        let re = s.encode();
+        assert_eq!(u16::from_le_bytes([re[0], re[1]]), signer_core::state::STATE_VERSION_OPS, "re-seals as v3");
+        assert_eq!(State::decode(&re).expect("the v3 re-encoding decodes"), s, "the v3 re-encoding is the same state");
+    }
     let _ = s.best_height();
     let _ = s.mandate.hash();
     if let Some(t) = &s.tpm {
@@ -604,7 +668,21 @@ pub fn tpm_attest(data: &[u8]) {
 /// Raw bytes → `Receipt`.
 pub fn receipt_decode(data: &[u8]) {
     let Ok(r) = Receipt::decode(data) else { return };
-    assert_eq!(r.encode(), data, "C-R10-2: Receipt accepted non-canonical bytes");
+    // REQ-r12: a version-1 receipt (before `ops`) decodes with `ops = 0` and re-encodes as version 2 by design — the
+    // one non-canonical acceptance; the re-encoding must be the canonical v2 of the same receipt. A v2 input is canonical.
+    let version = u16::from_le_bytes([data[0], data[1]]);
+    if version == signer_core::receipt::RECEIPT_VERSION {
+        assert_eq!(r.encode(), data, "C-R10-2: Receipt accepted non-canonical bytes");
+    } else {
+        assert_eq!(r.ops, 0, "a version-1 receipt decodes with ops = 0");
+        let re = r.encode();
+        assert_eq!(u16::from_le_bytes([re[0], re[1]]), signer_core::receipt::RECEIPT_VERSION, "re-encodes as v2");
+        assert_eq!(
+            Receipt::decode(&re).expect("the v2 re-encoding decodes"),
+            r,
+            "the v2 re-encoding is the same receipt"
+        );
+    }
     let _ = r.digest();
 }
 

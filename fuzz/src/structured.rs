@@ -899,7 +899,10 @@ pub fn state_ops(data: &[u8]) {
             6 | 7 => {
                 let challenge = if flags & 1 != 0 { WRONG_CHALLENGE } else { HONEST_CHALLENGE };
                 let signer = if wrong_key { ring.stranger(&proj.owner_pk) } else { owner_key };
-                let seq_seen = u64::from(rec[4]);
+                let seq_seen = u64::from(rec[4] & 15);
+                let ops_seen = u64::from(rec[4] >> 4);
+                let wrong_policy = flags & 64 != 0;
+                let expected_policy = if wrong_policy { [0x5a; 32] } else { proj.policy_digest() };
                 let (counter, live) = (u64::from(a), u64::from(b));
                 let ak_pk: [u8; 65] = if flags & 16 != 0 {
                     [b; 65]
@@ -911,7 +914,15 @@ pub fn state_ops(data: &[u8]) {
                 let mut m = if flags & 32 != 0 {
                     Message::Cancel { enclave_id: eid, nonce, sig: [0; 64] } // the wrong message type for apply_arm/apply_anchor
                 } else if kind == 6 {
-                    Message::Arm { enclave_id: eid, nonce, boot_challenge: challenge, seq_seen, sig: [0; 64] }
+                    Message::Arm {
+                        enclave_id: eid,
+                        nonce,
+                        boot_challenge: challenge,
+                        seq_seen,
+                        ops_seen,
+                        expected_policy,
+                        sig: [0; 64],
+                    }
                 } else {
                     Message::Anchor {
                         enclave_id: eid,
@@ -921,6 +932,8 @@ pub fn state_ops(data: &[u8]) {
                         nv_name: h.anchor.nv_name,
                         counter,
                         seq_seen,
+                        ops_seen,
+                        expected_policy,
                         sig: [0; 64],
                     }
                 };
@@ -939,8 +952,21 @@ pub fn state_ops(data: &[u8]) {
                     check_err(&r, Reason::PolicyNonce, "arm/anchor with the wrong nonce");
                 } else if flags & 1 != 0 {
                     check_err(&r, Reason::ArmChallenge, "arm/anchor with another load's challenge");
+                } else if wrong_policy {
+                    // REQ-r12 §2.9: the policy is the hard gate, checked before any count
+                    check_err(
+                        &r,
+                        Reason::ArmPolicyMismatch,
+                        "arm/anchor over a policy the owner's record does not expect",
+                    );
                 } else if seq_seen > proj.seq {
                     check_err(&r, Reason::ArmSeqBehind, "arm/anchor claiming a seq the enclave never reached");
+                } else if ops_seen > proj.ops {
+                    check_err(
+                        &r,
+                        Reason::ArmOpsBehind,
+                        "arm/anchor claiming an operation count the enclave never reached",
+                    );
                 } else if kind == 7 && proj.tpm.as_ref().is_some_and(|t| t.ak_pk != ak_pk) {
                     check_err(&r, Reason::AnchorTpmMismatch, "anchor naming another AK than the bound one");
                 } else if kind == 7 && live < counter {
@@ -981,6 +1007,8 @@ pub fn state_ops(data: &[u8]) {
                         nonce,
                         boot_challenge: HONEST_CHALLENGE,
                         seq_seen: 0,
+                        ops_seen: 0,
+                        expected_policy: [0; 32],
                         sig: [0; 64],
                     },
                     _ => Message::Anchor {
@@ -991,6 +1019,8 @@ pub fn state_ops(data: &[u8]) {
                         nv_name: h.anchor.nv_name,
                         counter: u64::from(b),
                         seq_seen: 0,
+                        ops_seen: 0,
+                        expected_policy: [0; 32],
                         sig: [0; 64],
                     },
                 };

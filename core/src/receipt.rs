@@ -7,8 +7,10 @@ use alloc::vec::Vec;
 use crate::encoding::{Dec, DecodeError, Enc};
 use crate::judge::Summary;
 
-/// Receipt encoding version.
-pub const RECEIPT_VERSION: u16 = 1;
+/// Receipt encoding version. Version 2 (REQ-r12) appends `ops`; version 1 still decodes with `ops = 0`.
+pub const RECEIPT_VERSION: u16 = 2;
+/// The version before REQ-r12.
+pub const RECEIPT_VERSION_1: u16 = 1;
 /// Signature domain.
 pub const DOMAIN: &str = "tee-signer/receipt/v1";
 
@@ -37,6 +39,10 @@ pub struct Receipt {
     pub pending_hash: Option<[u8; 32]>,
     /// Owner nonce.
     pub nonce: u64,
+    /// REQ-r12: the operation count of the state this signing was judged from (the sealed result carries
+    /// `ops + 1`). The monitor reads `ops` from receipts — the signed channel — and alarms on a regression
+    /// or a repeat, as it does for `seq`.
+    pub ops: u64,
 }
 
 impl Receipt {
@@ -54,6 +60,7 @@ impl Receipt {
             mandate_hash: s.mandate_hash,
             pending_hash: s.pending_hash,
             nonce: s.nonce,
+            ops: s.ops,
         }
     }
 
@@ -75,14 +82,16 @@ impl Receipt {
             .option(self.pending_hash.as_ref(), |e, h| {
                 e.fixed(h);
             })
-            .u64(self.nonce);
+            .u64(self.nonce)
+            .u64(self.ops);
         e.finish()
     }
 
     /// Strict decode.
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut d = Dec::new(bytes);
-        if d.u16()? != RECEIPT_VERSION {
+        let version = d.u16()?;
+        if version != RECEIPT_VERSION && version != RECEIPT_VERSION_1 {
             return Err(DecodeError);
         }
         let r = Receipt {
@@ -99,6 +108,7 @@ impl Receipt {
             mandate_hash: d.fixed()?,
             pending_hash: d.option(|d| d.fixed())?,
             nonce: d.u64()?,
+            ops: if version == RECEIPT_VERSION { d.u64()? } else { 0 },
         };
         d.finish()?;
         Ok(r)

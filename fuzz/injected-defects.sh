@@ -5,7 +5,7 @@
 # core/ is clean at the end. Nothing is committed; nothing here ever reaches main.
 #   fuzz/injected-defects.sh            run every case
 # The auditor re-runs this in a decorrelated clone (RESP-r10 C7). Cases are phase 1 (decoders); phase 2
-# adds the Σ-overflow guard (F7) and the C-R9-C freshness gate (F10).
+# adds the Σ-overflow guard (F7) and the C-R9-C freshness gate (F10); R12 adds the override bindings.
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
@@ -13,7 +13,7 @@ cd "$ROOT"
 rc=0
 gate() {
   (cd fuzz && cargo test -q --no-default-features --test replay 2>&1 \
-    | grep -E 'test result|fails its oracle|C-R10|C-R9|F10|Dec::|not reflexive|STATE_INVALID|POLICY_TOO_EXPENSIVE|R11' | sed 's/^thread.*panicked at //' | sort -u | head -6)
+    | grep -E 'test result|fails its oracle|C-R10|C-R9|F10|Dec::|not reflexive|STATE_INVALID|POLICY_TOO_EXPENSIVE|R11|R12|ops|ARM_' | sed 's/^thread.*panicked at //' | sort -u | head -6)
 }
 case_() { # <name> <file> <sed-expr> <text that must be present after the edit>
   local name=$1 file=$2 expr=$3 must=$4 out
@@ -101,6 +101,18 @@ case_ "C-R7-3: the mark no longer ratchets on an accepted owner message" \
   enclave/rcore/src/ops.rs 's/^(\s+)session::raise\(ns\.seq\);$/\1let _ = ns.seq;/' 'let _ = ns.seq;'
 case_ "F10: INSTALL skips the wallet check (a mandate for another wallet installs)" \
   enclave/rcore/src/ops.rs 's/if mandate\.wallet != want \{/if false {/' 'if false {'
+
+# --- R12 (F-2026-12-01-01): the override bindings — the ops count advances in the one seal helper; the policy digest and
+# the counts are compared in the one shared check (C-R12-1); the dispatch model mirrors the count and predicts the
+# attested status, the structured oracle predicts the refusal order ---
+case_ "R12 C-R12-1: the operation count no longer advances (a tightening or a freeze leaves ops unchanged)" \
+  enclave/rcore/src/ops.rs 's/if advance_ops \&\& s\.bump_ops\(\)\.is_none\(\) \{/if false \&\& s.bump_ops().is_none() {/' 'if false && s.bump_ops().is_none() {'
+case_ "R12: the policy check dropped (a reverted policy passes the override)" \
+  core/src/state.rs 's/if \*expected_policy != self\.policy_digest\(\) \{/if false {/' 'if false {'
+case_ "R12: the ops comparison dropped (ARM_OPS_BEHIND never fires)" \
+  core/src/state.rs 's/Self::behind\(ops_seen, self\.ops, Reason::ArmOpsBehind\)$/Self::behind(0, self.ops, Reason::ArmOpsBehind)/' 'Self::behind(0, self.ops, Reason::ArmOpsBehind)'
+case_ "R12 C-R12-4: the status attestation signs the wrong bytes (the digest domain collapsed onto the receipt's)" \
+  core/src/proto.rs 's#pub const STATUS_ATTEST_DOMAIN: &str = "tee-signer/status-attest/v1";#pub const STATUS_ATTEST_DOMAIN: \&str = "tee-signer/receipt/v1";#' 'pub const STATUS_ATTEST_DOMAIN: &str = "tee-signer/receipt/v1";'
 
 echo "== core/ and enclave/rcore/src/ restored: $([ -z "$(git status --porcelain core/ enclave/rcore/src/)" ] && echo clean || echo 'DIRTY — check git status')"
 [ "$rc" = 0 ] && echo "== every injected defect was caught" || echo "== rc=$rc (1 = a defect was NOT caught; 3 = an edit did not apply)"

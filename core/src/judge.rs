@@ -38,6 +38,8 @@ pub struct Summary {
     pub pending_hash: Option<[u8; 32]>,
     /// Owner nonce at judgement.
     pub nonce: u64,
+    /// REQ-r12: the operation count of the state judged (the shell's seal advances it by one).
+    pub ops: u64,
 }
 
 /// The verdict.
@@ -341,6 +343,7 @@ fn judge_checks(
     }
     Ok(Summary {
         seq,
+        ops: s.ops,
         txid: c.txid,
         net_outflow,
         unlisted,

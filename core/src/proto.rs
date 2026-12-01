@@ -376,6 +376,13 @@ pub struct StatusResponse {
     pub tpm_expected: u64,
     /// REQ-r9: the last counter proof verified in this enclave load was fresh (volatile).
     pub tpm_last_fresh: bool,
+    /// REQ-r12: the operation count (0 before install).
+    pub ops: u64,
+    /// REQ-r12 §2.8: `State::policy_digest()` of the loaded blob (zeros before install).
+    pub policy_digest: [u8; 32],
+    /// REQ-r12 §2.8: the identity key's signature over `attest_digest()`; the owner's tool verifies it under
+    /// the record's identity key before it shows or raises anything (`STATUS_UNATTESTED` otherwise).
+    pub attest_sig: [u8; 64],
 }
 
 impl StatusResponse {
@@ -414,8 +421,27 @@ impl StatusResponse {
             .bool(self.auto_arm)
             .bool(self.tpm_bound)
             .u64(self.tpm_expected)
-            .bool(self.tpm_last_fresh);
+            .bool(self.tpm_last_fresh)
+            .u64(self.ops)
+            .fixed(&self.policy_digest)
+            .fixed(&self.attest_sig);
         e.finish()
+    }
+
+    /// REQ-r12 §2.8 (C-R12-4): the digest the enclave's identity key signs over a status — the loaded
+    /// blob's policy digest, the three counts, this load's session id and challenge, and the TPM binding —
+    /// under its own domain, so that a status signature never stands in for a receipt or a card.
+    pub fn attest_digest(&self) -> [u8; 32] {
+        status_attest_digest(
+            &self.policy_digest,
+            self.ops,
+            self.seq,
+            self.nonce,
+            &self.session_id,
+            &self.boot_challenge,
+            self.tpm_bound,
+            self.tpm_expected,
+        )
     }
     /// Strict decode.
     pub fn decode(b: &[u8]) -> Result<Self, DecodeError> {
@@ -450,10 +476,42 @@ impl StatusResponse {
             tpm_bound: d.bool()?,
             tpm_expected: d.u64()?,
             tpm_last_fresh: d.bool()?,
+            ops: d.u64()?,
+            policy_digest: d.fixed()?,
+            attest_sig: d.fixed()?,
         };
         d.finish()?;
         Ok(r)
     }
+}
+
+/// REQ-r12 §2.8: the domain of the status attestation's signature (distinct from the receipt's and the card's).
+pub const STATUS_ATTEST_DOMAIN: &str = "tee-signer/status-attest/v1";
+
+/// REQ-r12 §2.8: the status attestation's digest from its parts — computed by the enclave over the status it
+/// returns and by the owner's tool over the JSON the host relayed, so a relayed status that does not verify under
+/// the identity key is refused (`STATUS_UNATTESTED`).
+#[allow(clippy::too_many_arguments)]
+pub fn status_attest_digest(
+    policy_digest: &[u8; 32],
+    ops: u64,
+    seq: u64,
+    nonce: u64,
+    session_id: &[u8; 16],
+    boot_challenge: &[u8; 32],
+    tpm_bound: bool,
+    tpm_expected: u64,
+) -> [u8; 32] {
+    let mut e = Enc::new();
+    e.fixed(policy_digest)
+        .u64(ops)
+        .u64(seq)
+        .u64(nonce)
+        .fixed(session_id)
+        .fixed(boot_challenge)
+        .bool(tpm_bound)
+        .u64(tpm_expected);
+    crate::domain_digest(STATUS_ATTEST_DOMAIN, &e.finish())
 }
 
 /// `POLICY` response.

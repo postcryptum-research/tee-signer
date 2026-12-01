@@ -36,7 +36,7 @@ cargo test --no-default-features                 # the replay gate (stable; what
 FUZZ_IGNORE_CRASHES=1 ./run.sh <target> 3600 4   # keep exploring past a known open finding (fork mode)
 cargo +nightly-2026-06-21 fuzz cmin --fuzz-dir . <target> corpus/<target>   # minimise the grown corpus before committing it
 TEE_FUZZ_SEEDS_OUT=seeds cargo test --no-default-features --test replay -- --ignored write_seeds   # regenerate seeds/
-./injected-defects.sh                            # C-R10-7(b): every reverted core guard must turn the gate red (restores core/)
+./injected-defects.sh                            # C-R10-7(b): every reverted core guard must turn the gate red (restores core/); R12 adds four cases on the override bindings
 ./coverage.sh <target>                           # C-R10-7(a): functions of core/src the inputs reach (seeds + corpus + regressions; reports in coverage/<target>/)
 ```
 

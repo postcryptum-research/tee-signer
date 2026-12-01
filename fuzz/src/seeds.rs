@@ -180,7 +180,15 @@ fn build() -> Honest {
     );
     add(
         "arm",
-        Message::Arm { enclave_id: eid, nonce: 7, boot_challenge: [0x11; 32], seq_seen: 7, sig: [0; 64] },
+        Message::Arm {
+            enclave_id: eid,
+            nonce: 7,
+            boot_challenge: [0x11; 32],
+            seq_seen: 7,
+            ops_seen: 9,
+            expected_policy: [0x22; 32],
+            sig: [0; 64],
+        },
         &keys.owner,
     );
     add(
@@ -193,6 +201,8 @@ fn build() -> Honest {
             nv_name,
             counter: 42,
             seq_seen: 7,
+            ops_seen: 9,
+            expected_policy: [0x22; 32],
             sig: [0; 64],
         },
         &keys.owner,
@@ -225,6 +235,7 @@ fn build() -> Honest {
         mandate_hash: mandate.hash(),
         pending_hash: None,
         nonce: 1,
+        ops: 3,
     };
     let receipt_sig = sign_digest_secp(&secp, &identity_sk, &receipt.digest());
     let card = IdentityCard {

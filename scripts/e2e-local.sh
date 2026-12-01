@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Owner flow end to end against a simulated signerd (nosgx): keys, init, recovery check, install,
-# tighten (applies), loosen (pending) + cancel by the recovery key, freeze/unfreeze.
+# tighten (applies), loosen (pending) + cancel by the recovery key, freeze/unfreeze; REQ-r7 arm after a
+# restart; REQ-r9 the TPM counter (software stand-in); REQ-r12 the override bindings — the owner's record
+# follows every owner operation (every owner command carries --wallet-record, as the FAQ tells the owner).
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 S=${E2E_DIR:-/tmp/tee-signer-e2e-local}; rm -rf "$S"; mkdir -p "$S/state"
 SD=$ROOT/host/signerd/target/debug/signerd; OC=$ROOT/owner/owner-cli/target/debug/owner-cli
+OCW=("$OC" --wallet-record "$S/wallet.json")   # the owner's commands with the record: the counts and the policy follow (REQ-r12)
 "$SD" run --state-dir "$S/state" --listen 127.0.0.1:7391 > "$S/signerd.log" 2>&1 &
 SDPID=$!; trap 'kill $SDPID 2>/dev/null || true' EXIT; sleep 1.5
 export SIGNERD_URL=http://127.0.0.1:7391 SIGNERD_TOKEN_FILE=$S/state/token OWNER_PASSPHRASE=test-passphrase-123
@@ -24,24 +27,24 @@ cat > "$S/mandate.json" <<JSON
   "validity": { "notAfterHeight": 100000 }, "timelockBlocks": 144 }
 JSON
 "$OC" policy-build --json "$S/mandate.json" | grep -E "^  hash"
-"$OC" policy-sign --json "$S/mandate.json" --key "$S/owner.key" | tail -1
-st() { "$OC" status | python3 -c "import json,sys;d=json.load(sys.stdin);print('  status:', {k:d[k] for k in ['installed','nonce','seq','frozen','best_height','pending']})"; }
+"${OCW[@]}" policy-sign --json "$S/mandate.json" --key "$S/owner.key" | tail -1
+st() { "${OCW[@]}" status | python3 -c "import json,sys;d=json.load(sys.stdin);print('  status:', {k:d[k] for k in ['installed','nonce','seq','frozen','best_height','pending']})"; }
 st
 python3 - <<PY
 import json;d=json.load(open('$S/mandate.json'));d['destinations']['unlisted']['maxPerTx']=500000;json.dump(d,open('$S/mandate2.json','w'))
 d=json.load(open('$S/mandate.json'));d['destinations']['unlisted']['maxPerTx']=2000000;json.dump(d,open('$S/mandate3.json','w'))
 PY
-echo "--- tighten ---"; "$OC" policy-show --json "$S/mandate2.json" | grep -E "DIFF|classification"; "$OC" policy-sign --json "$S/mandate2.json" --key "$S/owner.key" | tail -1; st
-echo "--- loosen (pending) then cancel with the RECOVERY key ---"; "$OC" policy-sign --json "$S/mandate3.json" --key "$S/owner.key" | tail -1; st; "$OC" cancel --key "$S/recovery.key"; st
-echo "--- freeze (unauthenticated) / unfreeze (owner) ---"; "$OC" freeze; st; "$OC" unfreeze --key "$S/owner.key"; st
+echo "--- tighten ---"; "$OC" policy-show --json "$S/mandate2.json" | grep -E "DIFF|classification"; "${OCW[@]}" policy-sign --json "$S/mandate2.json" --key "$S/owner.key" | tail -1; st
+echo "--- loosen (pending) then cancel with the RECOVERY key ---"; "${OCW[@]}" policy-sign --json "$S/mandate3.json" --key "$S/owner.key" | tail -1; st; "${OCW[@]}" cancel --key "$S/recovery.key"; st
+echo "--- freeze (unauthenticated) / unfreeze (owner) ---"; "$OC" freeze; st; "${OCW[@]}" unfreeze --key "$S/owner.key"; st
 echo "--- REQ-r7: a loosening pending, the signer frozen, then a RESTART = a pause until the owner arms this load ---"
-"$OC" policy-sign --json "$S/mandate3.json" --key "$S/owner.key" | tail -1; st
-PENDING_BEFORE=$("$OC" status 2>/dev/null | python3 -c "import json,sys;print(json.dumps(json.load(sys.stdin)['pending']))")
+"${OCW[@]}" policy-sign --json "$S/mandate3.json" --key "$S/owner.key" | tail -1; st
+PENDING_BEFORE=$("${OCW[@]}" status 2>/dev/null | python3 -c "import json,sys;print(json.dumps(json.load(sys.stdin)['pending']))")
 "$OC" freeze >/dev/null
 kill $SDPID; wait $SDPID 2>/dev/null || true
 "$SD" run --state-dir "$S/state" --listen 127.0.0.1:7391 >> "$S/signerd.log" 2>&1 &
 SDPID=$!; trap 'kill $SDPID 2>/dev/null || true' EXIT; sleep 1.5
-"$OC" status 2>/dev/null | python3 -c "
+"${OCW[@]}" status 2>/dev/null | python3 -c "
 import json,sys;d=json.load(sys.stdin)
 assert d['boot_armed'] is False, 'a restarted enclave must be unarmed'
 assert d['frozen'] is True, 'a freeze taken before the restart persists'
@@ -49,17 +52,17 @@ assert json.dumps(d['pending']) == '$PENDING_BEFORE', 'a pending loosening keeps
 assert d['auto_arm'] is False
 print('  after restart:', {k:d[k] for k in ['boot_armed','frozen','pending','seq','nonce']})"
 echo "--- the owner arms this load (the record on this machine: last_seen_seq $(python3 -c "import json;print(json.load(open('$S/wallet.json')).get('last_seen_seq'))")) ---"
-"$OC" --wallet-record "$S/wallet.json" arm --key "$S/owner.key"
-"$OC" status | python3 -c "
+"${OCW[@]}" arm --key "$S/owner.key"
+"${OCW[@]}" status | python3 -c "
 import json,sys;d=json.load(sys.stdin)
 assert d['boot_armed'] is True
 assert d['frozen'] is True, 'arming does not unfreeze'
 assert json.dumps(d['pending']) == '$PENDING_BEFORE', 'arming does not accelerate a pending loosening'
 print('  after arm:', {k:d[k] for k in ['boot_armed','frozen','pending','seq','nonce']})"
 echo "--- a second arm for the same load is refused (the nonce was spent; nothing to do) ---"
-if out=$("$OC" --wallet-record "$S/wallet.json" arm --key "$S/owner.key" 2>&1); then echo "UNEXPECTED: second arm accepted: $out"; exit 1; fi
+if out=$("${OCW[@]}" arm --key "$S/owner.key" 2>&1); then echo "UNEXPECTED: second arm accepted: $out"; exit 1; fi
 case "$out" in *"already armed"*) echo "  refused: already armed";; *) echo "UNEXPECTED: $out"; exit 1;; esac
-"$OC" unfreeze --key "$S/owner.key"; "$OC" cancel --key "$S/recovery.key"; st
+"${OCW[@]}" unfreeze --key "$S/owner.key"; "${OCW[@]}" cancel --key "$S/recovery.key"; st
 
 echo "=== REQ-r9: the TPM counter as the freshness source (software stand-in: SIGNERD_TPM=software:FILE) ==="
 # the daemon restarts WITH a TPM transport; the state is still unanchored, so nothing changes yet
@@ -67,28 +70,28 @@ kill $SDPID; wait $SDPID 2>/dev/null || true
 export SIGNERD_TPM=software:$S/tpm.json
 "$SD" run --state-dir "$S/state" --listen 127.0.0.1:7391 >> "$S/signerd.log" 2>&1 &
 SDPID=$!; trap 'kill $SDPID 2>/dev/null || true' EXIT; sleep 1.5
-"$OC" status | python3 -c "
+"${OCW[@]}" status | python3 -c "
 import json,sys;d=json.load(sys.stdin)
 assert d['tpm_bound'] is False and d['boot_armed'] is False, d
 print('  unanchored after restart:', {k:d[k] for k in ['tpm_bound','tpm_expected','boot_armed','tpm_transport']})"
-"$OC" --wallet-record "$S/wallet.json" arm --key "$S/owner.key" >/dev/null
+"${OCW[@]}" arm --key "$S/owner.key" >/dev/null
 echo "--- the owner anchors: tpm-info + an attested certify over the owner's nonce (C-R9-D) ---"
 "$SD" tpm-info --state-dir "$S/state" --url http://127.0.0.1:7391 --out "$S/tpm-info.json"
 openssl rand -hex 32 > "$S/anchor-nonce.txt"
 "$SD" tpm-certify --state-dir "$S/state" --url http://127.0.0.1:7391 --nonce-file "$S/anchor-nonce.txt" --out "$S/anchor-proof.json"
 echo "--- REQ-r9a, the 2026-11-18 case: two state writes land between the owner's certify and the anchor's apply (the feed persisting blocks); the anchor must pin the LIVE counter, not the owner's snapshot ---"
-"$OC" freeze >/dev/null; "$OC" unfreeze --key "$S/owner.key" >/dev/null   # two persists → the counter is 2 past the attested value
-"$OC" --wallet-record "$S/wallet.json" anchor --key "$S/owner.key" --tpm-info-file "$S/tpm-info.json" --proof-file "$S/anchor-proof.json" --proof-nonce-file "$S/anchor-nonce.txt"
+"$OC" freeze >/dev/null; "${OCW[@]}" unfreeze --key "$S/owner.key" >/dev/null   # two persists → the counter is 2 past the attested value
+"${OCW[@]}" anchor --key "$S/owner.key" --tpm-info-file "$S/tpm-info.json" --proof-file "$S/anchor-proof.json" --proof-nonce-file "$S/anchor-nonce.txt"
 "$SD" tpm-info --state-dir "$S/state" --url http://127.0.0.1:7391 --out "$S/tpm-info-after.json"
 python3 -c "import json;d=json.load(open('$S/tpm-info-after.json'))['response'];import urllib.request;s=json.load(urllib.request.urlopen(urllib.request.Request('http://127.0.0.1:7391/v1/status',headers={'Authorization':'Bearer '+open('$S/state/token').read().strip()})));assert s['tpm_expected']==d['counter'], ('REQ-r9a: blob expects', s['tpm_expected'], 'TPM at', d['counter']);print('  REQ-r9a: blob expects', s['tpm_expected'], '== TPM counter', d['counter'], '(attested value + 2 persists + 1) ✓')"
 C0=$(python3 -c "import json;print(json.load(open('$S/tpm.json'))['counter'])")
-"$OC" status | python3 -c "
+"${OCW[@]}" status | python3 -c "
 import json,sys;d=json.load(sys.stdin)
 assert d['tpm_bound'] is True and d['tpm_expected'] == $C0, d
 print('  anchored:', {k:d[k] for k in ['tpm_bound','tpm_expected','tpm_last_fresh','boot_armed','nonce']})"
 echo "--- every state change now carries a proof (the daemon does nonce → certify → deposit → call), and the counter follows ---"
-"$OC" freeze >/dev/null; "$OC" unfreeze --key "$S/owner.key" >/dev/null
-"$OC" status | python3 -c "
+"$OC" freeze >/dev/null; "${OCW[@]}" unfreeze --key "$S/owner.key" >/dev/null
+"${OCW[@]}" status | python3 -c "
 import json,sys;d=json.load(sys.stdin)
 assert d['tpm_expected'] == $C0 + 2 and d['tpm_last_fresh'] is True, d
 print('  after freeze+unfreeze:', {k:d[k] for k in ['tpm_expected','tpm_last_fresh','frozen','nonce']})"
@@ -96,32 +99,37 @@ echo "--- an UNATTENDED restart: no owner, the fresh counter arms the load by it
 kill $SDPID; wait $SDPID 2>/dev/null || true
 "$SD" run --state-dir "$S/state" --listen 127.0.0.1:7391 >> "$S/signerd.log" 2>&1 &
 SDPID=$!; trap 'kill $SDPID 2>/dev/null || true' EXIT; sleep 1.5
-"$OC" status | python3 -c "
+"${OCW[@]}" status | python3 -c "
 import json,sys;d=json.load(sys.stdin); assert d['boot_armed'] is False, 'a reload starts unarmed'; print('  after restart:', {k:d[k] for k in ['boot_armed','tpm_last_fresh']})"
 "$OC" freeze >/dev/null   # the first state-changing call: the proof is fresh → armed without the owner
-"$OC" status | python3 -c "
+"${OCW[@]}" status | python3 -c "
 import json,sys;d=json.load(sys.stdin)
 assert d['boot_armed'] is True and d['tpm_last_fresh'] is True and d['frozen'] is True, d
 print('  after one fresh call:', {k:d[k] for k in ['boot_armed','tpm_last_fresh','tpm_expected']})"
-"$OC" unfreeze --key "$S/owner.key" >/dev/null
+"${OCW[@]}" unfreeze --key "$S/owner.key" >/dev/null
 echo "--- the ROLLBACK: root restores an older state file and restarts — STATE_STALE, no auto-arm, until the owner anchors ---"
 cp "$S/state/state.sealed" "$S/state.sealed.old"
-"$OC" freeze >/dev/null; "$OC" unfreeze --key "$S/owner.key" >/dev/null   # two more seals: the counter is 2 ahead of the old file
+"$OC" freeze >/dev/null; "${OCW[@]}" unfreeze --key "$S/owner.key" >/dev/null   # two more seals: the counter is 2 ahead of the old file
+"${OCW[@]}" status >/dev/null 2>&1   # the record saw both operations
 kill $SDPID; wait $SDPID 2>/dev/null || true
 cp "$S/state.sealed.old" "$S/state/state.sealed"
 "$SD" run --state-dir "$S/state" --listen 127.0.0.1:7391 >> "$S/signerd.log" 2>&1 &
 SDPID=$!; trap 'kill $SDPID 2>/dev/null || true' EXIT; sleep 1.5
 if out=$("$OC" freeze 2>&1); then echo "UNEXPECTED: a rolled-back state was accepted: $out"; exit 1; fi
 case "$out" in *STATE_STALE*) echo "  refused: STATE_STALE";; *) echo "UNEXPECTED: $out"; exit 1;; esac
-"$OC" status | python3 -c "
+"${OCW[@]}" status | python3 -c "
 import json,sys;d=json.load(sys.stdin)
 assert d['boot_armed'] is False and d['tpm_last_fresh'] is False, 'a stale proof never arms'
 print('  rolled back:', {k:d[k] for k in ['boot_armed','tpm_last_fresh','tpm_expected']})"
-echo "--- the owner's Anchor is the attended override (the owner-cli shows the rollback signature: seq is not behind here, only the counter) ---"
+echo "--- the owner's Anchor is the attended override; REQ-r12: the tool sees the count regression (seq is not behind — ops is) and refuses until the owner says they investigated ---"
 openssl rand -hex 32 > "$S/anchor-nonce2.txt"
 "$SD" tpm-certify --state-dir "$S/state" --url http://127.0.0.1:7391 --nonce-file "$S/anchor-nonce2.txt" --out "$S/anchor-proof2.json"
-"$OC" --wallet-record "$S/wallet.json" anchor --key "$S/owner.key" --tpm-info-file "$S/tpm-info.json" --proof-file "$S/anchor-proof2.json" --proof-nonce-file "$S/anchor-nonce2.txt" | tail -1
-"$OC" status | python3 -c "
+A2=(anchor --key "$S/owner.key" --tpm-info-file "$S/tpm-info.json" --proof-file "$S/anchor-proof2.json" --proof-nonce-file "$S/anchor-nonce2.txt")
+if out=$("${OCW[@]}" "${A2[@]}" 2>&1); then echo "UNEXPECTED: anchor over a rollback signature accepted: $out"; exit 1; fi
+case "$out" in *"ROLLBACK SIGNATURE: ops "*"REFUSED to anchor over a rollback signature"*) echo "  refused: ops behind (2 operations undone), seq equal";; *) echo "UNEXPECTED: $out"; exit 1;; esac
+"${OCW[@]}" "${A2[@]}" --i-have-investigated 2>&1 | grep -E "ACCEPTED BY THE OWNER|^\{" | cut -c1-160
+python3 -c "import json;a=json.load(open('$S/wallet.json'))['rollback_acceptances'];assert len(a)==1 and 'ops ' in a[0], a;print('  logged in the record:', a[0][:60]+'…')"
+"${OCW[@]}" status | python3 -c "
 import json,sys;d=json.load(sys.stdin); assert d['boot_armed'] is True and d['tpm_bound'] is True, d; print('  re-anchored:', {k:d[k] for k in ['boot_armed','tpm_expected','nonce']})"
 echo "--- a lying host (the transport certifies a stale value / a foreign key): refused by name, nothing signs ---"
 for LIE in stale sig nonce index parse; do
@@ -134,5 +142,64 @@ done
 kill $SDPID; wait $SDPID 2>/dev/null || true
 "$SD" run --state-dir "$S/state" --listen 127.0.0.1:7391 >> "$S/signerd.log" 2>&1 &
 SDPID=$!; trap 'kill $SDPID 2>/dev/null || true' EXIT; sleep 1.5
-"$OC" freeze >/dev/null; "$OC" unfreeze --key "$S/owner.key" >/dev/null; st
-echo "e2e-local: OK (incl. REQ-r9 TPM counter)"
+"$OC" freeze >/dev/null; "${OCW[@]}" unfreeze --key "$S/owner.key" >/dev/null; st
+
+echo "=== REQ-r12 (F-2026-12-01-01): the override sees every operation — a reverted POLICY is refused whatever the counts say ==="
+restart_with() { kill $SDPID; wait $SDPID 2>/dev/null || true; cp "$1" "$S/state/state.sealed"; "$SD" run --state-dir "$S/state" --listen 127.0.0.1:7391 >> "$S/signerd.log" 2>&1 & SDPID=$!; trap 'kill $SDPID 2>/dev/null || true' EXIT; sleep 1.5; }
+echo "--- (a) the owner tightens (the record follows); root restores the pre-tightening blob ---"
+"${OCW[@]}" status >/dev/null 2>&1; cp "$S/state/state.sealed" "$S/state.sealed.pre-tighten"
+python3 -c "import json;d=json.load(open('$S/mandate2.json'));d['destinations']['unlisted']['maxPerTx']=250000;json.dump(d,open('$S/mandate4.json','w'))"
+M4=$("$OC" policy-build --json "$S/mandate4.json" | grep -E "^  hash" | awk '{print $2}')
+"${OCW[@]}" policy-sign --json "$S/mandate4.json" --key "$S/owner.key" | tail -1; st
+restart_with "$S/state.sealed.pre-tighten"
+if out=$("$OC" freeze 2>&1); then echo "UNEXPECTED: the pre-tightening blob was taken as fresh: $out"; exit 1; fi
+case "$out" in *STATE_STALE*) echo "  rolled back to the pre-tightening blob: STATE_STALE (the counter is 1 ahead)";; *) echo "UNEXPECTED: $out"; exit 1;; esac
+out=$("${OCW[@]}" status 2>&1 >/dev/null)
+case "$out" in *"POLICY DIFFERS"*"mandate: you installed ${M4:0:16}"*"REVERT"*) echo "  status: POLICY DIFFERS — the mandate REVERT is named";; *) echo "UNEXPECTED: $out"; exit 1;; esac
+openssl rand -hex 32 > "$S/anchor-nonce3.txt"
+"$SD" tpm-certify --state-dir "$S/state" --url http://127.0.0.1:7391 --nonce-file "$S/anchor-nonce3.txt" --out "$S/anchor-proof3.json"
+A3=(anchor --key "$S/owner.key" --tpm-info-file "$S/tpm-info.json" --proof-file "$S/anchor-proof3.json" --proof-nonce-file "$S/anchor-nonce3.txt")
+echo "--- the tool refuses to build the override: the counts first, then the policy — investigated or not ---"
+if out=$("${OCW[@]}" "${A3[@]}" 2>&1); then echo "UNEXPECTED: $out"; exit 1; fi
+case "$out" in *"REFUSED to anchor over a rollback signature"*) echo "  refused: ops behind";; *) echo "UNEXPECTED: $out"; exit 1;; esac
+if out=$("${OCW[@]}" "${A3[@]}" --i-have-investigated 2>&1); then echo "UNEXPECTED: $out"; exit 1; fi
+case "$out" in *"POLICY DIFFERS: mandate: you installed"*"REFUSED to anchor: the policy the enclave holds is not the one your record expects"*) echo "  refused: the policy (mandate REVERT), --i-have-investigated notwithstanding";; *) echo "UNEXPECTED: $out"; exit 1;; esac
+if out=$("${OCW[@]}" "${A3[@]}" --accept-policy "$(printf '0%.0s' $(seq 64))" --i-have-investigated 2>&1); then echo "UNEXPECTED: $out"; exit 1; fi
+case "$out" in *"is not the digest the enclave attests"*) echo "  refused: --accept-policy with a digest other than the attested one";; *) echo "UNEXPECTED: $out"; exit 1;; esac
+echo "--- a record whose digest was tampered (every compared field agrees with the enclave, the digest does not): the tool refuses on its own ---"
+# (the enclave's own ARM_POLICY_MISMATCH is unreachable from here with a correct tool: a status is believed only under the
+#  identity key's attestation and carries this load's challenge, so the only status the tool can be shown is this load's,
+#  which shows the reverted policy — the replay test drives the enclave's check directly)
+cp "$S/wallet.json" "$S/wallet.json.bak"
+"$OC" status 2>/dev/null > "$S/status-rolled-back.json"
+python3 -c "
+import json;p='$S/wallet.json';w=json.load(open(p));st=json.load(open('$S/status-rolled-back.json'))
+w['policy']['mandate_hash']=st['mandate_hash']; w['policy']['digest']='00'*32
+w['last_seen_ops']=st['ops']; w['last_seen_nonce']=st['nonce']; w['last_seen_seq']=st['seq']; json.dump(w,open(p,'w'),indent=2)"
+if out=$("${OCW[@]}" "${A3[@]}" 2>&1); then echo "UNEXPECTED: an override was built from a record with a wrong policy digest: $out"; exit 1; fi
+case "$out" in *"invisible field changed"*"REFUSED to anchor: the policy"*) echo "  refused: the record's digest disagrees with the attested one while every compared field agrees (an invisible field)";; *) echo "UNEXPECTED: $out"; exit 1;; esac
+cp "$S/wallet.json.bak" "$S/wallet.json"
+echo "--- the sanctioned path: the attested digest typed back with --i-have-investigated (both digests logged); then the owner re-installs the tightening ---"
+DIG=$(python3 -c "import json;print(json.load(open('$S/status-rolled-back.json'))['policy_digest'])")
+"${OCW[@]}" "${A3[@]}" --accept-policy "$DIG" --i-have-investigated 2>&1 | grep -E "ACCEPTED BY THE OWNER|^\{" | cut -c1-160
+python3 -c "import json;a=json.load(open('$S/wallet.json'))['rollback_acceptances'];assert len(a)==3 and 'with --i-have-investigated over: ops ' in a[1] and 'accepted the enclave\'s policy digest $DIG over the record' in a[2], a;print('  logged: this anchor wrote two lines (the count acceptance, the policy acceptance with both digests); the record now expects the enclave\'s policy')"
+"${OCW[@]}" status 2>/dev/null | python3 -c "import json,sys;d=json.load(sys.stdin);assert d['boot_armed'] and d['tpm_bound'] and d['mandate_hash']!='$M4', d;print('  re-anchored on the pre-tightening blob by the owner\'s decision')"
+"${OCW[@]}" policy-sign --json "$S/mandate4.json" --key "$S/owner.key" | tail -1
+"${OCW[@]}" status 2>/dev/null | python3 -c "import json,sys;d=json.load(sys.stdin);assert d['mandate_hash']=='$M4', d;print('  tightening re-installed; the record follows it as the owner\'s own act (no POLICY DIFFERS)')"
+echo "--- (b) the FREEZE variant: a freeze moves neither seq nor nonce; its revert is caught as a policy difference ---"
+cp "$S/state/state.sealed" "$S/state.sealed.pre-freeze"
+"$OC" freeze >/dev/null; "${OCW[@]}" status >/dev/null 2>&1   # the record takes the freeze on sight (it only restricts)
+restart_with "$S/state.sealed.pre-freeze"
+out=$("${OCW[@]}" status 2>&1 >/dev/null)
+case "$out" in *"frozen: you froze the signer"*"REVERT of your freeze"*) echo "  status: the freeze REVERT is named";; *) echo "UNEXPECTED: $out"; exit 1;; esac
+openssl rand -hex 32 > "$S/anchor-nonce4.txt"
+"$SD" tpm-certify --state-dir "$S/state" --url http://127.0.0.1:7391 --nonce-file "$S/anchor-nonce4.txt" --out "$S/anchor-proof4.json"
+A4=(anchor --key "$S/owner.key" --tpm-info-file "$S/tpm-info.json" --proof-file "$S/anchor-proof4.json" --proof-nonce-file "$S/anchor-nonce4.txt")
+if out=$("${OCW[@]}" "${A4[@]}" --i-have-investigated 2>&1); then echo "UNEXPECTED: $out"; exit 1; fi
+case "$out" in *"REVERT of your freeze"*"REFUSED to anchor: the policy"*) echo "  refused: the freeze revert (same seq, same nonce — only the policy and ops tell)";; *) echo "UNEXPECTED: $out"; exit 1;; esac
+DIG=$("$OC" status 2>/dev/null | python3 -c "import json,sys;print(json.load(sys.stdin)['policy_digest'])")
+"${OCW[@]}" "${A4[@]}" --accept-policy "$DIG" --i-have-investigated >/dev/null 2>&1
+"$OC" freeze >/dev/null   # the owner's resolution: re-anchor, then freeze again at once
+"${OCW[@]}" status 2>/dev/null | python3 -c "import json,sys;d=json.load(sys.stdin);assert d['boot_armed'] and d['frozen'] is True, d;print('  re-anchored and frozen again')"
+"${OCW[@]}" unfreeze --key "$S/owner.key" >/dev/null; st
+echo "e2e-local: OK (incl. REQ-r9 TPM counter, REQ-r12 override bindings)"

@@ -766,6 +766,13 @@ struct StatusJson {
     tpm_expected: u64,
     /// REQ-r9: the last proof verified in this enclave load was fresh.
     tpm_last_fresh: bool,
+    /// REQ-r12: the operation count of the loaded blob (every sealing op but the header feed advances it).
+    ops: u64,
+    /// REQ-r12 §2.8: the loaded blob's policy digest (mandate, freeze, pending items, keys, TPM binding), hex.
+    policy_digest: String,
+    /// REQ-r12 §2.8: the enclave's identity-key signature over the status attestation, hex — the owner's tool
+    /// verifies it before it shows or records anything from this status; the daemon only relays it.
+    attest_sig: String,
     /// REQ-r9: the host's transport (`SIGNERD_TPM`), if any.
     tpm_transport: Option<String>,
     /// #16: the persist failure that stands, if any (`/healthz` answers 503 meanwhile).
@@ -821,6 +828,9 @@ async fn h_status(AxState(s): AxState<Shared>, headers: HeaderMap) -> axum::resp
             tpm_bound: st.tpm_bound,
             tpm_expected: st.tpm_expected,
             tpm_last_fresh: st.tpm_last_fresh,
+            ops: st.ops,
+            policy_digest: hex::encode(st.policy_digest),
+            attest_sig: hex::encode(st.attest_sig),
             tpm_transport: d.tpm.as_ref().map(|t| t.describe()),
             persist_error: d.persist_error.clone(),
         })
