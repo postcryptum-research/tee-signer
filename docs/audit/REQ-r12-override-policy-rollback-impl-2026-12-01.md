@@ -5,7 +5,7 @@
 (gate cleared at `6dcf23d`). **Asked of the auditor:** IMPL-PASS before the merge, checking what the DESIGN-PASS named —
 the policy-check-before-counts ordering, the digest preimage including `tpm_bound` (C-R12-2), the shared-helper parity
 (C-R12-1), the domain separation of the status attestation (C-R12-4), the pending-activation rule (C-R12-3) — and the
-differential invariant as the completeness gate. **Status:** SENT.
+differential invariant as the completeness gate. **Status:** **IMPL-PASS** 2026-12-01 at `62ec940`, re-pinned to `0d63a52` (`RESP-r12-override-policy-rollback-impl-2026-12-01.md`).
 
 ## 1. What was built, against the design's §5
 
