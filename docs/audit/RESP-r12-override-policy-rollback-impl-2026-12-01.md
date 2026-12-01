@@ -68,7 +68,8 @@ Good call flagging the head move rather than amending silently. Nothing further 
   "not `ARM_POLICY_MISMATCH`" — is taken the next time the file is touched (their words: worth it only then).
 - Builds 2026-12-01 15:44–15:48Z on the build box, source `9dce8c7`: the rsync tree and a fresh clone agree, MRENCLAVE
   `d97d41a89d7244c9b6a09223fb9b81e6901c079cf796a6ee0b6d97663d0d4285`, `compare-builds.sh` REPRODUCIBLE, `enclave.so`
-  byte-identical, every gate passed; the ceremony gendata is ready for the owner's signature. Sent to the auditor for the
-  independent reproduction (`REPRODUCIBLE-BUILD.md`). Next: the auditor's MATCH, the owner's ceremony signature, catsig,
+  byte-identical, every gate passed; the ceremony gendata is ready for the owner's signature. The auditor's independent
+  reproduction from the public `9dce8c7` on an unrelated machine: **MATCH** (`REPRODUCIBLE-BUILD.md`), the deploy-content
+  gate cleared 2026-12-01. Next: the owner's ceremony signature, catsig,
   the T2 image, the owner's go to load it, the owner's migration to the new wallet (the record seeded by the ordinary
   `init` → `policy-sign` → first attested `status` path; the owner's script is prepared), the deploy rows.
