@@ -90,7 +90,9 @@ entry is `2 × gap` key derivations per classification (both branches), and a si
 sign); at the bounds — 64 entries × `gap` 1000 — a signing took 12.2 s with 2 outputs and 18.1 s with 500 outputs on the
 project's T2 node (2026-11-25, `deploy/README.md`) and the daemon answered nothing else meanwhile. Larger transactions
 cost more — the upper figure is a 500-output transaction; the trusted-list size is the dominant lever, the transaction's
-output count the secondary one. An `address` entry costs nothing; size `gap` and the list to what you need. Each
+output count the secondary one. An `address` entry costs nothing; size `gap` and the list to what you need.
+`owner-cli policy-build`, `policy-show` and `policy-sign` print this cost for the file in hand — the derivations per
+classification, the share of the cap and the implied seconds per signing — before anything is signed (C-R11-6). Each
 trusted entry has its own `maxPerTx` and `maxPerWindow`. A `trusted` output counts toward the entry's
 caps **and** toward `limits.window.maxOutflow`.
 
