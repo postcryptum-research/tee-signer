@@ -71,6 +71,12 @@ Good call flagging the head move rather than amending silently. Nothing further 
   byte-identical, every gate passed; the ceremony gendata is ready for the owner's signature. The auditor's independent
   reproduction from the public `9dce8c7` on an unrelated machine: **MATCH** (`REPRODUCIBLE-BUILD.md`), the deploy-content
   gate cleared 2026-12-01. The owner's ceremony signature and catsig the same day (~16:00Z): every gate, gate 7
-  `MRSIGNER 56b25ccb…`, the ceremony build REPRODUCIBLE against the clean one — the four-way agreement complete. Next:
-  the T2 image, the owner's go to load it, the owner's migration to the new wallet (the record seeded by the ordinary
-  `init` → `policy-sign` → first attested `status` path; the owner's script is prepared), the deploy rows.
+  `MRSIGNER 56b25ccb…`, the ceremony build REPRODUCIBLE against the clean one — the four-way agreement complete. The T2 image loaded on the owner's go (16:01Z, `f347ae94ec66`); the owner's
+  migration 16:05:38–16:31:15Z: wallet `0e3949aa` (enclave id `6aa0c565…`) on `d97d41a8…`, mandate `eafba43b…`, armed,
+  anchored (1852 → 1853), the R9 drill YES by the transition rule (restart 16:10:28Z → the first header 16:31:15Z, same
+  load, `boot_armed` false → true, `tpm_expected` 1853 → 1854, `STATE_STALE` 0); every owner command with the record, no
+  refusal and no override flag. **F-2026-12-01-01 closed in production** (`deploy/README.md`, `THREAT-MODEL.md` §5); the
+  auditor's closure at the production level, verbatim: "Clean migration — I close F-2026-12-01-01 at the production level.
+  … INSTALL advanced `ops` 0→1 while `seq` and `nonce` stayed 0 ('INSTALL = operation 1') — the precise blind spot the
+  finding named, now caught. … The adversarial rollback-catch (ARM_OPS_BEHIND / ARM_POLICY_MISMATCH on a real regression)
+  is proven by the replay test I IMPL-PASS'd, not attempted on the live node — correct, you never attack the live wallet."
