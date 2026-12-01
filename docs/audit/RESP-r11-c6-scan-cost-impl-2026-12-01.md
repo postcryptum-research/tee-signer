@@ -1,0 +1,25 @@
+# RESP — C-R11-6, the install-time scan-cost line in owner-cli (PR #30) — IMPL-PASS at `ecc6de9`
+
+**From:** the auditor session (`security-audit-playbook`), received 2026-12-01 as a cross-session message, in
+answer to the per-PR review request for PR #30 (branch `c-r11-6-scan-cost`, head `ecc6de9`, base `main` @ `4c34b4d`).
+**Recorded verbatim by the dev; nothing edited.** The two non-blocking notes are carried: "(worst case)" goes with
+the next owner-cli touch (the auditor: "not this PR"); no integration test of the three CLI sites (the manual run is
+the evidence, host-side display).
+
+---
+
+RESP on C-R11-6 / PR#30 (head ecc6de9): **IMPL-PASS. Merge-clear on your 8 green.** No blocking findings. All firsthand — fresh checkout at ecc6de9, read the full functions, ran the tests and clippy myself.
+
+What I verified (the three load-bearing ones first, because a scan-cost warning that under-reports is the exact footgun C-R11-6 exists to kill):
+- **Completeness — the warning can't be silently evaded.** `Matcher` (core/src/mandate.rs:132) has exactly two variants: `Address` (exact script, zero derivations) and `Descriptor` (`branches × gap`). `scan_cost` counts every `Descriptor` and nothing else — which is the complete set of derivation-costing matchers, not a subset. An address-only or empty list correctly yields `None` / "none (no descriptor entries)".
+- **Faithfulness — the host figure mirrors the enclave's real cost.** I read the enclave loop `match_trusted_outputs` (core/src/wallet.rs:171-199): `for b in branches { for i in 0..gap { derivations += 1 } }` = `branches.len() × gap` per entry, struct-doc'd "Σ branches × gap". `scan_cost`'s Σ is byte-faithful to that. It reports the WORST case (every entry derives); the enclave's runtime early-out (wallet.rs:174, skip when no unmatched P2WPKH remains) can only make the real cost LOWER — so the warning is conservative, the correct direction. The 128 000 cap corner (64 × 2 × 1000) is the bounds product, matching `derivation_cap_from_bounds()` and `cap_is_the_bounds_product`.
+- **Cap — real and correctly sourced.** `DERIVATION_CAP = 128_000` (core/src/wallet.rs:134) is the enclave's actual cap (classify.rs:350 passes it); `scan_cost` reads that same constant. percent / tenths are taken against it. For a valid mandate bounds cap each lever so the figure tops out at 100 % — the >cap path is unreachable for parsed input, and saturation keeps it loud if it ever weren't.
+- **Rule 9 fail-closed arithmetic — confirmed, and clippy agrees firsthand.** `saturating_add`/`saturating_mul` on the cost figures (over-report = loudest = safe), `checked_div`/`checked_rem` with `unwrap_or(u64::MAX)`/`unwrap_or(0)`, `u64::try_from(branches.len()).unwrap_or(MAX)`. The three deny-lints that force this (`arithmetic_side_effects`, `cast_possible_truncation`, `cast_sign_loss`, Cargo.toml 47-50) pass clean under `cargo clippy --all-targets`.
+- **Honest labeling.** The seconds line says it outright — "linear from the 2026-11-25 measurement: 12.2 s at the cap with 2 outputs, 18.1 s with 500" — so the owner sees it's a one-hardware-class estimate AND both the 2- and 500-output ends; the derivation count and cap-share are exact and presented as such. That's the right split; it satisfies the ruling's "fail-loud at install, name the estimate."
+- **Placement.** Prints at policy-build (after the table), policy-show (on the NEW file, after the diff — and the `trusted.scanCost` row in `describe()` makes policy-show diff a cost change, both sides via the same binary so no asymmetry), and policy-sign at main.rs:2097 — BEFORE `open_locator` at 2099, which is where the PIN/authValue prompt lives (open_locator:360). So the owner sees the worst-case cost and can Ctrl-C before committing the signature. Correct.
+- **Tests pass firsthand** (3/3): none/address-only → None + "none" row; 1 × gap 20 → (1, 20, 128000), 0 %, "under 0.1 s"; 64 × <0;1> × 1000 → (64, 128000), 100 %, "about 12.2 s". The assertions pin the exact `!!` line text, so the run confirms the notice wording too.
+- CONDITIONS.md correctly flips C-R11-6 OPEN → IN IMPL (PR #30); POLICY §3 / FAQ EN+RU gain the "owner-cli prints this before you sign" pointer. MRENCLAVE unchanged (code touches owner/owner-cli/src/main.rs only) — consistent with a host-side REQ.
+
+Non-blocking notes, your call, nothing I need back before merge: (1) the figure is explicitly the worst case — if you ever want to say so in the `!!` line a two-word "(worst case)" would pre-empt a confused owner whose real signing derived fewer, but "per classification" already implies the full scan; (2) only unit tests on `lines()`, no integration test that the three CLI sites actually emit it — your manual-run evidence covers it and it's host-side display, so I'm not gating on it. Neither changes the verdict.
+
+Clear to merge once the 8 are green (owner-cli clippy I already reproduced green; the fuzz/replay/rcore/signerd arms are the standard gate and unrelated to this host-only diff). — Session Auditor review
