@@ -896,6 +896,18 @@ fn describe(m: &Mandate) -> Vec<(String, String)> {
             format!("{how}; maxPerTx {} maxPerWindow {}", t.max_per_tx, t.max_per_window),
         ));
     }
+    v.push((
+        "trusted.scanCost".into(),
+        match scan_cost(m) {
+            None => "none (no descriptor entries)".into(),
+            Some(c) => format!(
+                "{} key derivations per classification ({}% of the enclave's cap of {}); a signing classifies twice",
+                c.derivations,
+                c.percent_of_cap(),
+                c.cap
+            ),
+        },
+    ));
     let l = &m.limits;
     v.extend([
         ("unlisted.maxPerTx".into(), m.destinations.unlisted.max_per_tx.to_string()),
@@ -941,6 +953,81 @@ fn describe(m: &Mandate) -> Vec<(String, String)> {
         ("hash".into(), hex::encode(m.hash())),
     ]);
     v
+}
+
+/// C-R11-6: what the trusted list costs the enclave at every classification. Each `descriptor` entry
+/// is `branches × gap` key derivations (REQ-r11 D: derived once per scan, compared against every
+/// unmatched output); the enclave refuses past `DERIVATION_CAP` (`POLICY_TOO_EXPENSIVE`), and a
+/// signing classifies twice — judge, then sign. Measured on the project's T2 node (Azure DCsv3,
+/// 2026-11-25, `deploy/README.md`): at the cap a signing took 12.2 s with 2 outputs and 18.1 s with
+/// 500, and the daemon answered nothing else meanwhile. `None` when the list has no descriptor entry
+/// (an `address` entry costs nothing).
+struct ScanCost {
+    descriptor_entries: usize,
+    derivations: u64,
+    cap: u64,
+}
+
+fn scan_cost(m: &Mandate) -> Option<ScanCost> {
+    let mut derivations: u64 = 0;
+    let mut descriptor_entries: usize = 0;
+    for t in &m.destinations.trusted {
+        if let Matcher::Descriptor { branches, gap, .. } = &t.matcher {
+            // a cost figure that only grows: saturation is the loudest warning, the fail-closed way round (rule 9)
+            descriptor_entries = descriptor_entries.saturating_add(1);
+            let per_entry = u64::try_from(branches.len()).unwrap_or(u64::MAX).saturating_mul(u64::from(*gap));
+            derivations = derivations.saturating_add(per_entry);
+        }
+    }
+    (descriptor_entries > 0).then_some(ScanCost {
+        descriptor_entries,
+        derivations,
+        cap: u64::from(signer_core::wallet::DERIVATION_CAP),
+    })
+}
+
+impl ScanCost {
+    /// Whole percent of the cap, rounded down.
+    fn percent_of_cap(&self) -> u64 {
+        self.derivations.saturating_mul(100).checked_div(self.cap).unwrap_or(u64::MAX)
+    }
+    /// Tenths of a second per SIGNING, linear from the measured 12.2 s at the cap (two scans, 2 outputs).
+    fn tenths_per_signing(&self) -> u64 {
+        self.derivations.saturating_mul(122).checked_div(self.cap).unwrap_or(u64::MAX)
+    }
+    /// The loud lines printed at `policy-build`, `policy-show` and `policy-sign` (C-R11-6: fail-loud at
+    /// install, not buried in a FAQ).
+    fn lines(&self) -> Vec<String> {
+        let t = self.tenths_per_signing();
+        let est = if t < 1 {
+            "under 0.1 s".to_string()
+        } else {
+            format!("about {}.{} s", t.checked_div(10).unwrap_or(u64::MAX), t.checked_rem(10).unwrap_or(0))
+        };
+        vec![
+            format!(
+                "!! trusted-list scan cost: {} descriptor entr{} = {} key derivations per classification ({}% of the enclave's cap of {}); a signing classifies TWICE (judge, then sign)",
+                self.descriptor_entries,
+                if self.descriptor_entries == 1 { "y" } else { "ies" },
+                self.derivations,
+                self.percent_of_cap(),
+                self.cap
+            ),
+            format!(
+                "!! {est} per signing on the project's T2 hardware (linear from the 2026-11-25 measurement: 12.2 s at the cap with 2 outputs, 18.1 s with 500 outputs) — while a signing runs the daemon answers nothing else, status included"
+            ),
+            "!! an `address` entry costs nothing; size `gap` and the list to what you need (docs/POLICY.md §3, FAQ \"How long does a signature take\")".to_string(),
+        ]
+    }
+}
+
+/// Print the C-R11-6 notice when the mandate carries descriptor entries; silent otherwise.
+fn print_scan_cost(m: &Mandate) {
+    if let Some(c) = scan_cost(m) {
+        for l in c.lines() {
+            println!("{l}");
+        }
+    }
 }
 
 // ---------------------------------------------------------------- node RPC (read-only subset)
@@ -1931,6 +2018,7 @@ fn main() -> Result<()> {
             for (k, v) in describe(&m) {
                 println!("  {k:<28} {v}");
             }
+            print_scan_cost(&m);
             println!("canonical hex: {}", hex::encode(m.encode()));
         }
         Cmd::PolicyShow { json, installed_file } => {
@@ -1967,6 +2055,7 @@ fn main() -> Result<()> {
                             println!("  GONE {k:<28} {v}");
                         }
                     }
+                    print_scan_cost(&new);
                     match compare(&installed, &new) {
                         Ok(Change::Tightening) => println!("classification: TIGHTENING (applies at once)"),
                         Ok(Change::Loosening) => println!(
@@ -2005,6 +2094,7 @@ fn main() -> Result<()> {
             for (k, v) in describe(&m) {
                 println!("  {k:<28} {v}");
             }
+            print_scan_cost(&m);
             // WYSIWYS: what is hashed is exactly the canonical bytes shown above (hash line)
             let okey = open_locator(key)?;
             println!("signer (owner key): {}", hex::encode(okey.pk));
@@ -2941,5 +3031,75 @@ mod hardening_tests {
             "",
             "using a key: the floor was checked when it was set"
         );
+    }
+}
+
+#[cfg(test)]
+mod scan_cost_tests {
+    //! C-R11-6: the install-time cost line — the derivation count is Σ branches × gap over the descriptor
+    //! entries, the cap is the enclave's `DERIVATION_CAP`, the estimate scales the T2 measurement linearly.
+    use super::*;
+
+    fn mandate_with(trusted: &str) -> Mandate {
+        let secp = bitcoin::secp256k1::Secp256k1::new();
+        let master = bitcoin::bip32::Xpriv::new_master(bitcoin::Network::Signet, &[7u8; 32]).unwrap();
+        let path: bitcoin::bip32::DerivationPath = "84'/1'/0'".parse().unwrap();
+        let xpub = Xpub::from_priv(&secp, &master.derive_priv(&secp, &path).unwrap());
+        let json = format!(
+            r#"{{ "version": 1, "network": "signet",
+  "wallet": {{ "fingerprint": "0badf00d", "account": "84'/1'/0'", "scriptTypes": ["p2wpkh"] }},
+  "destinations": {{ "trusted": [{}], "unlisted": {{ "maxPerTx": 100000, "maxPerWindow": 500000 }} }},
+  "limits": {{ "maxPerTx": 1000000, "window": {{ "blocks": 144, "maxOutflow": 2000000 }}, "maxFeeAbs": 5000, "maxFeeRate": 50,
+             "maxFeePerWindow": null, "maxInputs": 16, "maxOutputs": 8, "ownIndexGap": 100, "maxReorg": 6 }},
+  "rules": {{ "sighash": "ALL", "payjoin": "none", "opReturn": "none", "rbf": true }},
+  "chain": {{ "checkpoint": {{ "hash": "{}", "height": 332499, "time": 1795274568, "bits": "1d14fcee", "periodStartTime": 1794548169, "periodBits": "1d14fcee" }} }},
+  "freshness": {{ "required": false, "witnessPubKey": null, "maxTipLag": 6 }},
+  "validity": {{ "notAfterHeight": 500000 }}, "timelockBlocks": 144 }}"#,
+            trusted.replace("XPUB", &xpub.to_string()),
+            "00".repeat(32)
+        );
+        let j: MandateJson = serde_json::from_str(&json).expect("test json");
+        to_mandate(&j).expect("test mandate")
+    }
+
+    #[test]
+    fn no_descriptor_entries_means_no_cost_line() {
+        assert!(scan_cost(&mandate_with("")).is_none(), "empty list");
+        let addr_only = mandate_with(
+            r#"{ "label": "a", "address": "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", "maxPerTx": 1000, "maxPerWindow": 1000 }"#,
+        );
+        assert!(scan_cost(&addr_only).is_none(), "an address entry costs nothing");
+        assert!(describe(&addr_only).iter().any(|(k, v)| k == "trusted.scanCost" && v.starts_with("none")));
+    }
+
+    #[test]
+    fn one_small_descriptor_entry() {
+        let m = mandate_with(
+            r#"{ "label": "cold", "descriptor": "wpkh(XPUB/0/*)", "gap": 20, "maxPerTx": 1000, "maxPerWindow": 1000 }"#,
+        );
+        let c = scan_cost(&m).expect("a descriptor entry");
+        assert_eq!((c.descriptor_entries, c.derivations, c.cap), (1, 20, 128_000));
+        assert_eq!(c.percent_of_cap(), 0);
+        assert_eq!(c.tenths_per_signing(), 0, "20 derivations round to under 0.1 s");
+        let lines = c.lines();
+        assert!(lines[0].contains("1 descriptor entry = 20 key derivations") && lines[0].contains("classifies TWICE"));
+        assert!(lines[1].starts_with("!! under 0.1 s per signing"));
+    }
+
+    #[test]
+    fn the_bounds_are_the_measured_corner() {
+        let one = r#"{ "label": "tLL", "descriptor": "wpkh(XPUB/<0;1>/*)", "gap": 1000, "maxPerTx": 1000, "maxPerWindow": 1000 }"#;
+        let list: Vec<String> = (0..64).map(|i| one.replace("LL", &format!("{i:02}"))).collect();
+        let m = mandate_with(&list.join(","));
+        let c = scan_cost(&m).expect("64 descriptor entries");
+        assert_eq!((c.descriptor_entries, c.derivations), (64, 128_000), "64 × 2 branches × gap 1000");
+        assert_eq!(c.percent_of_cap(), 100);
+        assert_eq!(c.tenths_per_signing(), 122, "the measured 12.2 s at the cap");
+        let lines = c.lines();
+        assert!(lines[0].contains(
+            "64 descriptor entries = 128000 key derivations per classification (100% of the enclave's cap of 128000)"
+        ));
+        assert!(lines[1].starts_with("!! about 12.2 s per signing"));
+        assert!(describe(&m).iter().any(|(k, v)| k == "trusted.scanCost" && v.starts_with("128000 key derivations")));
     }
 }
