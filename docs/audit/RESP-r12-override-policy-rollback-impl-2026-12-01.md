@@ -53,6 +53,18 @@ Good call flagging the head move rather than amending silently. Nothing further 
   moves to FIXED, with the deployed measurement still carrying the gap until the owner's migration to the R12 build.
 - Notes (a) and (b): a follow-up PR adds the replay vector in which a due pending mandate activates inside the
   override itself, and the one-line rule in `seal_or`'s doc comment; both are test / comment changes and go to the
-  auditor as a log row, not a new round. **Log:** `[follow-up PR and its verdict row to fill]`
+  auditor as a log row, not a new round. **Log:** PR #32 (`r12-followup`, head `4b30289`: `a208a2f` the test and comment
+  changes, `4b30289` the counter readings in `deploy/README.md`), 8 checks green, merged to `main` at `9dce8c7`. The
+  auditor's row, verbatim:
+
+  > **Follow-up (PR #32, `4b30289`) — verified, no effect on the IMPL-PASS.** Session Auditor, 2026-12-01.
+  > - Merge of #31 to `main` (`4bc7b1c`) altered no code: `git diff 6bd7c59 4bc7b1c -- core enclave rcore host owner` is empty, so the IMPL-PASS'd code is on `main` unchanged.
+  > - `enclave/rcore/src/ops.rs` (+3) is **comment-only** — the `seal_or` doc rule for note (b); the function body is unchanged. No production logic moved.
+  > - `enclave/rcore/tests/replay.rs`: the L1578/79 duplicate assertion removed; the missing `tpm.increment()` after the loosening vector's activation anchor added; the pending-owner rotation vector added and **correct** — traced all three legs: old owner over the post-rotation digest → refused on the signature (asserted not `ARM_POLICY_MISMATCH`, since `activate_pending` rotates `owner_pk` before the sig check); new owner over the pre-rotation digest → `ARM_POLICY_MISMATCH`; new owner over the post-rotation digest → accepted, `pending_owner: None`, `owner_pk` rotated inside the override; `ops_invariant` across.
+  > - `deploy/README.md` (+1 line) — the counter readings (141/1078/1820), documentation.
+  > - **IMPL-PASS stands; the deployed-measurement boundary (MRENCLAVE a4388862 carries the rollback gap until the owner's re-seal migration) is unchanged by this PR.**
+
+  The auditor's optional tightening — the first leg's assertion pinned to the exact refusal `POLICY_SIG` instead of
+  "not `ARM_POLICY_MISMATCH`" — is taken the next time the file is touched (their words: worth it only then).
 - Next: three builds (dev), the ceremony (owner), the T2 migration to the new wallet (owner; the record seeded by the
   ordinary `init` → `policy-sign` → first attested `status` path), the deploy rows.
