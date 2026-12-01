@@ -66,7 +66,15 @@ differential invariant as the completeness gate. **Status:** SENT.
     **only** into the owner's own authorized hash, a cancel, an unfreeze, a rotation or recovery to the key it named,
     an anchor; every other difference is returned with its direction spelled out ("you installed X, the enclave
     holds Y — a REVERT", "frozen: you froze the signer, the enclave is NOT frozen — a REVERT of your freeze", "TPM
-    binding REMOVED (C-R12-2)", "your rotation VANISHED", "an invisible field changed").
+    binding REMOVED (C-R12-2)", "your rotation VANISHED", "an invisible field changed"). The invisible-field alarm (the digest
+    moved while every compared field stood still) is raised only when no compared field was accepted in the same pass —
+    an accepted change moves the digest by design (found by the e2e runs of 2026-12-01, where every tightening and freeze
+    raised it; fixed before this request was sent). `status` prints every unaccepted difference at every read
+    (`POLICY DIFFERS (not accepted; arm/anchor will refuse): …`) — it tells, only `arm`/`anchor` refuse. Unit tests
+    `reconcile_tests` (4): the accepted change adopts the digest and the same fields with another digest raise the alarm;
+    the owner's own tightening / pending / activation / unfreeze / anchor are accepted and their authorizations spent;
+    the pre-tightening unfrozen unanchored blob yields three named reverts and moves nothing; the first observation adopts
+    only a quiet policy.
 15. `override_check` — the one check behind `arm` and `anchor`: refuses a regression of any of seq/ops/nonce unless
     `--i-have-investigated` (logged); prints the policy differences in capitals and refuses to build over them
     unless `--accept-policy <attested digest>` names exactly the enclave's AND `--i-have-investigated` is given (both
@@ -79,7 +87,13 @@ differential invariant as the completeness gate. **Status:** SENT.
 
 ### `fuzz/` (harness; `cargo clippy --no-default-features --all-targets` green; the replay gate run in §4)
 
-18. The dispatch model's `seal_env(env, advance_ops)` mirrors `OPS_ADVANCES`; its expected status carries `ops`,
+18. `fuzz/injected-defects.sh` gains four R12 cases (the ops advance dropped in the seal helper; the policy check dropped;
+    the ops comparison dropped; the status-attestation domain collapsed onto the receipt's) — each must turn the replay gate
+    red. The `state_decode`, `receipt_decode` and the dispatch envelope oracles accept the ONE non-canonical input the design
+    names (§2.6: a version-1/-2 state or a version-1 receipt decodes with `ops = 0` and re-encodes as the current version)
+    and assert the re-encoding is the canonical current-version form of the same value; a current-version input must be
+    canonical (C-R10-2 unchanged otherwise).
+19. The dispatch model's `seal_env(env, advance_ops)` mirrors `OPS_ADVANCES`; its expected status carries `ops`,
     `policy_digest` and the identity-key signature (deterministic ECDSA, predicted byte for byte) and asserts the
     enclave's status verifies; the `Arm`/`Anchor` builders carry `ops_seen` and an honest or wrong (`d & 16`)
     `expected_policy`; the structured oracle predicts `ARM_POLICY_MISMATCH` before `ARM_SEQ_BEHIND` before
@@ -105,9 +119,9 @@ differential invariant as the completeness gate. **Status:** SENT.
 | 5 the invariant over the replay | `ops_invariant`, structural (parent cloned, the child's `chain` and `tpm.expected` copied, equality) |
 | 6 parity arm/anchor | `core/tests/override_r12.rs::arm_and_anchor_refuse_identically_on_the_same_bindings` |
 | 7 v1 messages refused; v2 blobs decode with `ops = 0` | `override_r12.rs::v1_override_messages_do_not_decode`, `state_encoding_v3_roundtrips_and_old_versions_decode_with_ops_zero` |
-| 8 owner-cli refusals and the DIFFERENT display | `e2e-local` (§4) exercises the attested status, the record and the arm; the forged status is covered by the enclave side (10) |
-| 10 the adversarial forge | the enclave side: an Arm/Anchor built from the record's expected digest on a reverted blob → `ARM_POLICY_MISMATCH` (vectors 1, 2, the pre-anchor blob); the host side: `verify_status_attestation` refuses a status without the identity key's signature |
-| 11 the legitimate divergence | owner-cli 14 (`frozen false → true` accepted; the rest refused without `--accept-policy`) |
+| 8 owner-cli refusals and the DIFFERENT display | `scripts/e2e-local.sh`, section "REQ-r12": (a) the owner tightens with the record following, root restores the pre-tightening blob (`STATE_STALE`); `status` names the mandate REVERT; `anchor` refused over the count regression, then over the policy with `--i-have-investigated`, then with a wrong `--accept-policy`; (b) the FREEZE variant — the same seq and nonce, the revert named and refused. Also the R9 rollback case now refuses until `--i-have-investigated` and checks the record's log. `scripts/e2e-tss-local.sh` (a real TPM, the offline file-exchange form): the override over the count regression refused, then accepted with the flag |
+| 10 the adversarial forge | the enclave side: an Arm/Anchor built from the record's expected digest on a reverted blob → `ARM_POLICY_MISMATCH` (replay vectors 1, 2, the pre-anchor blob — the replay test drives the enclave's check directly); the host side: `verify_status_attestation` refuses a status without the identity key's signature, and `e2e-local.sh` tampers the record's digest with every compared field agreeing — the tool refuses on the invisible-field rule. **Honest scope:** the end-to-end flow cannot reach the enclave's `ARM_POLICY_MISMATCH` with a correct tool — a status is believed only under the identity key's attestation and carries this load's challenge, so the only status root can show the tool is this load's, which shows the reverted policy and is refused by the tool; the enclave's check is the independent second gate (the host never decides), not a path the e2e exercises |
+| 11 the legitimate divergence | owner-cli 14 (`frozen false → true` accepted; the rest refused without `--accept-policy`); e2e-local: the sanctioned path — the attested digest typed back with `--i-have-investigated`, both digests in the record's log, the re-anchor, the tightening re-installed and followed as the owner's own act |
 | 12 per-field digest | `override_r12.rs::policy_digest_moves_with_every_named_field_and_no_other` (incl. `tpm_bound`; the excluded fields do not move it) |
 | the ops-only rollback (the pre-Arm blob) → `ARM_OPS_BEHIND` | replay, after the honest Arm |
 | the attested status verifies; a tampered `ops` or `policy_digest` fails | replay |
@@ -116,8 +130,23 @@ differential invariant as the completeness gate. **Status:** SENT.
 
 `core`: fmt, clippy `-D warnings` (the three rule-9 lints), tests OK (7 new in `override_r12.rs`). `enclave/rcore
 --features nosgx,test-init`: fmt, clippy, 3 unit + 7 replay tests OK (the R12 test included). `host/signerd --features
-nosgx`: tests 8/8, clippy (`nosgx,tss`) OK. `owner/owner-cli`: clippy, 30 tests OK. `fuzz`: clippy OK; the replay gate
-and `e2e-local` — `[to fill from the runs started at the time of writing]`.
+nosgx`: tests 8/8, clippy (`nosgx,tss`) OK. `owner/owner-cli`: clippy, 34 tests OK (4 new `reconcile_tests`). `fuzz`:
+clippy OK; the replay gate `cargo test --no-default-features` green after three oracle corrections for the one designed
+non-canonical input (§1.18) — each correction asserts the re-encoding is the canonical current-version form, nothing
+else was weakened. `scripts/e2e-local.sh` (nosgx, the software TPM): OK end to end, the R12 section included —
+transcript lines: the R9 rollback anchor `refused: ops behind (2 operations undone), seq equal` then accepted with the
+flag and logged; (a) `rolled back to the pre-tightening blob: STATE_STALE`, `status: POLICY DIFFERS — the mandate REVERT
+is named`, `refused: ops behind`, `refused: the policy (mandate REVERT), --i-have-investigated notwithstanding`,
+`refused: --accept-policy with a digest other than the attested one`, the tampered record `refused … (an invisible
+field)`, the sanctioned path logging two lines, `tightening re-installed; the record follows it as the owner's own act`;
+(b) `status: the freeze REVERT is named`, `refused: the freeze revert (same seq, same nonce — only the policy and ops
+tell)`, `re-anchored and frozen again`. `scripts/e2e-tss-local.sh` against the laptop's real TPM (PTT, the project's own
+test handles, torn down after — `TPM handle lists: identical to before`): OK, the override over the count regression
+`refused: ops behind` in the offline file-exchange form, then accepted with the flag and submitted. The two e2e runs
+found the reconciliation defect of §1.14 (the invisible-field alarm after every accepted change) before this request
+was sent. `fuzz/injected-defects.sh`: 26 of 26 injected defects caught, the four R12 cases among them (the ops advance dropped →
+caught; the policy check dropped → caught; the ops comparison dropped → caught; the status-attestation domain collapsed
+onto the receipt's → caught); `core/` and `enclave/rcore/src/` restored clean.
 
 ## 5. What is not in this branch
 

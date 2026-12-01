@@ -13,6 +13,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 S=${E2E_DIR:-/tmp/tee-signer-e2e-tss}; rm -rf "$S"; mkdir -p "$S/state"
 SD=$ROOT/host/signerd/target/debug/signerd; OC=$ROOT/owner/owner-cli/target/debug/owner-cli
+OCW=("$OC" --wallet-record "$S/wallet.json")   # the owner's commands with the record: the counts and the policy follow (REQ-r12)
 AK=${TSS_AK:-0x81000200}; NV=${TSS_NV:-0x01800200}; TCTI=${TSS_TCTI:-device:/dev/tpmrm0}
 [ -x "$SD" ] || { echo "build first: (cd host/signerd && cargo build --features nosgx,tss)"; exit 1; }
 [ -x "$OC" ] || { echo "build first: (cd owner/owner-cli && cargo build)"; exit 1; }
@@ -83,8 +84,8 @@ cat > "$S/mandate.json" <<JSON
   "freshness": { "required": false, "maxTipLag": 6 },
   "validity": { "notAfterHeight": 100000 }, "timelockBlocks": 144 }
 JSON
-"$OC" policy-sign --json "$S/mandate.json" --key "$S/owner.key" | tail -1
-"$OC" status | python3 -c "
+"${OCW[@]}" policy-sign --json "$S/mandate.json" --key "$S/owner.key" | tail -1
+"${OCW[@]}" status | python3 -c "
 import json,sys;d=json.load(sys.stdin); assert d['tpm_bound'] is False and d['tpm_transport'].startswith('tss:'), d
 print('  installed, unanchored:', {k:d[k] for k in ['installed','tpm_bound','tpm_transport']})"
 
@@ -94,19 +95,19 @@ openssl rand -hex 32 > "$S/anchor-nonce.txt"
 "$SD" tpm-certify --state-dir "$S/state" --url http://127.0.0.1:7393 --nonce-file "$S/anchor-nonce.txt" --out "$S/anchor-proof.json"
 python3 -c "import json;d=json.load(open('$S/anchor-proof.json'))['response'];print('  real TPMS_ATTEST:', len(d['attest_hex'])//2, 'bytes (magic', d['attest_hex'][:8], 'type', d['attest_hex'][8:12] + '), sig', len(d['sig_hex'])//2, 'bytes')"
 echo "--- REQ-r9a, the 2026-11-18 case against the real TPM: two state writes between the owner's certify and the anchor's apply; the anchor pins the LIVE counter ---"
-"$OC" freeze >/dev/null; "$OC" unfreeze --key "$S/owner.key" >/dev/null   # two persists → the PTT counter is 2 past the attested value
-"$OC" --wallet-record "$S/wallet.json" anchor --key "$S/owner.key" --tpm-info-file "$S/tpm-info.json" --proof-file "$S/anchor-proof.json" --proof-nonce-file "$S/anchor-nonce.txt" | grep -E "attested counter|anchored"
+"$OC" freeze >/dev/null; "${OCW[@]}" unfreeze --key "$S/owner.key" >/dev/null   # two persists → the PTT counter is 2 past the attested value
+"${OCW[@]}" anchor --key "$S/owner.key" --tpm-info-file "$S/tpm-info.json" --proof-file "$S/anchor-proof.json" --proof-nonce-file "$S/anchor-nonce.txt" | grep -E "attested counter|anchored"
 C0=$(python3 -c "import json;print(json.load(open('$S/tpm-info.json'))['response']['counter'])")
 "$SD" tpm-info --state-dir "$S/state" --url http://127.0.0.1:7393 --out "$S/tpm-info-anchored.json"
-"$OC" status | python3 -c "
+"${OCW[@]}" status | python3 -c "
 import json,sys;d=json.load(sys.stdin); t=json.load(open('$S/tpm-info-anchored.json'))['response']
 assert d['tpm_bound'] is True and d['tpm_expected'] == $C0 + 3 and t['counter'] == d['tpm_expected'], (d, t)
 print('  anchored (REQ-r9a): attested', $C0, '+ 2 persists in the window + 1 = expects', d['tpm_expected'], '== TPM counter', t['counter'], '✓')
 print('  anchored:', {k:d[k] for k in ['tpm_bound','tpm_expected','tpm_last_fresh','boot_armed']})"
 echo "--- every seal: nonce → NV_Certify → deposit → call, then NV_Increment; the TPM's counter equals the blob's expectation ---"
-"$OC" freeze >/dev/null; "$OC" unfreeze --key "$S/owner.key" >/dev/null
+"$OC" freeze >/dev/null; "${OCW[@]}" unfreeze --key "$S/owner.key" >/dev/null
 "$SD" tpm-info --state-dir "$S/state" --url http://127.0.0.1:7393 --out "$S/tpm-info2.json"
-"$OC" status | python3 -c "
+"${OCW[@]}" status | python3 -c "
 import json,sys;d=json.load(sys.stdin); t=json.load(open('$S/tpm-info2.json'))['response']
 assert d['tpm_expected'] == $C0 + 5 and d['tpm_last_fresh'] is True and t['counter'] == d['tpm_expected'], (d, t)
 print('  after freeze+unfreeze: expected', d['tpm_expected'], '== TPM counter', t['counter'], '✓')"
@@ -114,33 +115,37 @@ echo "--- an UNATTENDED restart: the fresh counter arms the load, no owner ---"
 kill $SDPID; wait $SDPID 2>/dev/null || true
 "$SD" run --state-dir "$S/state" --listen 127.0.0.1:7393 >> "$S/signerd.log" 2>&1 &
 SDPID=$!; sleep 1.5
-"$OC" status | python3 -c "import json,sys;d=json.load(sys.stdin); assert d['boot_armed'] is False; print('  after restart: boot_armed', d['boot_armed'])"
+"${OCW[@]}" status | python3 -c "import json,sys;d=json.load(sys.stdin); assert d['boot_armed'] is False; print('  after restart: boot_armed', d['boot_armed'])"
 "$OC" freeze >/dev/null
-"$OC" status | python3 -c "
+"${OCW[@]}" status | python3 -c "
 import json,sys;d=json.load(sys.stdin); assert d['boot_armed'] is True and d['tpm_last_fresh'] is True and d['frozen'] is True, d
 print('  after one fresh call:', {k:d[k] for k in ['boot_armed','tpm_last_fresh','tpm_expected']})"
-"$OC" unfreeze --key "$S/owner.key" >/dev/null
+"${OCW[@]}" unfreeze --key "$S/owner.key" >/dev/null
 echo "--- the ROLLBACK: an older state file restored, restart — STATE_STALE against the real counter, no auto-arm ---"
 cp "$S/state/state.sealed" "$S/state.sealed.old"
-"$OC" freeze >/dev/null; "$OC" unfreeze --key "$S/owner.key" >/dev/null
+"$OC" freeze >/dev/null; "${OCW[@]}" unfreeze --key "$S/owner.key" >/dev/null
+"${OCW[@]}" status >/dev/null 2>&1   # the record saw both operations (REQ-r12)
 kill $SDPID; wait $SDPID 2>/dev/null || true
 cp "$S/state.sealed.old" "$S/state/state.sealed"
 "$SD" run --state-dir "$S/state" --listen 127.0.0.1:7393 >> "$S/signerd.log" 2>&1 &
 SDPID=$!; sleep 1.5
 if out=$("$OC" freeze 2>&1); then echo "UNEXPECTED: a rolled-back state was accepted: $out"; exit 1; fi
 case "$out" in *STATE_STALE*) echo "  refused: STATE_STALE ✓";; *) echo "UNEXPECTED: $out"; exit 1;; esac
-"$OC" status | python3 -c "
+"${OCW[@]}" status | python3 -c "
 import json,sys;d=json.load(sys.stdin); assert d['boot_armed'] is False and d['tpm_last_fresh'] is False, d
 print('  rolled back:', {k:d[k] for k in ['boot_armed','tpm_last_fresh','tpm_expected']})"
 echo "--- the owner re-anchors (attended override) — this time the R8 FILE-EXCHANGE form, exactly as the FAQ describes it for the server: status file in, anchor.msg out, signerd submit ---"
 "$SD" status --state-dir "$S/state" --url http://127.0.0.1:7393 --out "$S/status.json"
 openssl rand -hex 32 > "$S/anchor-nonce2.txt"
 "$SD" tpm-certify --state-dir "$S/state" --url http://127.0.0.1:7393 --nonce-file "$S/anchor-nonce2.txt" --out "$S/anchor-proof2.json"
-(unset SIGNERD_URL SIGNERD_TOKEN_FILE; "$OC" --status-file "$S/status.json" --wallet-record "$S/wallet.json" --out "$S/anchor2.msg" anchor --key "$S/owner.key" --tpm-info-file "$S/tpm-info.json" --proof-file "$S/anchor-proof2.json" --proof-nonce-file "$S/anchor-nonce2.txt" | grep -E "attested counter|after .signerd submit")
+# REQ-r12: the tool refuses the override over the count regression (ops behind, seq equal) until the owner says they investigated — offline too
+if out=$(unset SIGNERD_URL SIGNERD_TOKEN_FILE; "$OC" --status-file "$S/status.json" --wallet-record "$S/wallet.json" --out "$S/anchor2.msg" anchor --key "$S/owner.key" --tpm-info-file "$S/tpm-info.json" --proof-file "$S/anchor-proof2.json" --proof-nonce-file "$S/anchor-nonce2.txt" 2>&1); then echo "UNEXPECTED: anchor over a rollback signature accepted: $out"; exit 1; fi
+case "$out" in *"ROLLBACK SIGNATURE: ops "*"REFUSED to anchor over a rollback signature"*) echo "  refused: ops behind ✓ (the owner investigates, then repeats with --i-have-investigated)";; *) echo "UNEXPECTED: $out"; exit 1;; esac
+(unset SIGNERD_URL SIGNERD_TOKEN_FILE; "$OC" --status-file "$S/status.json" --wallet-record "$S/wallet.json" --out "$S/anchor2.msg" anchor --key "$S/owner.key" --tpm-info-file "$S/tpm-info.json" --proof-file "$S/anchor-proof2.json" --proof-nonce-file "$S/anchor-nonce2.txt" --i-have-investigated | grep -E "attested counter|after .signerd submit")
 [ -s "$S/anchor2.msg" ] || { echo "UNEXPECTED: no anchor2.msg written"; exit 1; }
 "$SD" submit --state-dir "$S/state" --url http://127.0.0.1:7393 --file "$S/anchor2.msg" --out "$S/anchor2.result.json"
 python3 -c "import json;d=json.load(open('$S/anchor2.result.json'));assert d['ok'] is True, d;print('  submit:', {k:d[k] for k in ['ok','http_status']})"
-"$OC" status | python3 -c "
+"${OCW[@]}" status | python3 -c "
 import json,sys;d=json.load(sys.stdin); assert d['boot_armed'] is True and d['tpm_bound'] is True, d; print('  re-anchored (file exchange):', {k:d[k] for k in ['boot_armed','tpm_expected']})"
-"$OC" freeze >/dev/null; "$OC" unfreeze --key "$S/owner.key" >/dev/null
-echo "e2e-tss-local: OK (REQ-r9 against a real TPM; proofs: $S)"
+"$OC" freeze >/dev/null; "${OCW[@]}" unfreeze --key "$S/owner.key" >/dev/null
+echo "e2e-tss-local: OK (REQ-r9 against a real TPM, REQ-r12 the override over a count regression; proofs: $S)"

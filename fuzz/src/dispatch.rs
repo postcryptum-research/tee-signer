@@ -210,6 +210,12 @@ fn encode_env(e: &Env) -> Vec<u8> {
 }
 
 fn decode_env(b: &[u8]) -> Option<Env> {
+    decode_env_versioned(b).map(|(e, _)| e)
+}
+
+/// The envelope and whether its state was sealed under an encoding version before REQ-r12 (such a state decodes
+/// with `ops = 0` and re-seals as version 3 — the one accepted non-canonical input, by design §2.6).
+fn decode_env_versioned(b: &[u8]) -> Option<(Env, bool)> {
     let mut d = Dec::new(b);
     if d.u16().ok()? != ENVELOPE_VERSION {
         return None;
@@ -219,14 +225,23 @@ fn decode_env(b: &[u8]) -> Option<Env> {
     let identity_sk = d.fixed().ok()?;
     let owner_pk = d.fixed().ok()?;
     let recovery_pk = d.fixed().ok()?;
-    let state = d.option(|d| State::decode(&d.bytes(limits::MAX_SEALED)?)).ok()?;
+    let mut old_state = false;
+    let state = d
+        .option(|d| {
+            let raw = d.bytes(limits::MAX_SEALED)?;
+            if raw.len() >= 2 && u16::from_le_bytes([raw[0], raw[1]]) != signer_core::state::STATE_VERSION_OPS {
+                old_state = true;
+            }
+            State::decode(&raw)
+        })
+        .ok()?;
     let last_judged = d
         .option(|d| {
             Ok(Lj { psbt_hash: d.fixed()?, txid: d.fixed()?, seq: d.u64()?, receipt: d.bytes(limits::MAX_SMALL)? })
         })
         .ok()?;
     d.finish().ok()?;
-    Some(Env { network, seed, identity_sk, owner_pk, recovery_pk, state, last_judged })
+    Some((Env { network, seed, identity_sk, owner_pk, recovery_pk, state, last_judged }, old_state))
 }
 
 /// `sgx::unseal`, nosgx arm: `(aad, plain)` or `None`.
@@ -265,9 +280,17 @@ pub fn open_env(sealed: &[u8]) -> Option<Env> {
     if aad != AAD {
         return None;
     }
-    let env = decode_env(&plain)?;
-    // C-R10-2 on the envelope: whatever the enclave accepts as its own blob re-encodes to the same plaintext
-    assert_eq!(encode_env(&env), plain, "F10: an accepted envelope is not canonical (C-R10-2)");
+    let (env, old_state) = decode_env_versioned(&plain)?;
+    if old_state {
+        // REQ-r12 §2.6: a pre-R12 state re-seals as version 3 — the re-encoding is a different, canonical plaintext
+        // of the same envelope
+        let re = encode_env(&env);
+        assert_eq!(decode_env(&re).as_ref(), Some(&env), "F10: the v3 re-encoding of an old-state envelope differs");
+        assert!(env.state.as_ref().is_none_or(|s| s.ops == 0), "F10: an old-version state decoded with ops != 0");
+    } else {
+        // C-R10-2 on the envelope: whatever the enclave accepts as its own blob re-encodes to the same plaintext
+        assert_eq!(encode_env(&env), plain, "F10: an accepted envelope is not canonical (C-R10-2)");
+    }
     Some(env)
 }
 

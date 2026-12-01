@@ -655,8 +655,10 @@ Before an `arm` or an `anchor` the tool compares: a count that went down is a ro
 repeat with `--i-have-investigated`, which is logged); a policy that differs from your record is printed in capitals
 with its direction ("you froze the signer, the enclave is NOT frozen"; "you installed X, the enclave holds Y") and
 the tool refuses to build the message over it. Your own operations are expected: a tightening you signed, a loosening
-going pending and activating, a cancel, an unfreeze, a rotation — the tool recorded them when you signed them. A
-freeze is accepted on sight (it only ever restricts). If, after looking, the enclave's policy is the one you want,
+going pending and activating, a cancel, an unfreeze, a rotation — the tool recorded them when you signed them, so
+give every command the record (`--wallet-record wallet.json`, or `OWNER_WALLET=wallet.json` once in the shell): an
+operation signed without it is not recorded as yours and comes back as a difference to accept. A freeze is accepted
+on sight (it only ever restricts). If, after looking, the enclave's policy is the one you want,
 repeat with `--accept-policy <the digest the tool printed> --i-have-investigated`; both digests are logged. The
 enclave checks the same thing: your signed override carries the policy you expect and the counts you saw, and a blob
 that holds a different policy is refused `ARM_POLICY_MISMATCH` whatever the host told you, a blob that remembers fewer

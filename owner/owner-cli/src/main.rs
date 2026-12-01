@@ -1191,7 +1191,10 @@ fn note_status(path: &Path, st: &serde_json::Value) -> Result<()> {
             w.last_seen_nonce = Some(n);
         }
     }
-    let _unaccepted = reconcile_policy(&mut w, st);
+    // what the record could not accept is said at every read (arm/anchor refuse over it; `status` only tells)
+    for d in reconcile_policy(&mut w, st) {
+        eprintln!("POLICY DIFFERS (not accepted; arm/anchor will refuse): {d}");
+    }
     if serde_json::to_string(&w)? != before {
         std::fs::write(path, serde_json::to_string_pretty(&w)?)?;
     }
@@ -1452,6 +1455,9 @@ fn reconcile_policy(w: &mut WalletRecord, st: &serde_json::Value) -> Vec<String>
     let obs_tpm = st["tpm_bound"].as_bool().unwrap_or(false);
     let obs_digest = st["policy_digest"].as_str().unwrap_or("").to_string();
     let mut diffs = Vec::new();
+    // an accepted change of a compared field in this pass: the digest is expected to move with it, and the
+    // "invisible field" check below is only for a digest that moved while every compared field stood still
+    let mut visible_change = false;
     let Some(p) = w.policy.as_mut() else {
         // the first observation: the install this tool signed, or nothing this record knows about
         let fresh = WalletRecord_policy_fresh(
@@ -1485,6 +1491,7 @@ fn reconcile_policy(w: &mut WalletRecord, st: &serde_json::Value) -> Vec<String>
                 p.pending = None; // the owner's own loosening activated (C-R12-3)
             }
             p.mandate_hash = obs_mandate.clone();
+            visible_change = true;
         } else {
             diffs.push(format!(
                 "mandate: you installed {}…, the enclave holds {}… — a REVERT or a substitution",
@@ -1497,9 +1504,11 @@ fn reconcile_policy(w: &mut WalletRecord, st: &serde_json::Value) -> Vec<String>
     if p.frozen != obs_frozen {
         if obs_frozen {
             p.frozen = true;
+            visible_change = true;
         } else if p.authorized_unfreeze {
             p.frozen = false;
             p.authorized_unfreeze = false;
+            visible_change = true;
         } else {
             diffs.push("frozen: you froze the signer (true), the enclave is NOT frozen — a REVERT of your freeze (the emergency stop)".to_string());
         }
@@ -1509,6 +1518,7 @@ fn reconcile_policy(w: &mut WalletRecord, st: &serde_json::Value) -> Vec<String>
         (None, Some((h, a))) => {
             if p.authorized_mandates.contains(&h) {
                 p.pending = Some((h, a)); // the loosening this tool signed went pending; stays authorized until it activates
+                visible_change = true;
             } else {
                 diffs.push(format!(
                     "pending: a loosening you did not sign ({}…) is pending at height {a}",
@@ -1519,10 +1529,12 @@ fn reconcile_policy(w: &mut WalletRecord, st: &serde_json::Value) -> Vec<String>
         (Some((h, _)), None) => {
             if p.mandate_hash == h {
                 // activated into the mandate above
+                visible_change = true;
             } else if p.authorized_cancel {
                 p.pending = None;
                 p.authorized_cancel = false;
                 p.authorized_mandates.retain(|x| *x != h);
+                visible_change = true;
             } else {
                 diffs.push(format!(
                     "pending: your loosening {}… VANISHED — neither activated nor cancelled by you; a REVERT",
@@ -1542,6 +1554,7 @@ fn reconcile_policy(w: &mut WalletRecord, st: &serde_json::Value) -> Vec<String>
         (None, Some(a)) => {
             if let Some(pk) = p.authorized_owner_pk.clone() {
                 p.pending_owner = Some((Some(pk), a));
+                visible_change = true;
             } else {
                 diffs.push(format!("pending owner: a rotation you did not sign is pending at height {a}"));
             }
@@ -1552,9 +1565,11 @@ fn reconcile_policy(w: &mut WalletRecord, st: &serde_json::Value) -> Vec<String>
                 w.owner_pk = newpk;
                 p.pending_owner = None;
                 p.authorized_owner_pk = None;
+                visible_change = true;
             } else if p.authorized_cancel {
                 p.pending_owner = None;
                 p.authorized_cancel = false;
+                visible_change = true;
             } else {
                 diffs.push("pending owner: your rotation VANISHED — neither activated nor cancelled by you; a REVERT (you may be stranded on the key you were leaving)".to_string());
             }
@@ -1569,6 +1584,7 @@ fn reconcile_policy(w: &mut WalletRecord, st: &serde_json::Value) -> Vec<String>
         if obs_tpm && p.authorized_anchor {
             p.tpm_bound = true;
             p.authorized_anchor = false;
+            visible_change = true;
         } else if obs_tpm {
             diffs.push("tpm_bound: the enclave is TPM-bound and this record never anchored it".to_string());
         } else {
@@ -1576,7 +1592,7 @@ fn reconcile_policy(w: &mut WalletRecord, st: &serde_json::Value) -> Vec<String>
         }
     }
     // a recovery (no pending step) changes the owner key invisibly to the status; this tool knows what it did
-    if diffs.is_empty() && p.digest != obs_digest {
+    if diffs.is_empty() && p.digest != obs_digest && !visible_change {
         if let Some(newpk) = p.authorized_owner_pk.clone() {
             w.owner_pk = newpk;
             p.authorized_owner_pk = None;
@@ -3534,5 +3550,121 @@ mod scan_cost_tests {
         ));
         assert!(lines[1].starts_with("!! about 12.2 s per signing"));
         assert!(describe(&m).iter().any(|(k, v)| k == "trusted.scanCost" && v.starts_with("128000 key derivations")));
+    }
+}
+
+/// REQ-r12 §2.4 (C-R12-3): the record's reconciliation accepts the safe directions and the owner's own
+/// authorized changes, names every other difference with its direction, and raises the "invisible field"
+/// alarm only when the digest moved while every compared field stood still.
+#[cfg(test)]
+mod reconcile_tests {
+    use super::*;
+
+    fn record(policy: Option<PolicyRecord>) -> WalletRecord {
+        let mut v = serde_json::json!({
+            "network": "regtest", "xpub": "tpub", "fingerprint": "00000000", "identity_pk": "02aa", "enclave_id": "bb",
+            "card_hex": "", "card_sig_hex": "", "mrenclave": "", "tier": "T0-nosgx", "recovery_blob_hex": "",
+            "owner_pk": "02cc", "recovery_pk": "02dd"
+        });
+        if let Some(p) = policy {
+            v["policy"] = serde_json::to_value(p).unwrap();
+        }
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn status(
+        mandate: &str,
+        frozen: bool,
+        pending: Option<(&str, u32)>,
+        tpm_bound: bool,
+        digest: &str,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "installed": true, "mandate_hash": mandate, "frozen": frozen,
+            "pending": pending.map(|(h, a)| serde_json::json!([h, a])).unwrap_or(serde_json::Value::Null),
+            "pending_owner": serde_json::Value::Null, "tpm_bound": tpm_bound, "policy_digest": digest
+        })
+    }
+
+    fn installed(mandate: &str, digest: &str) -> PolicyRecord {
+        PolicyRecord { mandate_hash: mandate.into(), digest: digest.into(), ..PolicyRecord::default() }
+    }
+
+    #[test]
+    fn an_accepted_visible_change_adopts_the_new_digest_without_the_invisible_alarm() {
+        let mut w = record(Some(installed("aa", "d0")));
+        // a freeze is taken on sight; the digest moves with it — no diff, the new digest recorded
+        assert!(reconcile_policy(&mut w, &status("aa", true, None, false, "d1")).is_empty());
+        let p = w.policy.as_ref().unwrap();
+        assert!(p.frozen);
+        assert_eq!(p.digest, "d1");
+        // the same fields, another digest: an invisible field moved — named, nothing adopted
+        let diffs = reconcile_policy(&mut w, &status("aa", true, None, false, "d2"));
+        assert_eq!(diffs.len(), 1, "{diffs:?}");
+        assert!(diffs[0].contains("invisible field"), "{diffs:?}");
+        assert_eq!(w.policy.as_ref().unwrap().digest, "d1", "a refused observation never moves the record");
+    }
+
+    #[test]
+    fn the_owners_own_changes_are_accepted_and_consumed() {
+        let mut p = installed("aa", "d0");
+        p.authorized_mandates.push("bb".into());
+        let mut w = record(Some(p));
+        // the tightening this tool signed is installed
+        assert!(reconcile_policy(&mut w, &status("bb", false, None, false, "d1")).is_empty());
+        let p = w.policy.as_ref().unwrap();
+        assert_eq!((p.mandate_hash.as_str(), p.digest.as_str()), ("bb", "d1"));
+        assert!(p.authorized_mandates.is_empty(), "an authorization is spent once seen");
+        // a loosening this tool signed goes pending, then activates into the mandate (C-R12-3)
+        w.policy.as_mut().unwrap().authorized_mandates.push("cc".into());
+        assert!(reconcile_policy(&mut w, &status("bb", false, Some(("cc", 144)), false, "d2")).is_empty());
+        assert_eq!(w.policy.as_ref().unwrap().pending, Some(("cc".to_string(), 144)));
+        assert!(reconcile_policy(&mut w, &status("cc", false, None, false, "d3")).is_empty());
+        let p = w.policy.as_ref().unwrap();
+        assert_eq!((p.mandate_hash.as_str(), p.pending.clone(), p.digest.as_str()), ("cc", None, "d3"));
+        // an unfreeze this tool signed; an anchor this tool made
+        w.policy.as_mut().unwrap().frozen = true;
+        w.policy.as_mut().unwrap().authorized_unfreeze = true;
+        w.policy.as_mut().unwrap().authorized_anchor = true;
+        assert!(reconcile_policy(&mut w, &status("cc", false, None, true, "d4")).is_empty());
+        let p = w.policy.as_ref().unwrap();
+        assert!(!p.frozen && p.tpm_bound && !p.authorized_unfreeze && !p.authorized_anchor);
+    }
+
+    #[test]
+    fn every_other_difference_is_named_with_its_direction() {
+        let mut p = installed("bb", "d1");
+        p.frozen = true;
+        p.tpm_bound = true;
+        let mut w = record(Some(p));
+        // the pre-tightening blob, unfrozen, unanchored: three reverts, each named; nothing adopted
+        let diffs = reconcile_policy(&mut w, &status("aa", false, None, false, "d9"));
+        assert_eq!(diffs.len(), 3, "{diffs:?}");
+        assert!(diffs[0].contains("you installed bb") && diffs[0].contains("REVERT"), "{diffs:?}");
+        assert!(diffs[1].contains("REVERT of your freeze"), "{diffs:?}");
+        assert!(diffs[2].contains("C-R12-2"), "{diffs:?}");
+        let p = w.policy.as_ref().unwrap();
+        assert!(p.frozen && p.tpm_bound && p.mandate_hash == "bb" && p.digest == "d1");
+        // a loosening the owner did not sign
+        let mut w = record(Some(installed("aa", "d0")));
+        let diffs = reconcile_policy(&mut w, &status("aa", false, Some(("zz", 144)), false, "d5"));
+        assert_eq!(diffs.len(), 1, "{diffs:?}");
+        assert!(diffs[0].contains("a loosening you did not sign"), "{diffs:?}");
+    }
+
+    #[test]
+    fn the_first_observation_adopts_only_a_quiet_policy() {
+        let mut w = record(None);
+        let diffs = reconcile_policy(&mut w, &status("aa", true, None, false, "d0"));
+        assert_eq!(diffs.len(), 1, "a frozen first observation is not adopted: {diffs:?}");
+        assert!(diffs[0].contains("no policy on record"), "{diffs:?}");
+        assert!(w.policy.is_none());
+        assert!(reconcile_policy(&mut w, &status("aa", false, None, false, "d1")).is_empty());
+        let p = w.policy.as_ref().unwrap();
+        assert_eq!((p.mandate_hash.as_str(), p.digest.as_str(), p.frozen), ("aa", "d1", false));
+        // a status before the install says nothing about policy
+        let mut w = record(None);
+        assert!(reconcile_policy(&mut w, &serde_json::json!({ "installed": false })).is_empty());
+        assert!(w.policy.is_none());
     }
 }
