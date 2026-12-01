@@ -63,7 +63,7 @@ use signer_core::proto::{
 };
 use signer_core::reason::{Reason, Refusal};
 use signer_core::receipt::Receipt;
-use signer_core::sign::{sign_digest_secp, sign_own_inputs};
+use signer_core::sign::{sign_digest_secp, sign_own_inputs, verify_digest_secp};
 use signer_core::state::State;
 use signer_core::tpm_attest::{build_nv_attest, certified_counter, verify_nv_certify, TpmAnchor, NV_NAME_LEN};
 use signer_core::update::{Message, MAX_MANDATE_BYTES};
@@ -271,10 +271,14 @@ pub fn open_env(sealed: &[u8]) -> Option<Env> {
     Some(env)
 }
 
-/// `seal_or`: a TPM-bound state leaves with `expected + 1`, then the canonical plaintext in the container.
-fn seal_env(env: &Env) -> Vec<u8> {
+/// `seal_or`: a TPM-bound state leaves with `expected + 1`, the operation count advances for every sealing op but
+/// HEADERS (REQ-r12 `OPS_ADVANCES`), then the canonical plaintext in the container.
+fn seal_env(env: &Env, advance_ops: bool) -> Vec<u8> {
     let mut e = env.clone();
     if let Some(s) = e.state.as_mut() {
+        if advance_ops {
+            s.bump_ops().expect("the model never reaches u64::MAX operations");
+        }
         s.bump_tpm();
     }
     seal_container(&encode_env(&e))
@@ -510,6 +514,18 @@ impl H {
 
     // ---- the session gates, mirrored ---------------------------------------------------------------------
 
+    /// REQ-r12: the policy digest the honest owner's record would hold for the current blob — the state as it
+    /// will be after a due activation, which is what `apply_arm`/`apply_anchor` compare against.
+    fn current_policy_digest(&self) -> [u8; 32] {
+        match self.open_stale(&self.blob) {
+            Ok((_, mut s)) => {
+                s.activate_pending();
+                s.policy_digest()
+            }
+            Err(_) => [0; 32],
+        }
+    }
+
     fn open_stale(&self, sealed: &[u8]) -> Result<(Env, State), Vec<String>> {
         let env = open_env(sealed).ok_or_else(|| one(Reason::StateUnsealable))?;
         if invalid_state(&env) {
@@ -714,6 +730,9 @@ impl H {
                 tpm_bound: false,
                 tpm_expected: 0,
                 tpm_last_fresh: self.shell.last_fresh,
+                ops: 0,
+                policy_digest: [0; 32],
+                attest_sig: [0; 64],
             },
             Some(s) => {
                 let mut st = s.clone();
@@ -749,9 +768,21 @@ impl H {
                     tpm_bound: st.tpm.is_some(),
                     tpm_expected: st.tpm.as_ref().map(|t| t.expected).unwrap_or(0),
                     tpm_last_fresh: self.shell.last_fresh,
+                    ops: st.ops,
+                    policy_digest: st.policy_digest(),
+                    attest_sig: [0; 64],
                 }
             }
         };
+        // REQ-r12 §2.8: the enclave signs the status with its identity key (deterministic ECDSA, so the model predicts
+        // the exact bytes); a status whose signature does not verify is the host's, not the enclave's
+        let mut want = want;
+        let id_sk = SecretKey::from_slice(&env.identity_sk).expect("identity sk");
+        want.attest_sig = sign_digest_secp(&self.secp, &id_sk, &want.attest_digest());
+        assert!(
+            verify_digest_secp(&self.secp, &got.identity_pk, &got.attest_digest(), &got.attest_sig),
+            "F10 STATUS: the enclave's status attestation does not verify under its own identity key"
+        );
         assert_eq!(got, want, "F10 STATUS: the report differs from the state in the blob and the session model");
         assert_eq!(r.payload, want.encode(), "F10 STATUS: payload not canonical");
     }
@@ -811,7 +842,7 @@ impl H {
         };
         s.freeze();
         env.state = Some(s);
-        let sealed = seal_env(&env);
+        let sealed = seal_env(&env, true);
         accepted(r, &SealedResponse { sealed: sealed.clone() }.encode(), "FREEZE");
         self.adopt(sealed);
     }
@@ -835,7 +866,7 @@ impl H {
         let res = apply_headers(&mut s, &hs);
         let best_height = s.chain.best.map(|b| b.height).unwrap_or(0);
         env.state = Some(s);
-        let sealed = seal_env(&env);
+        let sealed = seal_env(&env, false);
         match res {
             Ok(accepted_n) => {
                 let want = HeadersResponse { sealed: sealed.clone(), accepted: accepted_n, best_height };
@@ -889,7 +920,7 @@ impl H {
                     self.shell.armed = true;
                 }
                 env.state = Some(ns);
-                let sealed = seal_env(&env);
+                let sealed = seal_env(&env, true);
                 accepted(r, &SealedResponse { sealed: sealed.clone() }.encode(), "APPLY_MESSAGE");
                 self.adopt(sealed);
             }
@@ -937,7 +968,7 @@ impl H {
                     receipt: receipt.clone(),
                 });
                 env.state = Some(state);
-                let sealed = seal_env(&env);
+                let sealed = seal_env(&env, true);
                 accepted(r, &JudgeResponse { sealed: sealed.clone(), receipt }.encode(), "JUDGE");
                 self.judged_psbt = Some(req.data.clone());
                 self.adopt(sealed);
@@ -949,7 +980,7 @@ impl H {
                     // is sealed and returned beside the refusal, nothing else moves (no HWM, no last_judged)
                     assert!(!st.armed && s.armed, "F10: a disarming refusal did not disarm");
                     env.state = Some(st);
-                    let sealed = seal_env(&env);
+                    let sealed = seal_env(&env, true);
                     assert!(!r.ok, "F10 JUDGE: accepted although the core refuses with a disarm");
                     assert_eq!(r.reasons, codes(&refusal), "F10 JUDGE: disarm refusal codes differ from the core's");
                     assert_eq!(
@@ -1059,7 +1090,7 @@ impl H {
             return refused(r, &pi(), "INSTALL");
         };
         env.state = Some(state);
-        let sealed = seal_env(&env);
+        let sealed = seal_env(&env, true);
         accepted(r, &SealedResponse { sealed: sealed.clone() }.encode(), "INSTALL");
         self.adopt(sealed);
     }
@@ -1372,7 +1403,15 @@ impl H {
             4 => Message::Cancel { enclave_id: eid, nonce, sig: [0; 64] },
             5 => Message::Unfreeze { enclave_id: eid, nonce, sig: [0; 64] },
             6 => Message::Rearm { enclave_id: eid, nonce, seq: seq_seen, sig: [0; 64] },
-            7 => Message::Arm { enclave_id: eid, nonce, boot_challenge: challenge, seq_seen, sig: [0; 64] },
+            7 => Message::Arm {
+                enclave_id: eid,
+                nonce,
+                boot_challenge: challenge,
+                seq_seen,
+                ops_seen: seq_seen,
+                expected_policy: if d & 16 != 0 { [0x5a; 32] } else { self.current_policy_digest() },
+                sig: [0; 64],
+            },
             8 => Message::Anchor {
                 enclave_id: eid,
                 nonce,
@@ -1387,6 +1426,8 @@ impl H {
                 },
                 counter: self.tpm.counter.wrapping_add(u64::from(d & 4 != 0)),
                 seq_seen,
+                ops_seen: seq_seen,
+                expected_policy: if d & 16 != 0 { [0x5a; 32] } else { self.current_policy_digest() },
                 sig: [0; 64],
             },
             9 => Message::RotateOwner { enclave_id: eid, nonce, new_owner_pk: self.new_owner.pk, sig: [0; 64] },

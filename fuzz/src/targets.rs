@@ -338,15 +338,68 @@ pub fn message_tweaks(m: &Message) -> Vec<Message> {
             out.push(Recover { enclave_id, nonce, new_owner_pk: flip(new_owner_pk), sig });
             out.push(RotateOwner { enclave_id, nonce, new_owner_pk, sig });
         }
-        Arm { enclave_id, nonce, boot_challenge, seq_seen, sig } => {
-            out.push(Arm { enclave_id: flip(enclave_id), nonce, boot_challenge, seq_seen, sig });
-            out.push(Arm { enclave_id, nonce: nonce.wrapping_add(1), boot_challenge, seq_seen, sig });
-            out.push(Arm { enclave_id, nonce, boot_challenge: flip(boot_challenge), seq_seen, sig });
-            out.push(Arm { enclave_id, nonce, boot_challenge, seq_seen: seq_seen.wrapping_add(1), sig });
-        }
-        Anchor { enclave_id, nonce, boot_challenge, ak_pk, nv_name, counter, seq_seen, sig } => {
+        Arm { enclave_id, nonce, boot_challenge, seq_seen, ops_seen, expected_policy, sig } => {
             let base = |f: &dyn Fn(&mut Message)| {
-                let mut m = Anchor { enclave_id, nonce, boot_challenge, ak_pk, nv_name, counter, seq_seen, sig };
+                let mut m = Arm { enclave_id, nonce, boot_challenge, seq_seen, ops_seen, expected_policy, sig };
+                f(&mut m);
+                m
+            };
+            out.push(base(&|m| {
+                if let Arm { enclave_id, .. } = m {
+                    enclave_id[0] ^= 1
+                }
+            }));
+            out.push(base(&|m| {
+                if let Arm { nonce, .. } = m {
+                    *nonce = nonce.wrapping_add(1)
+                }
+            }));
+            out.push(base(&|m| {
+                if let Arm { boot_challenge, .. } = m {
+                    boot_challenge[0] ^= 1
+                }
+            }));
+            out.push(base(&|m| {
+                if let Arm { seq_seen, .. } = m {
+                    *seq_seen = seq_seen.wrapping_add(1)
+                }
+            }));
+            out.push(base(&|m| {
+                if let Arm { ops_seen, .. } = m {
+                    *ops_seen = ops_seen.wrapping_add(1)
+                }
+            }));
+            out.push(base(&|m| {
+                if let Arm { expected_policy, .. } = m {
+                    expected_policy[0] ^= 1
+                }
+            }));
+        }
+        Anchor {
+            enclave_id,
+            nonce,
+            boot_challenge,
+            ak_pk,
+            nv_name,
+            counter,
+            seq_seen,
+            ops_seen,
+            expected_policy,
+            sig,
+        } => {
+            let base = |f: &dyn Fn(&mut Message)| {
+                let mut m = Anchor {
+                    enclave_id,
+                    nonce,
+                    boot_challenge,
+                    ak_pk,
+                    nv_name,
+                    counter,
+                    seq_seen,
+                    ops_seen,
+                    expected_policy,
+                    sig,
+                };
                 f(&mut m);
                 m
             };

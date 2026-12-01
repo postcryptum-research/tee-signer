@@ -87,6 +87,8 @@ struct Verified {
     seq: u64,
     txid: String,
     net_outflow: u64,
+    /// REQ-r12: the operation count the signing was judged from (the receipt is the signed channel for it).
+    ops: u64,
 }
 
 fn now() -> u64 {
@@ -230,6 +232,7 @@ fn verify_receipt_lines(
             seq: r.seq,
             txid,
             net_outflow: r.net_outflow,
+            ops: r.ops,
         });
     }
     Ok(out)
@@ -252,6 +255,22 @@ fn check_sequence(v: &[Verified], hwm: &Hwm, codes: &mut Vec<String>, notes: &mu
                 txids.len(),
                 txids,
                 session_of.get(seq)
+            ));
+        }
+    }
+    // REQ-r12: the operation count must rise with seq across the verified receipts (every signing advances both);
+    // two receipts at different seqs with the same ops, or a lower ops at a higher seq, are a rolled-back state
+    // re-signing — read from the signed receipts, never from the status. Version-1 receipts carry ops = 0 and are
+    // skipped.
+    let mut by_ops: Vec<(u64, u64)> = v.iter().filter(|r| r.ops > 0).map(|r| (r.seq, r.ops)).collect();
+    by_ops.sort_unstable();
+    by_ops.dedup();
+    for w in by_ops.windows(2) {
+        let ((s0, o0), (s1, o1)) = (w[0], w[1]);
+        if s1 > s0 && o1 <= o0 {
+            codes.push("OPS_REGRESSION".into());
+            notes.push(format!(
+                "receipt seq {s1} was judged from operation {o1}, seq {s0} from {o0}: the operation count did not rise with the signings — a rolled-back state re-signing (REQ-r12)"
             ));
         }
     }
@@ -1165,6 +1184,7 @@ mod tests {
             mandate_hash: [7u8; 32],
             pending_hash: None,
             nonce: 0,
+            ops: 0,
         };
         let mut bytes = r.encode();
         let sig = signer_core::sign::sign_digest_secp(&secp, sk, &r.digest());
