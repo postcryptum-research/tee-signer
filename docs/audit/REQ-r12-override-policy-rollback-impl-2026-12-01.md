@@ -144,7 +144,7 @@ tell)`, `re-anchored and frozen again`. `scripts/e2e-tss-local.sh` against the l
 test handles, torn down after — `TPM handle lists: identical to before`): OK, the override over the count regression
 `refused: ops behind` in the offline file-exchange form, then accepted with the flag and submitted. The two e2e runs
 found the reconciliation defect of §1.14 (the invisible-field alarm after every accepted change) before this request
-was sent. `fuzz/injected-defects.sh`: 26 of 26 injected defects caught, the four R12 cases among them (the ops advance dropped →
+was sent. `fuzz/injected-defects.sh`: 36 of 36 injected defects caught (the script's own verdict, "every injected defect was caught", rc 0; the 32 cases of R11 plus the four R12 ones), the four R12 cases among them (the ops advance dropped →
 caught; the policy check dropped → caught; the ops comparison dropped → caught; the status-attestation domain collapsed
 onto the receipt's → caught); `core/` and `enclave/rcore/src/` restored clean.
 
