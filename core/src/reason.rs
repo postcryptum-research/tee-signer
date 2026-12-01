@@ -98,6 +98,14 @@ pub enum Reason {
     ArmChallenge,
     /// `Arm` says the owner saw a sequence higher than the enclave's: the state was rolled back.
     ArmSeqBehind,
+    /// REQ-r12: the owner saw more operations than this blob remembers — a rollback (of any state, a
+    /// signing or not) shown by the operation count.
+    ArmOpsBehind,
+    /// REQ-r12: the policy the owner's override expects (mandate, freeze, pending items, keys, TPM binding)
+    /// is not the policy this blob holds — a reverted or substituted policy; refused before any count.
+    ArmPolicyMismatch,
+    /// REQ-r12 (host side): a status without a valid identity-key attestation is not shown or trusted.
+    StatusUnattested,
     /// REQ-r9: the state is TPM-bound and no counter proof was presented for this call.
     TpmRequired,
     /// REQ-r9: the counter proof is not a well-formed `TPM_ST_ATTEST_NV` attestation.
@@ -179,6 +187,9 @@ impl Reason {
             Reason::NotArmed => "NOT_ARMED",
             Reason::ArmChallenge => "ARM_CHALLENGE",
             Reason::ArmSeqBehind => "ARM_SEQ_BEHIND",
+            Reason::ArmOpsBehind => "ARM_OPS_BEHIND",
+            Reason::ArmPolicyMismatch => "ARM_POLICY_MISMATCH",
+            Reason::StatusUnattested => "STATUS_UNATTESTED",
             Reason::TpmRequired => "TPM_REQUIRED",
             Reason::TpmParse => "TPM_PARSE",
             Reason::TpmNonce => "TPM_NONCE",
@@ -234,6 +245,21 @@ pub fn hint_for_code(code: &str) -> Option<&'static str> {
             "the host's live counter proof is BELOW the value you saw certified — an honest TPM only moves forward; \
              do not retry with this host's files; take tpm-info and tpm-certify again and compare, then tell the auditor"
         }
+        "ARM_OPS_BEHIND" => Some(
+            "the enclave remembers fewer operations than you last saw — a rolled-back state (a tightening, a freeze \
+             or a signing undone). Do not override before you have compared the policy the tool printed with what \
+             you installed; `--i-have-investigated` is logged",
+        ),
+        "ARM_POLICY_MISMATCH" => Some(
+            "the policy this enclave holds (mandate, freeze, pending changes, keys, TPM binding) is not the one \
+             your record expects — a reverted or substituted policy. Read the attested status, compare every \
+             difference and its direction; only `--accept-policy <attested digest>` with `--i-have-investigated` \
+             builds an override for it, both digests logged",
+        ),
+        "STATUS_UNATTESTED" => Some(
+            "the status the server returned carries no valid attestation by the enclave's identity key — the \
+             daemon or the host is lying or outdated; nothing in it is shown or trusted",
+        ),
         "STATE_STALE" => {
             "the TPM counter and the sealed state disagree (a rollback, a crash between seal and increment, or a \
              persist that raced your anchor): the signer pauses; the owner's anchor (tpm-info → your nonce → \

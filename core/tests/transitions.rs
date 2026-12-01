@@ -807,13 +807,22 @@ fn arm_and_anchor_verify_against_the_owner_at_the_operation() {
     let ak = p256_key(0xd4);
     let mut nv_name = [0u8; signer_core::tpm_attest::NV_NAME_LEN];
     nv_name[1] = 0x0B; // TPM_ALG_SHA256
-    let arm = |nonce: u64, signer: &P256Key| {
-        let mut m =
-            Message::Arm { enclave_id: ENCLAVE_ID, nonce, boot_challenge: challenge, seq_seen: 0, sig: [0; 64] };
+                       // REQ-r12: the override carries the owner's expected policy — the digest of the state AS IT WILL BE after a
+                       // due activation, which is what the owner's record holds (their own authorized rotation, at its height)
+    let arm = |nonce: u64, signer: &P256Key, policy: [u8; 32]| {
+        let mut m = Message::Arm {
+            enclave_id: ENCLAVE_ID,
+            nonce,
+            boot_challenge: challenge,
+            seq_seen: 0,
+            ops_seen: 0,
+            expected_policy: policy,
+            sig: [0; 64],
+        };
         signer.sign(&mut m);
         m
     };
-    let anchor = |nonce: u64, signer: &P256Key| {
+    let anchor = |nonce: u64, signer: &P256Key, policy: [u8; 32]| {
         let mut m = Message::Anchor {
             enclave_id: ENCLAVE_ID,
             nonce,
@@ -822,14 +831,22 @@ fn arm_and_anchor_verify_against_the_owner_at_the_operation() {
             nv_name,
             counter: 5,
             seq_seen: 0,
+            ops_seen: 0,
+            expected_policy: policy,
             sig: [0; 64],
         };
         signer.sign(&mut m);
         m
     };
+    let activated_digest = |s: &State| {
+        let mut a = s.clone();
+        a.activate_pending();
+        a.policy_digest()
+    };
     // control: no rotation in flight — the owner arms and anchors
-    assert!(s0.apply_arm(&arm(1, &k.owner), &challenge).is_ok());
-    assert!(s0.apply_anchor(&anchor(1, &k.owner), &challenge, 6).is_ok());
+    let p0 = s0.policy_digest();
+    assert!(s0.apply_arm(&arm(1, &k.owner, p0), &challenge).is_ok());
+    assert!(s0.apply_anchor(&anchor(1, &k.owner, p0), &challenge, 6).is_ok());
     // a rotation to the witness key, due at H + 144
     let mut rot = Message::RotateOwner { enclave_id: ENCLAVE_ID, nonce: 1, new_owner_pk: k.witness.pk, sig: [0; 64] };
     k.owner.sign(&mut rot);
@@ -837,28 +854,34 @@ fn arm_and_anchor_verify_against_the_owner_at_the_operation() {
     assert_eq!(s1.pending_owner.as_ref().unwrap().activation_height, H + 144);
     // before the activation height: the old owner is still the owner, the new one is not yet
     let before = s1.clone();
-    assert!(before.apply_arm(&arm(2, &k.owner), &challenge).is_ok(), "old owner arms before the rotation is due");
-    assert_eq!(first_reason(&before.apply_arm(&arm(2, &k.witness), &challenge).unwrap_err()), "POLICY_SIG");
-    assert!(before.apply_anchor(&anchor(2, &k.owner), &challenge, 6).is_ok());
-    assert_eq!(first_reason(&before.apply_anchor(&anchor(2, &k.witness), &challenge, 6).unwrap_err()), "POLICY_SIG");
+    let pb = before.policy_digest();
+    assert!(before.apply_arm(&arm(2, &k.owner, pb), &challenge).is_ok(), "old owner arms before the rotation is due");
+    assert_eq!(first_reason(&before.apply_arm(&arm(2, &k.witness, pb), &challenge).unwrap_err()), "POLICY_SIG");
+    assert!(before.apply_anchor(&anchor(2, &k.owner, pb), &challenge, 6).is_ok());
+    assert_eq!(
+        first_reason(&before.apply_anchor(&anchor(2, &k.witness, pb), &challenge, 6).unwrap_err()),
+        "POLICY_SIG"
+    );
     // at the activation height: the rotation activates with the operation — the NEW owner signs, the key being
     // retired is refused (F-2026-11-21-01: it used to be the other way round for Arm/Anchor only)
     let mut due = s1.clone();
     set_best(&mut due, H + 144);
-    let armed = due.apply_arm(&arm(2, &k.witness), &challenge).expect("the new owner arms at the activation height");
+    let pd = activated_digest(&due);
+    let armed =
+        due.apply_arm(&arm(2, &k.witness, pd), &challenge).expect("the new owner arms at the activation height");
     assert_eq!(armed.owner_pk, k.witness.pk);
     assert!(armed.pending_owner.is_none() && armed.nonce == 2);
     assert_eq!(
-        first_reason(&due.apply_arm(&arm(2, &k.owner), &challenge).unwrap_err()),
+        first_reason(&due.apply_arm(&arm(2, &k.owner, pd), &challenge).unwrap_err()),
         "POLICY_SIG",
         "the retired key must not arm"
     );
     let anchored = due
-        .apply_anchor(&anchor(2, &k.witness), &challenge, 6)
+        .apply_anchor(&anchor(2, &k.witness, pd), &challenge, 6)
         .expect("the new owner anchors at the activation height");
     assert_eq!(anchored.tpm.as_ref().map(|t| t.expected), Some(6));
     assert_eq!(
-        first_reason(&due.apply_anchor(&anchor(2, &k.owner), &challenge, 6).unwrap_err()),
+        first_reason(&due.apply_anchor(&anchor(2, &k.owner, pd), &challenge, 6).unwrap_err()),
         "POLICY_SIG",
         "the retired key must not re-root the anchor"
     );

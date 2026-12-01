@@ -28,9 +28,9 @@ pub mod domain {
     /// `WitnessToken`.
     pub const WITNESS: &str = "tee-signer/witness/v1";
     /// `Arm` (REQ-r7).
-    pub const ARM: &str = "tee-signer/arm/v1";
+    pub const ARM: &str = "tee-signer/arm/v2";
     /// `Anchor` (REQ-r9).
-    pub const ANCHOR: &str = "tee-signer/anchor/v1";
+    pub const ANCHOR: &str = "tee-signer/anchor/v2";
 }
 
 /// Parse a SEC1 uncompressed P-256 public key. `None` if not a valid point.
@@ -108,6 +108,11 @@ pub enum Message {
         boot_challenge: [u8; 32],
         /// The highest sequence the owner has seen; must be ≤ the enclave's.
         seq_seen: u64,
+        /// REQ-r12: the highest operation count the owner has seen; must be ≤ the enclave's.
+        ops_seen: u64,
+        /// REQ-r12: the digest of the policy the owner believes installed (`State::policy_digest`); the
+        /// enclave refuses any difference with the blob it loaded (`ARM_POLICY_MISMATCH`).
+        expected_policy: [u8; 32],
         /// Signature.
         sig: [u8; 64],
     },
@@ -131,6 +136,10 @@ pub enum Message {
         counter: u64,
         /// The highest sequence the owner has seen; must be ≤ the enclave's.
         seq_seen: u64,
+        /// REQ-r12: the highest operation count the owner has seen; must be ≤ the enclave's.
+        ops_seen: u64,
+        /// REQ-r12: the digest of the policy the owner believes installed (`ARM_POLICY_MISMATCH` otherwise).
+        expected_policy: [u8; 32],
         /// Signature by the owner.
         sig: [u8; 64],
     },
@@ -204,18 +213,36 @@ impl Message {
                 e.fixed(enclave_id).u64(*nonce).u64(*seq);
                 (domain::REARM, e.finish())
             }
-            Message::Arm { enclave_id, nonce, boot_challenge, seq_seen, .. } => {
-                e.fixed(enclave_id).u64(*nonce).fixed(boot_challenge).u64(*seq_seen);
+            Message::Arm { enclave_id, nonce, boot_challenge, seq_seen, ops_seen, expected_policy, .. } => {
+                e.fixed(enclave_id)
+                    .u64(*nonce)
+                    .fixed(boot_challenge)
+                    .u64(*seq_seen)
+                    .u64(*ops_seen)
+                    .fixed(expected_policy);
                 (domain::ARM, e.finish())
             }
-            Message::Anchor { enclave_id, nonce, boot_challenge, ak_pk, nv_name, counter, seq_seen, .. } => {
+            Message::Anchor {
+                enclave_id,
+                nonce,
+                boot_challenge,
+                ak_pk,
+                nv_name,
+                counter,
+                seq_seen,
+                ops_seen,
+                expected_policy,
+                ..
+            } => {
                 e.fixed(enclave_id)
                     .u64(*nonce)
                     .fixed(boot_challenge)
                     .fixed(ak_pk)
                     .fixed(nv_name)
                     .u64(*counter)
-                    .u64(*seq_seen);
+                    .u64(*seq_seen)
+                    .u64(*ops_seen)
+                    .fixed(expected_policy);
                 (domain::ANCHOR, e.finish())
             }
             Message::RotateOwner { enclave_id, nonce, new_owner_pk, .. } => {
@@ -290,10 +317,28 @@ impl Message {
             Message::Rearm { enclave_id, nonce, seq, sig } => {
                 e.u8(TAG_REARM).fixed(enclave_id).u64(*nonce).u64(*seq).fixed(sig);
             }
-            Message::Arm { enclave_id, nonce, boot_challenge, seq_seen, sig } => {
-                e.u8(TAG_ARM).fixed(enclave_id).u64(*nonce).fixed(boot_challenge).u64(*seq_seen).fixed(sig);
+            Message::Arm { enclave_id, nonce, boot_challenge, seq_seen, ops_seen, expected_policy, sig } => {
+                e.u8(TAG_ARM)
+                    .fixed(enclave_id)
+                    .u64(*nonce)
+                    .fixed(boot_challenge)
+                    .u64(*seq_seen)
+                    .u64(*ops_seen)
+                    .fixed(expected_policy)
+                    .fixed(sig);
             }
-            Message::Anchor { enclave_id, nonce, boot_challenge, ak_pk, nv_name, counter, seq_seen, sig } => {
+            Message::Anchor {
+                enclave_id,
+                nonce,
+                boot_challenge,
+                ak_pk,
+                nv_name,
+                counter,
+                seq_seen,
+                ops_seen,
+                expected_policy,
+                sig,
+            } => {
                 e.u8(TAG_ANCHOR)
                     .fixed(enclave_id)
                     .u64(*nonce)
@@ -302,6 +347,8 @@ impl Message {
                     .fixed(nv_name)
                     .u64(*counter)
                     .u64(*seq_seen)
+                    .u64(*ops_seen)
+                    .fixed(expected_policy)
                     .fixed(sig);
             }
             Message::RotateOwner { enclave_id, nonce, new_owner_pk, sig } => {
@@ -336,11 +383,15 @@ impl Message {
             TAG_CANCEL => Message::Cancel { enclave_id: d.fixed()?, nonce: d.u64()?, sig: d.fixed()? },
             TAG_UNFREEZE => Message::Unfreeze { enclave_id: d.fixed()?, nonce: d.u64()?, sig: d.fixed()? },
             TAG_REARM => Message::Rearm { enclave_id: d.fixed()?, nonce: d.u64()?, seq: d.u64()?, sig: d.fixed()? },
+            // REQ-r12: the v2 shape; a v1 `Arm`/`Anchor` (no `ops_seen`, no `expected_policy`) is shorter and
+            // fails here — an old owner tool cannot drive the override (fail-closed, no downgrade)
             TAG_ARM => Message::Arm {
                 enclave_id: d.fixed()?,
                 nonce: d.u64()?,
                 boot_challenge: d.fixed()?,
                 seq_seen: d.u64()?,
+                ops_seen: d.u64()?,
+                expected_policy: d.fixed()?,
                 sig: d.fixed()?,
             },
             TAG_ANCHOR => Message::Anchor {
@@ -351,6 +402,8 @@ impl Message {
                 nv_name: d.fixed()?,
                 counter: d.u64()?,
                 seq_seen: d.u64()?,
+                ops_seen: d.u64()?,
+                expected_policy: d.fixed()?,
                 sig: d.fixed()?,
             },
             TAG_ROTATE_OWNER => Message::RotateOwner {

@@ -18,6 +18,11 @@ pub const STATE_VERSION: u16 = 1;
 /// *is* the presence of the anchor — an unanchored state is a v1 state, an anchored one a v2 state —
 /// so each value has exactly one encoding and the R1 vectors (v1 blobs) stay valid.
 pub const STATE_VERSION_TPM: u16 = 2;
+/// State encoding version 3 (REQ-r12): version 2's fields with the TPM anchor as an explicit option,
+/// followed by `ops`, the operation count. Versions 1 and 2 still decode (`ops = 0`) and re-seal as 3.
+pub const STATE_VERSION_OPS: u16 = 3;
+/// REQ-r12 §2.8: the domain of the policy digest the attended override is bound to.
+pub const POLICY_DIGEST_DOMAIN: &str = "tee-signer/policy-digest/v1";
 
 /// Max recent headers kept for the witness tip check and reorg detection.
 pub const MAX_RECENT: usize = 2048;
@@ -152,6 +157,12 @@ pub struct State {
     pub seq: u64,
     /// REQ-r9: the TPM counter this state is bound to, if any. `None` = R7 behaviour unchanged.
     pub tpm: Option<crate::tpm_attest::TpmAnchor>,
+    /// REQ-r12: the operation count — advanced by exactly one at every seal whose state differs from its
+    /// parent in anything but the chain view and the TPM's expected value (every op but `HEADERS`), in
+    /// the shell's one seal helper (`bump_ops`). `ops ≥ seq` always. The attended override carries the
+    /// owner's `ops_seen`; an enclave that remembers fewer operations than the owner saw has been rolled
+    /// back (`ARM_OPS_BEHIND`), whether or not a signing happened in between.
+    pub ops: u64,
 }
 
 impl State {
@@ -186,7 +197,38 @@ impl State {
             own_index_bound: [0, 0],
             seq: 0,
             tpm: None,
+            ops: 1,
         })
+    }
+
+    /// REQ-r12: the one place the operation count moves by `+1` — called by the shell's single seal
+    /// helper for every seal but `HEADERS`. Checked: a count at `u64::MAX` refuses the seal (the
+    /// shell answers `OVERFLOW`) rather than wrapping or saturating, because a saturated count could
+    /// never show a rollback again.
+    pub fn bump_ops(&mut self) -> Option<()> {
+        self.ops = self.ops.checked_add(1)?;
+        Some(())
+    }
+
+    /// REQ-r12 §2.8: the digest of the owner-governed policy this state holds — the mandate, the freeze
+    /// flag, the pending mandate and rotation, the two keys and whether a TPM is bound (C-R12-2). The
+    /// attended override carries the owner's expectation of it and is refused on any difference
+    /// (`ARM_POLICY_MISMATCH`); the status attestation carries it so the owner's tool can show the
+    /// policy the enclave actually loaded. The chain view and the window are left out on purpose.
+    pub fn policy_digest(&self) -> [u8; 32] {
+        let mut e = Enc::new();
+        e.fixed(&self.mandate.hash())
+            .bool(self.frozen)
+            .option(self.pending.as_ref(), |e, p| {
+                e.fixed(&p.mandate.hash()).u32(p.activation_height);
+            })
+            .option(self.pending_owner.as_ref(), |e, p| {
+                e.fixed(&p.new_owner_pk).u32(p.activation_height);
+            })
+            .fixed(&self.owner_pk)
+            .fixed(&self.recovery_pk)
+            .bool(self.tpm.is_some());
+        crate::domain_digest(POLICY_DIGEST_DOMAIN, &e.finish())
     }
 
     /// REQ-r9 (C-R9-B): the one place the expected counter moves by `+1` — called by the shell's
@@ -201,7 +243,7 @@ impl State {
     /// Canonical bytes for sealing.
     pub fn encode(&self) -> Vec<u8> {
         let mut e = Enc::new();
-        e.u16(if self.tpm.is_some() { STATE_VERSION_TPM } else { STATE_VERSION });
+        e.u16(STATE_VERSION_OPS);
         e.fixed(&self.enclave_id);
         e.u8(self.network as u8);
         // wallet is re-derived from the mandate's wallet at decode; it is sealed via the mandate
@@ -245,9 +287,10 @@ impl State {
         e.u32(self.own_index_bound[0]);
         e.u32(self.own_index_bound[1]);
         e.u64(self.seq);
-        if let Some(t) = self.tpm.as_ref() {
+        e.option(self.tpm.as_ref(), |e, t| {
             e.fixed(&t.ak_pk).fixed(&t.nv_name).u64(t.expected);
-        }
+        });
+        e.u64(self.ops);
         e.finish()
     }
 
@@ -255,7 +298,7 @@ impl State {
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut d = Dec::new(bytes);
         let version = d.u16()?;
-        if version != STATE_VERSION && version != STATE_VERSION_TPM {
+        if version != STATE_VERSION && version != STATE_VERSION_TPM && version != STATE_VERSION_OPS {
             return Err(DecodeError);
         }
         let enclave_id = d.fixed()?;
@@ -306,10 +349,17 @@ impl State {
         };
         let own_index_bound = [d.u32()?, d.u32()?];
         let seq = d.u64()?;
-        let tpm = if version == STATE_VERSION_TPM {
-            Some(crate::tpm_attest::TpmAnchor { ak_pk: d.fixed()?, nv_name: d.fixed()?, expected: d.u64()? })
+        let anchor = |d: &mut Dec| -> Result<crate::tpm_attest::TpmAnchor, DecodeError> {
+            Ok(crate::tpm_attest::TpmAnchor { ak_pk: d.fixed()?, nv_name: d.fixed()?, expected: d.u64()? })
+        };
+        // versions 1 and 2 (before REQ-r12) carry no operation count: they decode with `ops = 0` and re-seal
+        // as version 3 at their next seal; the owner's record seeds `last_seen_ops` from the first status
+        let (tpm, ops) = if version == STATE_VERSION_OPS {
+            (d.option(anchor)?, d.u64()?)
+        } else if version == STATE_VERSION_TPM {
+            (Some(anchor(&mut d)?), 0)
         } else {
-            None
+            (None, 0)
         };
         d.finish()?;
         Ok(State {
@@ -337,6 +387,7 @@ impl State {
             own_index_bound,
             seq,
             tpm,
+            ops,
         })
     }
 
@@ -545,13 +596,33 @@ impl State {
         }
     }
 
+    /// REQ-r12 §2.3: the one comparison behind both `ARM_SEQ_BEHIND` and `ARM_OPS_BEHIND`, in `apply_arm`
+    /// and `apply_anchor` alike — four copies drifted before; this is the only one.
+    fn behind(seen: u64, have: u64, reason: Reason) -> Result<(), Refusal> {
+        if seen > have {
+            return Err(reason.into());
+        }
+        Ok(())
+    }
+
+    /// REQ-r12 §2.9 + §2.3: the override's bindings to the owner's record, in the order the auditor gated —
+    /// the policy first (the hard gate: the owner's signature commits to the policy they believe is
+    /// installed, the enclave compares against what it holds), then the two counts.
+    fn check_override_bindings(&self, expected_policy: &[u8; 32], seq_seen: u64, ops_seen: u64) -> Result<(), Refusal> {
+        if *expected_policy != self.policy_digest() {
+            return Err(Reason::ArmPolicyMismatch.into());
+        }
+        Self::behind(seq_seen, self.seq, Reason::ArmSeqBehind)?;
+        Self::behind(ops_seen, self.ops, Reason::ArmOpsBehind)
+    }
+
     /// The boot-arm transition (REQ-r7). Verified like every owner message — signature, enclave
     /// id, next nonce (consumed) — plus the two checks that bind it to THIS process: the challenge
     /// the enclave drew at this load, handed in by the shell as data (the core holds no volatile
     /// state), and the sequence the owner last saw, which an enclave that was rolled back cannot
     /// reach. Whether the process is then armed is the shell's volatile fact, never sealed.
     pub fn apply_arm(&self, msg: &Message, boot_challenge: &[u8; 32]) -> Result<State, Refusal> {
-        let Message::Arm { nonce, boot_challenge: c, seq_seen, .. } = msg else {
+        let Message::Arm { nonce, boot_challenge: c, seq_seen, ops_seen, expected_policy, .. } = msg else {
             return Err(Reason::PolicyInvalid.into());
         };
         // REQ-r10-F02 (F-2026-11-21-01): a due rotation activates FIRST, so the signature is verified against
@@ -568,9 +639,7 @@ impl State {
         if c != boot_challenge {
             return Err(Reason::ArmChallenge.into());
         }
-        if *seq_seen > s.seq {
-            return Err(Reason::ArmSeqBehind.into());
-        }
+        s.check_override_bindings(expected_policy, *seq_seen, *ops_seen)?;
         s.nonce = next;
         Ok(s)
     }
@@ -607,7 +676,7 @@ impl State {
     /// replaced TPM (`ANCHOR_COUNTER_BEHIND`). The shell seals the result (which bumps `expected` to
     /// `live_counter + 1`) and arms the load.
     pub fn apply_anchor(&self, msg: &Message, boot_challenge: &[u8; 32], live_counter: u64) -> Result<State, Refusal> {
-        let Message::Anchor { nonce, boot_challenge: c, counter, seq_seen, .. } = msg else {
+        let Message::Anchor { nonce, boot_challenge: c, counter, seq_seen, ops_seen, expected_policy, .. } = msg else {
             return Err(Reason::PolicyInvalid.into());
         };
         // REQ-r10-F02 (F-2026-11-21-01): a due rotation activates FIRST, so the signature is verified against
@@ -624,9 +693,7 @@ impl State {
         if c != boot_challenge {
             return Err(Reason::ArmChallenge.into());
         }
-        if *seq_seen > s.seq {
-            return Err(Reason::ArmSeqBehind.into());
-        }
+        s.check_override_bindings(expected_policy, *seq_seen, *ops_seen)?;
         let (ak_pk, nv_name) = s.anchor_identity(msg)?;
         if live_counter < *counter {
             return Err(Reason::AnchorCounterBehind.into());
