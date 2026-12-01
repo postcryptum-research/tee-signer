@@ -245,21 +245,21 @@ pub fn hint_for_code(code: &str) -> Option<&'static str> {
             "the host's live counter proof is BELOW the value you saw certified — an honest TPM only moves forward; \
              do not retry with this host's files; take tpm-info and tpm-certify again and compare, then tell the auditor"
         }
-        "ARM_OPS_BEHIND" => Some(
+        "ARM_OPS_BEHIND" => {
             "the enclave remembers fewer operations than you last saw — a rolled-back state (a tightening, a freeze \
              or a signing undone). Do not override before you have compared the policy the tool printed with what \
-             you installed; `--i-have-investigated` is logged",
-        ),
-        "ARM_POLICY_MISMATCH" => Some(
+             you installed; `--i-have-investigated` is logged"
+        }
+        "ARM_POLICY_MISMATCH" => {
             "the policy this enclave holds (mandate, freeze, pending changes, keys, TPM binding) is not the one \
              your record expects — a reverted or substituted policy. Read the attested status, compare every \
              difference and its direction; only `--accept-policy <attested digest>` with `--i-have-investigated` \
-             builds an override for it, both digests logged",
-        ),
-        "STATUS_UNATTESTED" => Some(
+             builds an override for it, both digests logged"
+        }
+        "STATUS_UNATTESTED" => {
             "the status the server returned carries no valid attestation by the enclave's identity key — the \
-             daemon or the host is lying or outdated; nothing in it is shown or trusted",
-        ),
+             daemon or the host is lying or outdated; nothing in it is shown or trusted"
+        }
         "STATE_STALE" => {
             "the TPM counter and the sealed state disagree (a rollback, a crash between seal and increment, or a \
              persist that raced your anchor): the signer pauses; the owner's anchor (tpm-info → your nonce → \

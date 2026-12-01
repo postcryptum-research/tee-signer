@@ -183,9 +183,12 @@ fn state_encoding_v3_roundtrips_and_old_versions_decode_with_ops_zero() {
 fn bump_ops_is_checked() {
     let (w, cold, k) = fx();
     let mut s = init_state(base_mandate(&w, &cold), &k, H);
-    assert_eq!(s.ops, 1, "the first blob counts as operation 1");
+    assert_eq!(
+        s.ops, 0,
+        "the pure constructor starts at 0; the shell's INSTALL seal makes the installed blob operation 1"
+    );
     assert!(s.bump_ops().is_some());
-    assert_eq!(s.ops, 2);
+    assert_eq!(s.ops, 1);
     s.ops = u64::MAX;
     assert!(s.bump_ops().is_none());
 }

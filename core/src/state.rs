@@ -165,6 +165,32 @@ pub struct State {
     pub ops: u64,
 }
 
+/// REQ-r12 §2.8: the policy digest from its parts — the one function both the enclave (`State::policy_digest`)
+/// and the owner's tool (its record of the policy it believes installed) compute, so the two can never drift.
+pub fn policy_digest_parts(
+    mandate_hash: &[u8; 32],
+    frozen: bool,
+    pending: Option<([u8; 32], u32)>,
+    pending_owner: Option<([u8; 65], u32)>,
+    owner_pk: &[u8; 65],
+    recovery_pk: &[u8; 65],
+    tpm_bound: bool,
+) -> [u8; 32] {
+    let mut e = Enc::new();
+    e.fixed(mandate_hash)
+        .bool(frozen)
+        .option(pending.as_ref(), |e, (h, a)| {
+            e.fixed(h).u32(*a);
+        })
+        .option(pending_owner.as_ref(), |e, (pk, a)| {
+            e.fixed(pk).u32(*a);
+        })
+        .fixed(owner_pk)
+        .fixed(recovery_pk)
+        .bool(tpm_bound);
+    crate::domain_digest(POLICY_DIGEST_DOMAIN, &e.finish())
+}
+
 impl State {
     /// A fresh state at init. Validates `mandate` itself and refuses an invalid one (RESP-r10-F01,
     /// C-F01-3: "the installed mandate is always validated" is enforced at the write site, not by
@@ -197,7 +223,8 @@ impl State {
             own_index_bound: [0, 0],
             seq: 0,
             tpm: None,
-            ops: 1,
+            // 0 here: the shell's INSTALL seal advances it to 1 — the installed blob is operation 1 (REQ-r12 §2.1)
+            ops: 0,
         })
     }
 
@@ -216,19 +243,15 @@ impl State {
     /// (`ARM_POLICY_MISMATCH`); the status attestation carries it so the owner's tool can show the
     /// policy the enclave actually loaded. The chain view and the window are left out on purpose.
     pub fn policy_digest(&self) -> [u8; 32] {
-        let mut e = Enc::new();
-        e.fixed(&self.mandate.hash())
-            .bool(self.frozen)
-            .option(self.pending.as_ref(), |e, p| {
-                e.fixed(&p.mandate.hash()).u32(p.activation_height);
-            })
-            .option(self.pending_owner.as_ref(), |e, p| {
-                e.fixed(&p.new_owner_pk).u32(p.activation_height);
-            })
-            .fixed(&self.owner_pk)
-            .fixed(&self.recovery_pk)
-            .bool(self.tpm.is_some());
-        crate::domain_digest(POLICY_DIGEST_DOMAIN, &e.finish())
+        policy_digest_parts(
+            &self.mandate.hash(),
+            self.frozen,
+            self.pending.as_ref().map(|p| (p.mandate.hash(), p.activation_height)),
+            self.pending_owner.as_ref().map(|p| (p.new_owner_pk, p.activation_height)),
+            &self.owner_pk,
+            &self.recovery_pk,
+            self.tpm.is_some(),
+        )
     }
 
     /// REQ-r9 (C-R9-B): the one place the expected counter moves by `+1` — called by the shell's

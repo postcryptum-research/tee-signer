@@ -1269,3 +1269,347 @@ fn validate_on_open_refuses_an_invalid_state_and_leaves_the_proof_unconsumed() {
     let r = call(op::TPM_PROOF, &proof);
     assert!(!r.ok && r.reasons == vec!["TPM_NONCE"], "the Fresh op consumed the proof: {:?}", r.reasons);
 }
+
+/// REQ-r12 — the state inside a sealed blob (test-init build only), for the differential invariant.
+fn state_of(sealed: &[u8]) -> State {
+    rcore::test_support::unseal_state(sealed).expect("a sealed blob with a state")
+}
+
+/// REQ-r12 §2.2, the completeness proof as a property: `child.ops == parent.ops + 1` iff the child differs from the
+/// parent in anything but the chain view and the TPM's expected value; otherwise the count is unchanged. Structural:
+/// the parent is cloned, the child's two excluded fields are copied onto it, the rest must be equal (a future
+/// `State` field is covered without editing this).
+fn ops_invariant(parent: &[u8], child: &[u8], what: &str) {
+    let p = state_of(parent);
+    let c = state_of(child);
+    let mut q = p.clone();
+    q.chain = c.chain.clone();
+    if let (Some(qt), Some(ct)) = (q.tpm.as_mut(), c.tpm.as_ref()) {
+        qt.expected = ct.expected;
+    }
+    q.ops = c.ops;
+    let only_excluded_differ = q == c;
+    let expected = if only_excluded_differ { p.ops } else { p.ops.checked_add(1).unwrap() };
+    assert_eq!(c.ops, expected, "{what}: ops {} → {} with only_excluded_differ = {only_excluded_differ}", p.ops, c.ops);
+}
+
+/// REQ-r12 (F-2026-12-01-01): the attended override sees every operation. The operation count advances at every
+/// sealing op but HEADERS (the invariant above, checked after each step); the override carries the owner's expected
+/// policy and is refused `ARM_POLICY_MISMATCH` on a reverted blob — a pre-tightening one, a pre-freeze one (the
+/// HIGH-ceiling instance: the same seq AND the same nonce), a pre-anchor one (C-R12-2, the TPM binding peeled off);
+/// a rollback that keeps the policy but loses operations is refused `ARM_OPS_BEHIND`; the status is attested by the
+/// identity key and a tampered one does not verify; a pending activation is judged by the activated digest (C-R12-3).
+#[test]
+fn override_sees_every_operation_r12() {
+    let _guard = SESSION_LOCK.lock().unwrap();
+    let secp = Secp256k1::new();
+    let owner = p256_key(0xc7);
+    let recovery = p256_key(0xd8);
+    let entropy = [0x45u8; 32];
+    call(op::TEST_RESET_SESSION, &[]);
+    let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: recovery.pk };
+    let treq = proto::TestInitRequest { init, seed: entropy, identity_sk: [0x67; 32], state: vec![] };
+    let r = call(op::TEST_INIT, &treq.encode());
+    assert!(r.ok, "{:?}", r.reasons);
+    let ir = proto::InitResponse::decode(&r.payload).unwrap();
+    let w = wallet(&entropy, bitcoin::Network::Regtest, 1);
+    let genesis = Header {
+        version: bitcoin::block::Version::TWO,
+        prev_blockhash: bitcoin::BlockHash::all_zeros(),
+        merkle_root: bitcoin::TxMerkleNode::all_zeros(),
+        time: 1_000_000,
+        bits: CompactTarget::from_consensus(0x207f_ffff),
+        nonce: 0,
+    };
+    let cp = mine(&genesis, 1_000_000, 1);
+    let mandate = regtest_mandate(ir.fingerprint, &cp);
+    let enclave_id = signer_core::sha256(&ir.identity_pk);
+    let sealed_with = |sealed: &[u8], data: Vec<u8>, extra: Option<Vec<u8>>| {
+        proto::SealedWith { sealed: sealed.to_vec(), data, extra }.encode()
+    };
+    let apply = |sealed: &[u8], msg: &Message| -> Response {
+        call(op::APPLY_MESSAGE, &sealed_with(sealed, msg.encode(), None))
+    };
+    let sealed_of = |r: &Response| proto::SealedResponse::decode(&r.payload).unwrap().sealed;
+    let pol = |b: &[u8]| status_of(b).policy_digest;
+
+    // INSTALL: the first state, ops = 1
+    let mut m = Message::PolicyUpdate { enclave_id, nonce: 0, mandate: mandate.encode(), sig: [0; 64] };
+    owner.sign(&mut m);
+    let r = call(op::INSTALL, &sealed_with(&ir.sealed, mandate.encode(), Some(m.sig().to_vec())));
+    assert!(r.ok, "{:?}", r.reasons);
+    let installed = sealed_of(&r);
+    assert_eq!(state_of(&installed).ops, 1, "the installed blob is operation 1");
+    let st0 = status_of(&installed);
+    assert_eq!(
+        (st0.ops, st0.policy_digest),
+        (1, state_of(&installed).policy_digest()),
+        "status carries ops and the digest"
+    );
+
+    // the status attestation: the identity key signs it; a tampered status does not verify (§2.8)
+    assert!(verify_digest_secp(&secp, &st0.identity_pk, &st0.attest_digest(), &st0.attest_sig), "attested status");
+    let mut forged = st0.clone();
+    forged.ops = forged.ops.checked_add(1).unwrap();
+    assert!(
+        !verify_digest_secp(&secp, &st0.identity_pk, &forged.attest_digest(), &forged.attest_sig),
+        "a forged ops fails"
+    );
+    let mut forged = st0.clone();
+    forged.policy_digest[0] ^= 1;
+    assert!(
+        !verify_digest_secp(&secp, &st0.identity_pk, &forged.attest_digest(), &forged.attest_sig),
+        "a forged policy fails"
+    );
+    let mut forged = st0.clone();
+    forged.frozen = !forged.frozen; // not in the attested tuple directly — the digest carries it
+    assert!(
+        verify_digest_secp(&secp, &st0.identity_pk, &forged.attest_digest(), &forged.attest_sig),
+        "frozen is read through the digest"
+    );
+
+    // HEADERS: the chain view only — ops unchanged
+    let mut hs = Vec::new();
+    let mut last_hdr = cp;
+    for i in 0..3u32 {
+        let h = mine(&last_hdr, last_hdr.time.checked_add(10).unwrap(), 300u32.checked_add(i).unwrap());
+        hs.push(serialize(&h));
+        last_hdr = h;
+    }
+    let r = call(op::HEADERS, &sealed_with(&installed, hs.concat(), None));
+    assert!(r.ok, "{:?}", r.reasons);
+    let fed = proto::HeadersResponse::decode(&r.payload).unwrap().sealed;
+    ops_invariant(&installed, &fed, "HEADERS");
+    assert_eq!(state_of(&fed).ops, 1);
+
+    // JUDGE: ops + 1 and seq + 1; the receipt carries the parent's count
+    let psbt = payout_psbt(&secp, &w, 1, 5, 2_000_000, 900_000, 2_000);
+    let r = call(op::JUDGE, &sealed_with(&fed, psbt.serialize(), None));
+    assert!(r.ok, "{:?}", r.reasons);
+    let jr = proto::JudgeResponse::decode(&r.payload).unwrap();
+    let charged = jr.sealed;
+    ops_invariant(&fed, &charged, "JUDGE");
+    let receipt = Receipt::decode(&jr.receipt).unwrap();
+    assert_eq!((receipt.ops, receipt.seq), (1, 1), "the receipt carries the judged state's count");
+    assert_eq!((state_of(&charged).ops, state_of(&charged).seq), (2, 1));
+
+    // FREEZE: no signature, no nonce, no seq — ops + 1 and a different policy digest (the HIGH-ceiling instance)
+    let r = call(op::FREEZE, &charged);
+    assert!(r.ok, "{:?}", r.reasons);
+    let frozen = sealed_of(&r);
+    ops_invariant(&charged, &frozen, "FREEZE");
+    let (sc, sf) = (state_of(&charged), state_of(&frozen));
+    assert_eq!((sc.seq, sc.nonce), (sf.seq, sf.nonce), "a freeze moves neither seq nor nonce — the finding");
+    assert_ne!(pol(&charged), pol(&frozen), "…but it moves the policy digest");
+    assert_eq!(sf.ops, 3);
+
+    // Unfreeze (owner, nonce 1): ops + 1
+    let mut un = Message::Unfreeze { enclave_id, nonce: 1, sig: [0; 64] };
+    owner.sign(&mut un);
+    let r = apply(&frozen, &un);
+    assert!(r.ok, "{:?}", r.reasons);
+    let unfrozen = sealed_of(&r);
+    ops_invariant(&frozen, &unfrozen, "Unfreeze");
+    assert_eq!(pol(&unfrozen), pol(&charged), "unfreeze restores the pre-freeze policy digest");
+
+    // a tightening (owner, nonce 2): nonce moves, seq does not, ops + 1, the digest changes
+    let mut tighter = mandate.clone();
+    tighter.destinations.unlisted.max_per_tx = tighter.destinations.unlisted.max_per_tx.checked_sub(1).unwrap();
+    let mut t = Message::PolicyUpdate { enclave_id, nonce: 2, mandate: tighter.encode(), sig: [0; 64] };
+    owner.sign(&mut t);
+    let r = apply(&unfrozen, &t);
+    assert!(r.ok, "{:?}", r.reasons);
+    let tight = sealed_of(&r);
+    ops_invariant(&unfrozen, &tight, "PolicyUpdate (tightening)");
+    let (su, stt) = (state_of(&unfrozen), state_of(&tight));
+    assert_eq!(su.seq, stt.seq, "a tightening does not move seq — the finding");
+    assert_eq!((stt.nonce, stt.ops), (2, 5), "install 0, unfreeze 1, tightening 2; five operations");
+    assert_ne!(pol(&unfrozen), pol(&tight));
+
+    // --- the override, a new load (the R7 Arm path; the record: seq 1, ops 5, the tightened policy) ---
+    call(op::TEST_RESET_SESSION, &[]);
+    let st = status_of(&tight);
+    assert!(!st.boot_armed, "a new load is unarmed");
+    let arm = |nonce: u64, seq_seen: u64, ops_seen: u64, policy: [u8; 32]| {
+        let mut a = Message::Arm {
+            enclave_id,
+            nonce,
+            boot_challenge: st.boot_challenge,
+            seq_seen,
+            ops_seen,
+            expected_policy: policy,
+            sig: [0; 64],
+        };
+        owner.sign(&mut a);
+        a
+    };
+    // vector 1: the pre-tightening blob — the owner's record says the tightened policy → ARM_POLICY_MISMATCH,
+    // even though seq (1) and the counts the host could serve agree; the policy is checked before the counts
+    // (the pre-tightening blob's next nonce is 2 — the host serves exactly that to the owner's tool)
+    let r = apply(&unfrozen, &arm(2, 1, 5, pol(&tight)));
+    assert!(!r.ok && r.reasons == vec!["ARM_POLICY_MISMATCH"], "pre-tightening blob: {:?}", r.reasons);
+    assert!(!status_of(&tight).boot_armed, "nothing armed");
+    // vector 2: the pre-freeze blob against a record that saw the freeze — same seq, same nonce, refused all the same
+    let r = apply(&charged, &arm(1, 1, 3, pol(&frozen)));
+    assert!(!r.ok && r.reasons == vec!["ARM_POLICY_MISMATCH"], "pre-freeze blob: {:?}", r.reasons);
+    // the owner who really expects the pre-freeze state (their record never saw the freeze) can arm it: the
+    // refusal above is the new binding, not a broken Arm
+    let r = apply(&charged, &arm(1, 1, 2, pol(&charged)));
+    assert!(r.ok, "the pre-freeze blob with its own policy and count arms: {:?}", r.reasons);
+    let armed_charged = sealed_of(&r);
+    ops_invariant(&charged, &armed_charged, "Arm");
+    call(op::TEST_RESET_SESSION, &[]);
+    let st = status_of(&tight);
+    let arm = |nonce: u64, seq_seen: u64, ops_seen: u64, policy: [u8; 32]| {
+        let mut a = Message::Arm {
+            enclave_id,
+            nonce,
+            boot_challenge: st.boot_challenge,
+            seq_seen,
+            ops_seen,
+            expected_policy: policy,
+            sig: [0; 64],
+        };
+        owner.sign(&mut a);
+        a
+    };
+    // the honest Arm on the current blob: applied, ops + 1, the policy digest unchanged by an Arm
+    let r = apply(&tight, &arm(3, 1, 5, pol(&tight)));
+    assert!(r.ok, "{:?}", r.reasons);
+    let armed = sealed_of(&r);
+    ops_invariant(&tight, &armed, "Arm");
+    assert_eq!(state_of(&armed).ops, 6);
+    assert_eq!(pol(&armed), pol(&tight), "an Arm moves no policy field");
+    // vector: a rollback that keeps the policy and seq but loses an operation (the pre-Arm blob against a record
+    // that saw the Arm) → ARM_OPS_BEHIND — the count catches what neither seq nor the policy can
+    call(op::TEST_RESET_SESSION, &[]);
+    let st = status_of(&armed);
+    let arm = |nonce: u64, seq_seen: u64, ops_seen: u64, policy: [u8; 32]| {
+        let mut a = Message::Arm {
+            enclave_id,
+            nonce,
+            boot_challenge: st.boot_challenge,
+            seq_seen,
+            ops_seen,
+            expected_policy: policy,
+            sig: [0; 64],
+        };
+        owner.sign(&mut a);
+        a
+    };
+    let r = apply(&tight, &arm(3, 1, 6, pol(&tight)));
+    assert!(!r.ok && r.reasons == vec!["ARM_OPS_BEHIND"], "pre-Arm blob, one operation behind: {:?}", r.reasons);
+    let r = apply(&armed, &arm(4, 1, 6, pol(&armed)));
+    assert!(r.ok, "the current blob arms: {:?}", r.reasons);
+    let armed2 = sealed_of(&r);
+
+    // --- C-R12-2: the TPM binding is in the digest — a pre-anchor blob cannot be armed by an owner who anchored ---
+    let mut tpm = SoftTpm::new(0xe9, 0x5B, 700);
+    call(op::TEST_RESET_SESSION, &[]);
+    let st = status_of(&armed2);
+    let mut anchor = Message::Anchor {
+        enclave_id,
+        nonce: 5,
+        boot_challenge: st.boot_challenge,
+        ak_pk: tpm.ak.pk,
+        nv_name: tpm.name,
+        counter: tpm.counter,
+        seq_seen: 1,
+        ops_seen: 7,
+        expected_policy: pol(&armed2),
+        sig: [0; 64],
+    };
+    owner.sign(&mut anchor);
+    let r = anchor_call(&tpm, &armed2, &anchor);
+    assert!(r.ok, "the binding anchor: {:?}", r.reasons);
+    let bound = sealed_of(&r);
+    tpm.increment();
+    ops_invariant(&armed2, &bound, "Anchor");
+    assert_ne!(pol(&bound), pol(&armed2), "tpm_bound is a field of the policy digest (C-R12-2)");
+    call(op::TEST_RESET_SESSION, &[]);
+    let st = status_of(&bound);
+    let mut peel = Message::Arm {
+        enclave_id,
+        nonce: 5,
+        boot_challenge: st.boot_challenge,
+        seq_seen: 1,
+        ops_seen: 8,
+        expected_policy: pol(&bound),
+        sig: [0; 64],
+    };
+    owner.sign(&mut peel);
+    let r = apply(&armed2, &peel);
+    assert!(
+        !r.ok && r.reasons == vec!["ARM_POLICY_MISMATCH"],
+        "the pre-anchor blob (no TPM binding) against the anchored record: {:?}",
+        r.reasons
+    );
+
+    // --- C-R12-3, the enclave's side: a pending loosening is judged by the ACTIVATED digest once due ---
+    let mut looser = tighter.clone();
+    looser.destinations.unlisted.max_per_tx = looser.destinations.unlisted.max_per_tx.checked_add(5).unwrap();
+    let mut l = Message::PolicyUpdate { enclave_id, nonce: 6, mandate: looser.encode(), sig: [0; 64] };
+    owner.sign(&mut l);
+    let r = fresh_call(&tpm, op::APPLY_MESSAGE, &sealed_with(&bound, l.encode(), None));
+    assert!(r.ok, "the loosening goes pending: {:?}", r.reasons);
+    let pending = sealed_of(&r);
+    tpm.increment();
+    ops_invariant(&bound, &pending, "PolicyUpdate (loosening, pending)");
+    let sp = state_of(&pending);
+    let act_h = sp.pending.as_ref().expect("pending").activation_height;
+    // feed headers past the activation height (HEADERS never activates; the count stays)
+    let mut hs = Vec::new();
+    let mut height = state_of(&pending).chain.best.unwrap().height;
+    let mut blob = pending.clone();
+    while height < act_h {
+        let h = mine(&last_hdr, last_hdr.time.checked_add(10).unwrap(), 900u32.checked_add(height).unwrap());
+        hs.push(serialize(&h));
+        last_hdr = h;
+        height = height.checked_add(1).unwrap();
+        if hs.len() == 100 || height == act_h {
+            let r = fresh_call(&tpm, op::HEADERS, &sealed_with(&blob, hs.concat(), None));
+            assert!(r.ok, "headers to {height}: {:?}", r.reasons);
+            let next = proto::HeadersResponse::decode(&r.payload).unwrap().sealed;
+            tpm.increment();
+            ops_invariant(&blob, &next, "HEADERS (towards the activation)");
+            blob = next;
+            hs.clear();
+        }
+    }
+    let best = state_of(&blob).chain.best.unwrap();
+    assert!(best.height >= act_h && state_of(&blob).pending.is_some(), "due but not yet activated: no op ran");
+    assert!(best.height >= act_h && state_of(&blob).pending.is_some(), "due but not yet activated: no op ran");
+    call(op::TEST_RESET_SESSION, &[]);
+    let st = status_of(&blob);
+    assert!(st.pending.is_none(), "the attested status shows the ACTIVATED policy (status activates a local copy)");
+    let activated_digest = st.policy_digest;
+    let pre_activation_digest = state_of(&blob).policy_digest();
+    assert_ne!(activated_digest, pre_activation_digest);
+    let mk = |nonce: u64, policy: [u8; 32]| {
+        let mut a = Message::Anchor {
+            enclave_id,
+            nonce,
+            boot_challenge: st.boot_challenge,
+            ak_pk: tpm.ak.pk,
+            nv_name: tpm.name,
+            counter: tpm.counter,
+            seq_seen: 1,
+            ops_seen: state_of(&blob).ops,
+            expected_policy: policy,
+            sig: [0; 64],
+        };
+        owner.sign(&mut a);
+        a
+    };
+    let r = anchor_call(&tpm, &blob, &mk(7, pre_activation_digest));
+    assert!(
+        !r.ok && r.reasons == vec!["ARM_POLICY_MISMATCH"],
+        "the pre-activation digest is refused once due: {:?}",
+        r.reasons
+    );
+    let r = anchor_call(&tpm, &blob, &mk(7, activated_digest));
+    assert!(r.ok, "the activated digest — the owner's own authorized loosening — is accepted: {:?}", r.reasons);
+    let after = sealed_of(&r);
+    ops_invariant(&blob, &after, "Anchor (with the activation)");
+    assert!(state_of(&after).pending.is_none() && state_of(&after).mandate == looser);
+}

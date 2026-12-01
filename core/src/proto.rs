@@ -432,16 +432,16 @@ impl StatusResponse {
     /// blob's policy digest, the three counts, this load's session id and challenge, and the TPM binding —
     /// under its own domain, so that a status signature never stands in for a receipt or a card.
     pub fn attest_digest(&self) -> [u8; 32] {
-        let mut e = Enc::new();
-        e.fixed(&self.policy_digest)
-            .u64(self.ops)
-            .u64(self.seq)
-            .u64(self.nonce)
-            .fixed(&self.session_id)
-            .fixed(&self.boot_challenge)
-            .bool(self.tpm_bound)
-            .u64(self.tpm_expected);
-        crate::domain_digest(STATUS_ATTEST_DOMAIN, &e.finish())
+        status_attest_digest(
+            &self.policy_digest,
+            self.ops,
+            self.seq,
+            self.nonce,
+            &self.session_id,
+            &self.boot_challenge,
+            self.tpm_bound,
+            self.tpm_expected,
+        )
     }
     /// Strict decode.
     pub fn decode(b: &[u8]) -> Result<Self, DecodeError> {
@@ -487,6 +487,32 @@ impl StatusResponse {
 
 /// REQ-r12 §2.8: the domain of the status attestation's signature (distinct from the receipt's and the card's).
 pub const STATUS_ATTEST_DOMAIN: &str = "tee-signer/status-attest/v1";
+
+/// REQ-r12 §2.8: the status attestation's digest from its parts — computed by the enclave over the status it
+/// returns and by the owner's tool over the JSON the host relayed, so a relayed status that does not verify under
+/// the identity key is refused (`STATUS_UNATTESTED`).
+#[allow(clippy::too_many_arguments)]
+pub fn status_attest_digest(
+    policy_digest: &[u8; 32],
+    ops: u64,
+    seq: u64,
+    nonce: u64,
+    session_id: &[u8; 16],
+    boot_challenge: &[u8; 32],
+    tpm_bound: bool,
+    tpm_expected: u64,
+) -> [u8; 32] {
+    let mut e = Enc::new();
+    e.fixed(policy_digest)
+        .u64(ops)
+        .u64(seq)
+        .u64(nonce)
+        .fixed(session_id)
+        .fixed(boot_challenge)
+        .bool(tpm_bound)
+        .u64(tpm_expected);
+    crate::domain_digest(STATUS_ATTEST_DOMAIN, &e.finish())
+}
 
 /// `POLICY` response.
 #[derive(Clone, Debug, PartialEq, Eq)]
