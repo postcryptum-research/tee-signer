@@ -133,7 +133,8 @@ the counter after persisting the blob. A fresh proof also arms the load (§4b's 
 counter instead of the owner): an unattended restart with the bound kept. The pure reads `status`, `policy`,
 `report` need no proof and are labeled possibly stale. The `Anchor` message is the attended override and
 the one message that opens a blob without a proof: a rolled-back or desynchronised blob can be re-anchored
-only by the owner (signature, next nonce, this load's challenge, `seq_seen`). Honest scope: the bound holds
+only by the owner (signature, next nonce, this load's challenge, `seq_seen`, and since R12 `ops_seen` and the
+owner's `expected_policy` — the policy first, `ARM_POLICY_MISMATCH`). Honest scope: the bound holds
 against root inside the VM; against the provider who owns a virtual TPM it reverts to the hot float.
 
 **Host side (untrusted plumbing, `host/signerd/src/tpm.rs`, `tpm_tss.rs`).** `SIGNERD_TPM` selects the
@@ -177,10 +178,13 @@ by itself). R7 makes the restart itself the gate:
   `JUDGE`+`SIGN` pair; `INIT`/`INSTALL` sign the identity card with the stamp, which moves no value).
 - `APPLY_MESSAGE` with `Message::Arm`: `State::apply_arm(msg, session::challenge())` — the pure core
   gets the challenge as data and checks signature, next nonce (consumed), challenge equality
-  (`ARM_CHALLENGE`) and `seq_seen ≤ seq` (`ARM_SEQ_BEHIND`); on success the shell ratchets the
+  (`ARM_CHALLENGE`), then (R12) `expected_policy == policy_digest()` (`ARM_POLICY_MISMATCH`), `seq_seen ≤ seq`
+  (`ARM_SEQ_BEHIND`) and `ops_seen ≤ ops` (`ARM_OPS_BEHIND`) in one shared helper; on success the shell ratchets the
   session mark to the armed blob's sequence and sets armed (C-R7-3: an armed process is never
   handed a blob older than the one it armed on). `INIT` arms the process it runs in.
-- `STATUS` carries `boot_armed`, `boot_challenge`, `auto_arm`; the tier string carries
+- `STATUS` carries `boot_armed`, `boot_challenge`, `auto_arm`, and since R12 `ops`, `policy_digest` and `attest_sig`
+  — the identity key's signature over the status under `tee-signer/status-attest/v1`, the owner's tool's only reason
+  to believe a relayed status (`STATUS_UNATTESTED` otherwise); the tier string carries
   `/AUTO_ARM` when the build compiled the pause out (`AUTO_ARM=1`, rcore feature `auto-arm`: own
   MRENCLAVE, refused with `CEREMONY=1`, C-R7-8). No runtime switch exists.
 - `nosgx` stand-in: the deterministic randomness stream starts from a per-process value so a

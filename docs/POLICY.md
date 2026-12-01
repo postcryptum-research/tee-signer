@@ -226,5 +226,10 @@ or a replaced TPM), and from R11 `STATE_INVALID` (the sealed state opened but it
 impossible under the seal, so a corrupted state file or a test build; refused at the one door every op passes,
 before any gate reads a bound and before a counter proof is consumed) and `POLICY_TOO_EXPENSIVE` (the
 trusted-destination scan would exceed its derivation bound of 128 000 — `MAX_TRUSTED × MAX_BRANCHES × MAX_GAP`, the
-validated worst case — unreachable for a mandate that passed `validate`). Every one of them has at least one refusal
-vector in `vectors/`, in the `rcore` replay test or in `core/tests`.
+validated worst case — unreachable for a mandate that passed `validate`); and from R12 `ARM_OPS_BEHIND` (the owner's
+override says they saw more operations than this blob remembers — a rolled-back state, a signing or not: every seal
+but the header feed advances the sealed operation count), `ARM_POLICY_MISMATCH` (the policy the owner's signed override
+expects — mandate, freeze, pending items, keys, TPM binding — is not the policy this blob holds: a reverted or
+substituted policy, refused before any count is looked at) and, on the owner's machine only, `STATUS_UNATTESTED` (a
+status the daemon relayed without a valid identity-key attestation is shown to nobody). Every one of them has at least
+one refusal vector in `vectors/`, in the `rcore` replay test or in `core/tests`.

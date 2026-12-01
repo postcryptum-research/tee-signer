@@ -645,6 +645,24 @@ signer refuses payouts `NOT_ARMED` and the plugin retries them (11 minutes on th
 restart 23:26:38Z, first block 23:37:39Z, armed at once). That is the lazy auto-arm's trade-off, fail-closed by
 design: no signature until a fresh proof that the counter did not roll back.
 
+### Before I re-arm or re-anchor, the tool now shows counts and a policy, and sometimes refuses. What is it checking?
+
+Since R12 the tool keeps, in your wallet record on your machine, three counts the enclave cannot lower without you
+noticing — operations, signings and owner messages — and the policy you installed: the mandate, whether you froze the
+signer, anything pending, the keys, the TPM binding. A status it reads is believed only under the enclave's own
+signature (the identity key you attested at `init`); a status without it is `STATUS_UNATTESTED` and shows nothing.
+Before an `arm` or an `anchor` the tool compares: a count that went down is a rolled-back state (refused unless you
+repeat with `--i-have-investigated`, which is logged); a policy that differs from your record is printed in capitals
+with its direction ("you froze the signer, the enclave is NOT frozen"; "you installed X, the enclave holds Y") and
+the tool refuses to build the message over it. Your own operations are expected: a tightening you signed, a loosening
+going pending and activating, a cancel, an unfreeze, a rotation — the tool recorded them when you signed them. A
+freeze is accepted on sight (it only ever restricts). If, after looking, the enclave's policy is the one you want,
+repeat with `--accept-policy <the digest the tool printed> --i-have-investigated`; both digests are logged. The
+enclave checks the same thing: your signed override carries the policy you expect and the counts you saw, and a blob
+that holds a different policy is refused `ARM_POLICY_MISMATCH` whatever the host told you, a blob that remembers fewer
+operations `ARM_OPS_BEHIND`. Before R12 the check compared signings only, so a tightening or a freeze could be
+reverted through an override without a word (the finding of 1 December 2026, `THREAT-MODEL.md §5`).
+
 ### The signer answers `PERSIST_FAILED` (503) to every payout, and `/healthz` says `persist failed`. What happened?
 
 The daemon could not write its state file after the enclave changed the state — a full or read-only disk,

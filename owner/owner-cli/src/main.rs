@@ -1462,14 +1462,10 @@ fn reconcile_policy(w: &mut WalletRecord, st: &serde_json::Value) -> Vec<String>
             obs_tpm,
             &obs_digest,
         );
-        if w.last_seen_ops.unwrap_or(0) == 0
-            && !obs_frozen
-            && obs_pending.is_none()
-            && obs_pending_owner.is_none()
-            && !obs_tpm
-        {
-            // a record from before R12, or a brand-new wallet whose install this tool may not have run: adopt the
-            // enclave's first policy only when nothing has happened yet that a revert could hide behind
+        if !obs_frozen && obs_pending.is_none() && obs_pending_owner.is_none() && !obs_tpm {
+            // a record from before R12, or a wallet whose install this tool did not record: adopt the enclave's first
+            // policy only when nothing has happened yet that a revert could hide behind (no freeze, nothing pending, no
+            // TPM binding) — from here on every change needs this tool's authorization or the owner's explicit accept
             w.policy = Some(fresh);
             return Vec::new();
         }
@@ -2707,7 +2703,8 @@ fn main() -> Result<()> {
             let st = sd.get("/v1/status")?;
             println!("{}", serde_json::to_string_pretty(&st)?);
             if st["installed"].as_bool() == Some(true) {
-                println!(
+                // stderr: `status` stdout is the JSON alone (scripts pipe it into a JSON reader)
+                eprintln!(
                     "attested by the enclave's identity key: {} (ops {}, policy digest {}…)",
                     if cli.wallet_record.is_some() {
                         "verified against your record"
