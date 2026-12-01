@@ -1,6 +1,6 @@
 # REQ-r12 — the attended override sees every operation (IMPL) — 2026-12-01
 
-**Round:** R12, implementation. **Branch:** `r12-override-ops` (PR #TBD; the head named in the PR). **Design:**
+**Round:** R12, implementation. **Branch:** `r12-override-ops`, PR #31 (<https://github.com/postcryptum-research/tee-signer/pull/31>; the head under review is the one named in the message to the auditor). **Design:**
 `REQ-r12-override-policy-rollback-design-2026-12-01.md` revision 2, **DESIGN-PASS** `RESP-r12-override-policy-rollback-design-2026-12-01.md`
 (gate cleared at `6dcf23d`). **Asked of the auditor:** IMPL-PASS before the merge, checking what the DESIGN-PASS named —
 the policy-check-before-counts ordering, the digest preimage including `tpm_bound` (C-R12-2), the shared-helper parity
