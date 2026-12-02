@@ -232,7 +232,11 @@ tier, owner_pk[65], recovery_pk[65]}` signed by the identity key over `domain_di
 (**v2 since R13**, F-2026-12-02-01: the keys the enclave bound at `init` are in the attested card, so the owner's tool
 compares them with the keys *it* sent before anything is recorded — `CARD_KEYS_MISMATCH` — and `recovery-verify` checks the
 blob against the attested recovery key, `RECOVERY_KEY_MISMATCH`; a v1 card does not decode, so a v1 wallet is a new
-wallet on the R13 build). MRENCLAVE
+wallet on the R13 build). **The card is the birth binding, not the current owner:** it is signed once, at `init`, and
+names the keys the enclave was initialised with; after an owner rotation the **status** (attested whole since R13) names
+the current owner while the card still names the first one — that is not an attack sign; owner messages are verified
+against the state's owner key, never the card's. The recovery key cannot rotate, so the card's is authoritative for the
+wallet's life (RESP-r13 impl, Q3). MRENCLAVE
 is read from the enclave's own report (`sgx_create_report` with a null target).
 
 ## 6. Header verifier (pulled from R4 into R2: nothing signs without a chain view)

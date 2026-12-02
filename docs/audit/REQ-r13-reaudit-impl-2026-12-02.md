@@ -8,7 +8,7 @@ issue #33). **Asked of the auditor:** IMPL-PASS before the merge, checking what 
 reproducers inverted red→green at the implementing ref (each renamed to the behaviour it now proves), the auditor's own
 keys-only re-INSTALL PoC re-run inverted, the honest-flow regression suite unchanged (e2e-local, e2e-tss-local, the replay
 corpus), the enclave populating the card from the request it bound and the tool comparing against what *it* sent, the
-check ordering of §1.2, the attested-bytes-only boundary of §1.4. **Status:** sent 2026-12-02; `[verdict to fill]`.
+check ordering of §1.2, the attested-bytes-only boundary of §1.4. **Status:** **IMPL-PASS** 2026-12-03 at `0a85869` (`RESP-r13-reaudit-impl-2026-12-03.md`) — the auditor's own runs (tests, injected-defects 42/42, e2e-local), Q1–Q5 answered, follow-ups C-R13-5/6.
 
 ## 1. What was built, against the design
 

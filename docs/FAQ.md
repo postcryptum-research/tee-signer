@@ -676,7 +676,10 @@ the fixes are one round, R13 (`audit/REQ-r13-reaudit-*.md`). What you see:
   `CARD_KEYS_MISMATCH` and nothing is recorded. Before R13 a hostile server could hand the enclave its own recovery key
   and re-encrypt the recovery blob to yours, and you would not have seen it.
 - **`recovery-verify` checks the key.** The recovery key you present must be the one in the attested card
-  (`RECOVERY_KEY_MISMATCH` otherwise) — refused before the blob is decrypted.
+  (`RECOVERY_KEY_MISMATCH` otherwise) — refused before the blob is decrypted. The card is the **birth** binding: it
+  names the keys the enclave was initialised with. If you later rotate the owner key, the card still names the first
+  owner and the attested status names the current one — that is expected, not an attack sign; the recovery key never
+  rotates, so the card's is the one for the wallet's life.
 - **A status is believed only as attested bytes.** With a wallet record the tool decodes the enclave's signed status
   (`attested_hex` in the daemon's answer) and shows only that; what the daemon wrote next to it is ignored, except
   under `host_unattested` (the enclave type, the TPM transport, a persist error — host facts, labeled as such). A status
