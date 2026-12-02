@@ -106,6 +106,22 @@ pub enum Reason {
     ArmPolicyMismatch,
     /// REQ-r12 (host side): a status without a valid identity-key attestation is not shown or trusted.
     StatusUnattested,
+    /// R13 (F-2026-12-02-02, L-01): the input blob's operation count is below what this enclave load already
+    /// produced or opened — an older blob presented after a newer one, a signing or not (the `seq` mark sees
+    /// signings only).
+    StateRollback,
+    /// R13 (F-2026-12-02-02): `INSTALL` of a keys-only blob in a process that has verified a counter proof of an
+    /// anchored lineage — a second, unanchored lineage would be started under a living anchored one.
+    InstallAfterAnchor,
+    /// R13 (F-2026-12-02-03): a classified trusted-destination index is not in the judged mandate's list —
+    /// impossible when one mandate classifies and judges; refused, never defaulted.
+    TrustedIndex,
+    /// R13 (F-2026-12-02-01, owner's machine): the attested identity card names an owner or recovery key other
+    /// than the one the owner's tool holds or sent — the host substituted a key at `INIT`.
+    CardKeysMismatch,
+    /// R13 (F-2026-12-02-04, owner's machine): the policy digest recomputed from the attested status fields is
+    /// not the attested digest — an enclave or a relay that does not add up; nothing is recorded.
+    StatusDigestMismatch,
     /// REQ-r9: the state is TPM-bound and no counter proof was presented for this call.
     TpmRequired,
     /// REQ-r9: the counter proof is not a well-formed `TPM_ST_ATTEST_NV` attestation.
@@ -190,6 +206,11 @@ impl Reason {
             Reason::ArmOpsBehind => "ARM_OPS_BEHIND",
             Reason::ArmPolicyMismatch => "ARM_POLICY_MISMATCH",
             Reason::StatusUnattested => "STATUS_UNATTESTED",
+            Reason::StateRollback => "STATE_ROLLBACK",
+            Reason::InstallAfterAnchor => "INSTALL_AFTER_ANCHOR",
+            Reason::TrustedIndex => "TRUSTED_INDEX",
+            Reason::CardKeysMismatch => "CARD_KEYS_MISMATCH",
+            Reason::StatusDigestMismatch => "STATUS_DIGEST_MISMATCH",
             Reason::TpmRequired => "TPM_REQUIRED",
             Reason::TpmParse => "TPM_PARSE",
             Reason::TpmNonce => "TPM_NONCE",
@@ -259,6 +280,29 @@ pub fn hint_for_code(code: &str) -> Option<&'static str> {
         "STATUS_UNATTESTED" => {
             "the status the server returned carries no valid attestation by the enclave's identity key — the \
              daemon or the host is lying or outdated; nothing in it is shown or trusted"
+        }
+        "STATE_ROLLBACK" => {
+            "the state file handed to the enclave remembers fewer operations than a blob this enclave load already \
+             worked on — root restored an older state file without a restart; the newest file is the one to use; if \
+             it is gone, this is a rollback: freeze, and tell the auditor"
+        }
+        "INSTALL_AFTER_ANCHOR" => {
+            "a keys-only (just-initialised) state was offered for INSTALL to an enclave load that has already worked \
+             on a TPM-anchored wallet — a second wallet lineage under a living anchored one is never installed in the \
+             same load; a genuine new wallet is set up on a fresh daemon; anything else is root starting over without \
+             you: freeze, and tell the auditor"
+        }
+        "TRUSTED_INDEX" => {
+            "the classified trusted destination is not in the judged mandate's list — impossible in a correct enclave \
+             (one mandate classifies and judges); treat as STATE_INVALID and tell the auditor"
+        }
+        "CARD_KEYS_MISMATCH" => {
+            "the enclave's attested identity card names an owner or recovery key other than the one your tool sent — \
+             the server substituted a key at init; do NOT fund this wallet, do not record it; tell the auditor"
+        }
+        "STATUS_DIGEST_MISMATCH" => {
+            "the policy digest recomputed from the attested status fields is not the digest the enclave attests — an \
+             enclave build or a relay that does not add up; nothing is recorded or compared; tell the auditor"
         }
         "STATE_STALE" => {
             "the TPM counter and the sealed state disagree (a rollback, a crash between seal and increment, or a \

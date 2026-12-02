@@ -81,8 +81,9 @@ const OUT_CAP: usize = 1024 * 1024;
 const TAG: &[u8] = b"NOSGX-SEAL-V1";
 const AAD: &[u8] = b"tee-signer/envelope/v1";
 const ENVELOPE_VERSION: u16 = 1;
-/// `session::TPM_PROOF` holds 72 words: a deposit longer than this is refused at the deposit (`TPM_NONCE`).
-const PROOF_STORE: usize = 72 * 8;
+/// `session::TPM_PROOF_MAX` (R13 L-06): the largest proof the decoder accepts — 4 + `MAX_ATTEST_LEN` + 64 = 580
+/// bytes (73 words; 576 before R13) — a longer deposit is refused at the deposit (`TPM_NONCE`).
+const PROOF_STORE: usize = 580;
 
 /// The known op codes, for the raw mode's selector and the dictionary.
 pub const OPS: [u32; 14] = [
@@ -450,7 +451,8 @@ impl Tpm {
         let attest = if variant == 6 {
             vec![junk; 1 + usize::from(junk) % 40]
         } else if variant == 7 {
-            // MAX_ATTEST_LEN: decodes as a proof, but 4 + 512 + 64 bytes exceed the 576-byte deposit store (§6)
+            // MAX_ATTEST_LEN: decodes as a proof and (R13 L-06) is deposited — 4 + 512 + 64 = 580 bytes fill the
+            // store exactly; it fails verification at the next proof-gated call like any other garbage
             vec![junk; signer_core::tpm_attest::MAX_ATTEST_LEN]
         } else {
             build_nv_attest(&self.signer_name, &n, &name, counter)
@@ -466,8 +468,13 @@ impl Tpm {
 
 #[derive(Default)]
 struct Shell {
-    armed: bool,
+    /// R13 rule 1: the arm is bound to (operation count, anchor identity) of the blob it was granted on.
+    armed_at: Option<(u64, [u8; 32])>,
     hwm: u64,
+    /// R13 rule 2: the operation mark — every sealed blob raises it; a blob below it is STATE_ROLLBACK.
+    hwm_ops: u64,
+    /// R13 rules 3/4: a counter proof of an anchored lineage verified in this load.
+    anchored_seen: bool,
     /// Learned from `STATUS` after each load; `None` until then.
     challenge: Option<[u8; 32]>,
     session_id: Option<[u8; 16]>,
@@ -531,6 +538,10 @@ impl H {
         if env.state.as_ref().and_then(|s| s.tpm.as_ref()).is_some() && self.increment {
             self.tpm.counter += 1;
         }
+        // R13 rule 2: the enclave's one seal helper raises the operation mark to every blob it seals
+        if let Some(s) = env.state.as_ref() {
+            self.shell.hwm_ops = self.shell.hwm_ops.max(s.ops);
+        }
         self.history.push(sealed.clone());
         self.blob = sealed;
     }
@@ -562,28 +573,46 @@ impl H {
     /// a verified fresh proof arms the load (RESP-r9 Q4).
     fn open_fresh(&mut self, sealed: &[u8]) -> Result<(Env, State), Vec<String>> {
         let (env, s) = self.open_stale(sealed)?;
-        if let Some(anchor) = s.tpm.as_ref() {
-            let (n, p) = (self.shell.nonce.take(), self.shell.proof.take());
-            let (Some(nonce), Some(bytes)) = (n, p) else {
+        let Some(anchor) = s.tpm.as_ref() else {
+            // R13 rule 4: a tpm-less blob in a load that has seen an anchored lineage is refused like a missing proof
+            if self.shell.anchored_seen {
                 self.shell.last_fresh = false;
                 return Err(one(Reason::TpmRequired));
-            };
-            let Ok(proof) = TpmProof::decode(&bytes) else {
+            }
+            return Ok((env, s));
+        };
+        let (n, p) = (self.shell.nonce.take(), self.shell.proof.take());
+        let (Some(nonce), Some(bytes)) = (n, p) else {
+            self.shell.last_fresh = false;
+            return Err(one(Reason::TpmRequired));
+        };
+        let Ok(proof) = TpmProof::decode(&bytes) else {
+            self.shell.last_fresh = false;
+            return Err(one(Reason::TpmParse));
+        };
+        match verify_nv_certify(&proof.attest, &proof.sig, anchor, &nonce) {
+            Ok(_) => {
+                self.shell.last_fresh = true;
+                self.shell.anchored_seen = true;
+                // R13 rule 1: the fresh proof arms THIS blob (its count, its anchor)
+                self.shell.armed_at = Some((s.ops, anchor.identity_digest()));
+            }
+            Err(r) => {
                 self.shell.last_fresh = false;
-                return Err(one(Reason::TpmParse));
-            };
-            match verify_nv_certify(&proof.attest, &proof.sig, anchor, &nonce) {
-                Ok(_) => {
-                    self.shell.last_fresh = true;
-                    self.shell.armed = true;
-                }
-                Err(r) => {
-                    self.shell.last_fresh = false;
-                    return Err(one(r));
-                }
+                return Err(one(r));
             }
         }
         Ok((env, s))
+    }
+
+    /// R13 rule 1: the anchor identity a blob is armed under (zeros for an unanchored one).
+    fn anchor_id(s: &State) -> [u8; 32] {
+        s.tpm.as_ref().map(|t| t.identity_digest()).unwrap_or([0; 32])
+    }
+
+    /// R13 rule 1: is this blob covered by the arm this load holds?
+    fn armed_for(&self, ops: u64, anchor: &[u8; 32]) -> bool {
+        matches!(self.shell.armed_at, Some((at_ops, at_anchor)) if ops >= at_ops && at_anchor == *anchor)
     }
 
     /// `anchor_live_counter` (REQ-r9a).
@@ -611,6 +640,7 @@ impl H {
         match certified_counter(&proof.attest, &proof.sig, &ak_pk, &nv_name, &nonce) {
             Ok(live) => {
                 self.shell.last_fresh = true;
+                self.shell.anchored_seen = true; // R13 rules 3/4
                 Ok(live)
             }
             Err(r) => {
@@ -620,12 +650,16 @@ impl H {
         }
     }
 
+    /// The two session marks in the enclave's order: the signing mark (SEQ_BEHIND_SESSION, C-R7-3) first, then
+    /// the operation mark (STATE_ROLLBACK, R13 rule 2).
     fn check_seq(&self, s: &State) -> Result<(), Vec<String>> {
-        if s.seq >= self.shell.hwm {
-            Ok(())
-        } else {
-            Err(one(Reason::SeqBehindSession))
+        if s.seq < self.shell.hwm {
+            return Err(one(Reason::SeqBehindSession));
         }
+        if s.ops < self.shell.hwm_ops {
+            return Err(one(Reason::StateRollback));
+        }
+        Ok(())
     }
 
     // ---- learning the volatile facts ---------------------------------------------------------------------
@@ -747,7 +781,7 @@ impl H {
                 pending: None,
                 pending_owner: None,
                 clock_label: clock_label(net).to_string(),
-                boot_armed: self.shell.armed,
+                boot_armed: self.armed_for(0, &[0; 32]),
                 boot_challenge: challenge,
                 auto_arm: false,
                 tpm_bound: false,
@@ -755,6 +789,9 @@ impl H {
                 tpm_last_fresh: self.shell.last_fresh,
                 ops: 0,
                 policy_digest: [0; 32],
+                owner_pk: env.owner_pk,
+                recovery_pk: env.recovery_pk,
+                pending_owner_pk: None,
                 attest_sig: [0; 64],
             },
             Some(s) => {
@@ -785,7 +822,7 @@ impl H {
                     pending: st.pending.as_ref().map(|p| (p.mandate.hash(), p.activation_height)),
                     pending_owner: st.pending_owner.as_ref().map(|p| p.activation_height),
                     clock_label: clock_label(net).to_string(),
-                    boot_armed: self.shell.armed,
+                    boot_armed: self.armed_for(s.ops, &Self::anchor_id(s)),
                     boot_challenge: challenge,
                     auto_arm: false,
                     tpm_bound: st.tpm.is_some(),
@@ -793,6 +830,9 @@ impl H {
                     tpm_last_fresh: self.shell.last_fresh,
                     ops: st.ops,
                     policy_digest: st.policy_digest(),
+                    owner_pk: st.owner_pk,
+                    recovery_pk: st.recovery_pk,
+                    pending_owner_pk: st.pending_owner.as_ref().map(|p| p.new_owner_pk),
                     attest_sig: [0; 64],
                 }
             }
@@ -801,9 +841,9 @@ impl H {
         // the exact bytes); a status whose signature does not verify is the host's, not the enclave's
         let mut want = want;
         let id_sk = SecretKey::from_slice(&env.identity_sk).expect("identity sk");
-        want.attest_sig = sign_digest_secp(&self.secp, &id_sk, &want.attest_digest());
+        want.attest_sig = sign_digest_secp(&self.secp, &id_sk, &status_attest_digest(&want));
         assert!(
-            verify_digest_secp(&self.secp, &got.identity_pk, &got.attest_digest(), &got.attest_sig),
+            verify_digest_secp(&self.secp, &got.identity_pk, &status_attest_digest(&got), &got.attest_sig),
             "F10 STATUS: the enclave's status attestation does not verify under its own identity key"
         );
         assert_eq!(got, want, "F10 STATUS: the report differs from the state in the blob and the session model");
@@ -848,6 +888,8 @@ impl H {
             fingerprint: k.fingerprint,
             identity_pk: idpk,
             tier: tier(),
+            owner_pk: env.owner_pk,
+            recovery_pk: env.recovery_pk,
         };
         let mut nonce = [0u8; quote::NONCE_LEN];
         nonce.copy_from_slice(&req.data[quote::TARGET_INFO_LEN..quote::INPUT_LEN]);
@@ -939,11 +981,14 @@ impl H {
         match result {
             Ok(ns) => {
                 self.shell.hwm = self.shell.hwm.max(ns.seq);
-                if matches!(msg, Message::Arm { .. } | Message::Anchor { .. }) {
-                    self.shell.armed = true;
-                }
+                let grants_arm = matches!(msg, Message::Arm { .. } | Message::Anchor { .. });
                 env.state = Some(ns);
                 let sealed = seal_env(&env, true);
+                if grants_arm {
+                    // R13 rule 1: the arm is granted on the blob just sealed — its count, its anchor
+                    let sealed_state = open_env(&sealed).and_then(|e| e.state).expect("the model sealed it");
+                    self.shell.armed_at = Some((sealed_state.ops, Self::anchor_id(&sealed_state)));
+                }
                 accepted(r, &SealedResponse { sealed: sealed.clone() }.encode(), "APPLY_MESSAGE");
                 self.adopt(sealed);
             }
@@ -954,16 +999,18 @@ impl H {
     fn check_judge(&mut self, input: &[u8], r: &Response) {
         let pp = || one(Reason::PsbtParse);
         let Ok(req) = SealedWith::decode(input, limits::MAX_PSBT) else { return refused(r, &pp(), "JUDGE") };
-        let (mut env, s) = match self.open_fresh(&req.sealed) {
+        let (mut env, mut s) = match self.open_fresh(&req.sealed) {
             Ok(x) => x,
             Err(c) => return refused(r, &c, "JUDGE"),
         };
         if let Err(c) = self.check_seq(&s) {
             return refused(r, &c, "JUDGE");
         }
-        if !self.shell.armed {
+        if !self.armed_for(s.ops, &Self::anchor_id(&s)) {
             return refused(r, &one(Reason::NotArmed), "JUDGE");
         }
+        // R13 (F-2026-12-02-03): the mandate due at this height classifies AND judges
+        s.activate_pending();
         let witness = match &req.extra {
             None => None,
             Some(b) => match Message::decode(b) {
@@ -1020,17 +1067,18 @@ impl H {
     fn check_sign(&mut self, input: &[u8], r: &Response) {
         let pp = || one(Reason::PsbtParse);
         let Ok(req) = SealedWith::decode(input, limits::MAX_PSBT) else { return refused(r, &pp(), "SIGN") };
-        let (env, s) = match self.open_fresh(&req.sealed) {
+        let (env, mut s) = match self.open_fresh(&req.sealed) {
             Ok(x) => x,
             Err(c) => return refused(r, &c, "SIGN"),
         };
         if let Err(c) = self.check_seq(&s) {
             return refused(r, &c, "SIGN");
         }
-        if !self.shell.armed {
+        if !self.armed_for(s.ops, &Self::anchor_id(&s)) {
             return refused(r, &one(Reason::NotArmed), "SIGN");
         }
-        // the two-phase rule: only the PSBT this very blob was charged for, byte for byte
+        s.activate_pending(); // R13: the same ordering as JUDGE
+                              // the two-phase rule: only the PSBT this very blob was charged for, byte for byte
         let Some(lj) = env.last_judged.as_ref() else { return refused(r, &pp(), "SIGN") };
         if lj.psbt_hash != signer_core::sha256(&req.data) || lj.seq != s.seq {
             return refused(r, &pp(), "SIGN");
@@ -1079,6 +1127,14 @@ impl H {
         }
         if env.state.is_some() {
             return refused(r, &one(Reason::PolicyPending), "INSTALL");
+        }
+        // R13 rule 3: no second lineage in a load that has worked on an anchored one; a keys-only blob (count 0)
+        // behind the operation mark is an older blob like any other
+        if self.shell.anchored_seen {
+            return refused(r, &one(Reason::InstallAfterAnchor), "INSTALL");
+        }
+        if 0 < self.shell.hwm_ops {
+            return refused(r, &one(Reason::StateRollback), "INSTALL");
         }
         let Some(sig_bytes) = req.extra.as_deref() else { return refused(r, &one(Reason::PolicySig), "INSTALL") };
         let Ok(sig) = <[u8; 64]>::try_from(sig_bytes) else { return refused(r, &one(Reason::PolicySig), "INSTALL") };
@@ -1179,6 +1235,8 @@ impl H {
             fingerprint: k.fingerprint,
             identity_pk: idpk,
             tier: tier(),
+            owner_pk,
+            recovery_pk,
         };
         assert_eq!(card, want_card, "F10 {what}: the identity card");
         let id_sk = SecretKey::from_slice(&env.identity_sk).expect("valid: the reading refused otherwise");
@@ -1213,7 +1271,9 @@ impl H {
             );
             self.recovery = Some((ir.recovery_blob.clone(), ir.fingerprint, ir.xpub));
         }
-        self.shell.armed = true; // an init is an attended owner operation: the process it runs in is armed
+        // an init is an attended owner operation: the process it runs in is armed — for the keys-only blob and
+        // what follows it (R13 rule 1)
+        self.shell.armed_at = Some((0, [0; 32]));
         self.adopt(ir.sealed);
     }
 
@@ -1693,6 +1753,17 @@ impl H {
         }
         self.increment = true;
     }
+}
+
+/// The model's own reading of the status attestation (R13, F-2026-12-02-04): the identity key signs
+/// `domain_digest("tee-signer/status-attest/v2", <the canonical response minus its trailing 64-byte signature>)`.
+/// The domain is a literal here and the body is cut from the canonical bytes, not taken from `attest_digest()`, so a
+/// collapsed domain constant or a digest over a subset of the response in `core/` turns the gate red
+/// (`fuzz/injected-defects.sh`, the R12/R13 status-attestation cases).
+fn status_attest_digest(s: &StatusResponse) -> [u8; 32] {
+    let bytes = s.encode();
+    let body_len = bytes.len().checked_sub(64).expect("a status carries its 64-byte signature last");
+    signer_core::domain_digest("tee-signer/status-attest/v2", &bytes[..body_len])
 }
 
 /// `TEE_FUZZ_TRACE=1`: print every call's verdict (seed review; never set in CI).

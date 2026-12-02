@@ -46,9 +46,9 @@ before return; nothing derived from the seed is cached across ecalls.
 
 | ecall | in | out | effect |
 |---|---|---|---|
-| `init` | network, owner_pk, recovery_pk | keys-only sealed blob, xpub (78 B), fingerprint, identity_pk (33 B), identity card + its signature, recovery blob | generates seed and identity key, binds owner and recovery keys; the recovery blob is produced here and **nowhere else** (I12). No mandate yet: the mandate names the fingerprint, which exists only now |
-| `install` | keys-only sealed blob, mandate bytes, owner sig (as `PolicyUpdate` nonce 0 for this enclave id) | full sealed blob | verifies the signature against the **bound** owner, `validate`, network and wallet (fingerprint, `84'/coin'/0'`, P2WPKH) against the derived ones, `State::new_at_init`. A keys-only blob can only ever become a full one under a mandate the bound owner signed |
-| `status` | sealed blob | public status (tier, measurement, network, xpub, nonce, seq, frozen, armed, best height, window usage, mandate hash, pending hash + activation, chain labels) | none |
+| `init` | network, owner_pk, recovery_pk | keys-only sealed blob, xpub (78 B), fingerprint, identity_pk (33 B), identity card (**v2 since R13**: it carries the owner and recovery keys the enclave bound, `tee-signer/identity/v2`) + its signature, recovery blob | generates seed and identity key, binds owner and recovery keys; the recovery blob is produced here and **nowhere else** (I12). No mandate yet: the mandate names the fingerprint, which exists only now |
+| `install` | keys-only sealed blob, mandate bytes, owner sig (as `PolicyUpdate` nonce 0 for this enclave id) | full sealed blob | verifies the signature against the **bound** owner, `validate`, network and wallet (fingerprint, `84'/coin'/0'`, P2WPKH) against the derived ones, `State::new_at_init`. A keys-only blob can only ever become a full one under a mandate the bound owner signed; **R13 (F-2026-12-02-02):** refused `INSTALL_AFTER_ANCHOR` in a load that has verified a counter proof of an anchored lineage, and `STATE_ROLLBACK` when the load's operation mark is above zero (§4a) — the kept keys-only INIT blob starts no second lineage inside a process that has worked on the wallet's |
+| `status` | sealed blob | public status (tier, measurement, network, xpub, nonce, seq, frozen, armed, best height, window usage, mandate hash, pending hash + activation, chain labels) | none; since R12 signed by the identity key, **since R13 over the WHOLE canonical response** (`status-attest/v2`, F-2026-12-02-04) and relayed by `signerd` as `attested_hex` — the owner's tool reads only those bytes (§4b) |
 | `policy` | sealed blob | installed mandate bytes + sig, pending mandate bytes + sig + activation | none |
 | `apply_message` | sealed blob, message bytes | sealed blob | `State::apply_message` |
 | `freeze` | sealed blob | sealed blob | `State::freeze` (unauthenticated) |
@@ -107,6 +107,15 @@ no-monotonic-counter limit of Q3 in its sharpest form.
   only way across it — and every load draws a random **`session_id`** that goes into `status` and
   into every receipt. A bare session change is **not** an alarm (a crash-restart is legitimate);
   the alarm is seq duplication across sessions, or a chain spend without a receipt (below).
+- **The operation mark — a second volatile mark, on the sealed operation count (R13, F-2026-12-02-02 (d), L-01).**
+  The seq mark counts signings only: a tightening, a freeze or a header batch leaves it, so within one load an older blob
+  at the same seq could be replayed (L-01 of the 2026-12-02 re-audit, masked until then by the unconditional TPM bump).
+  Since R13 the shell also keeps the highest **`ops`** (the sealed operation count of R12) it has sealed: the one seal
+  helper raises it at every seal, headers included, and every state-changing or signing call refuses a blob below it,
+  `STATE_ROLLBACK` (the freshness flag reads false after such a refusal: the op did not apply). A consequence, encoded in
+  the replay tests: once a load has sealed a proven op, the superseded blob is a rollback for the rest of the load, even
+  at the same seq. `FREEZE` is the one op that checks no mark — the emergency stop is accepted on any blob — and still
+  raises it. Across a restart both marks are 0; that is the boot-arm's job (§4b) and the counter's (§4c).
 - **Detection is the monitor's, and the chain is the ground truth.** A host that forks blobs will
   also withhold receipts, so receipt forwarding is a convenience, not detection. The owner's
   monitor (R4 spec) watches the wallet's UTXOs on-chain (it has the xpub) and alarms on **any spend
@@ -135,7 +144,14 @@ counter instead of the owner): an unattended restart with the bound kept. The pu
 the one message that opens a blob without a proof: a rolled-back or desynchronised blob can be re-anchored
 only by the owner (signature, next nonce, this load's challenge, `seq_seen`, and since R12 `ops_seen` and the
 owner's `expected_policy` — the policy first, `ARM_POLICY_MISMATCH`). Honest scope: the bound holds
-against root inside the VM; against the provider who owns a virtual TPM it reverts to the hot float.
+against root inside the VM; against the provider who owns a virtual TPM it reverts to the hot float. **R13 (F-2026-12-02-02, the auditor's PoC):**
+once a load has verified a proof of an anchored lineage, a blob WITHOUT an anchor is refused `TPM_REQUIRED` like a
+missing proof (rule 4) and `INSTALL` refuses `INSTALL_AFTER_ANCHOR` (rule 3; and `STATE_ROLLBACK` when the operation
+mark is above zero) — the keys-only INIT blob the host kept cannot start a second, unanchored lineage inside that
+process and sign proof-less from it. A fresh process has no such memory: that is the stated residual **C-R13-1**
+(`THREAT-MODEL.md §5`) — on the PAUSE build the reinstalled lineage is `NOT_ARMED` until the owner's `Arm`, and the
+owner's tool refuses that `Arm` fail-closed on the operations, `tpm_bound` and policy regressions against its record
+(C-R13-2); the mechanical belt, a counter proof at INSTALL time, is R14 (C-R13-4).
 
 **Host side (untrusted plumbing, `host/signerd/src/tpm.rs`, `tpm_tss.rs`).** `SIGNERD_TPM` selects the
 transport: `software:<file>` (the T0 bench, with `SIGNERD_TPM_LIE=` switches for the negative vectors),
@@ -181,10 +197,21 @@ by itself). R7 makes the restart itself the gate:
   (`ARM_CHALLENGE`), then (R12) `expected_policy == policy_digest()` (`ARM_POLICY_MISMATCH`), `seq_seen ≤ seq`
   (`ARM_SEQ_BEHIND`) and `ops_seen ≤ ops` (`ARM_OPS_BEHIND`) in one shared helper; on success the shell ratchets the
   session mark to the armed blob's sequence and sets armed (C-R7-3: an armed process is never
-  handed a blob older than the one it armed on). `INIT` arms the process it runs in.
+  handed a blob older than the one it armed on). `INIT` arms the process it runs in. **Since R13 (F-2026-12-02-02, rule 1) the arm is not a flag but a binding to the
+  blob that armed it** — its operation count and its anchor identity (the digest of the TPM attestation key and index
+  Name; zero for an unanchored state): `JUDGE`/`SIGN` ask `armed_for(ops, anchor)`, and a blob behind that count or of
+  another lineage is `NOT_ARMED`. A verified counter proof arms the load for the blob it opened (§4c), an accepted
+  `Arm`/`Anchor` for the blob it sealed, `INIT` for the keys-only blob at count 0. (From outside, rule 1 is shadowed by
+  the operation mark and the tpm-less refusal; its own vectors are the `session.rs` unit tests.)
 - `STATUS` carries `boot_armed`, `boot_challenge`, `auto_arm`, and since R12 `ops`, `policy_digest` and `attest_sig`
-  — the identity key's signature over the status under `tee-signer/status-attest/v1`, the owner's tool's only reason
-  to believe a relayed status (`STATUS_UNATTESTED` otherwise); the tier string carries
+  — the identity key's signature over the status: under `tee-signer/status-attest/v1` in R12 over a subset of the
+  fields, **since R13 under `tee-signer/status-attest/v2` over every field of the canonical response** (F-2026-12-02-04:
+  the displayed `mandate_hash`, `frozen` and `pending` were outside the v1 digest and read unverified). `signerd` relays
+  the canonical bytes as `attested_hex`; the owner's tool decodes them, verifies the signature under the identity key of
+  its record, recomputes the policy digest from the attested parts (`STATUS_DIGEST_MISMATCH`), and once a wallet record
+  exists reads **nothing else** — the daemon's own fields come back labeled under `host_unattested`; a missing or failing
+  attestation, or a daemon reporting `initialised:false` over a recorded wallet, is `STATUS_UNATTESTED` and touches no
+  record (the JSON is a human convenience the tool never trusts; it is not signed a second time, RESP-r13 Q4). The tier string carries
   `/AUTO_ARM` when the build compiled the pause out (`AUTO_ARM=1`, rcore feature `auto-arm`: own
   MRENCLAVE, refused with `CEREMONY=1`, C-R7-8). No runtime switch exists.
 - `nosgx` stand-in: the deterministic randomness stream starts from a per-process value so a
@@ -201,7 +228,11 @@ the 24-word mnemonic's entropy (32 bytes). Output = ephemeral pubkey (65) ‖ ci
 ephemeral scalar and the seed copies are zeroized before return.
 
 **Identity card** = canonical `{MRENCLAVE[32], network, xpub[78], fingerprint[4], identity_pk[33],
-tier}` signed by the identity key over `domain_digest("tee-signer/identity/v1", card)`. MRENCLAVE
+tier, owner_pk[65], recovery_pk[65]}` signed by the identity key over `domain_digest("tee-signer/identity/v2", card)`
+(**v2 since R13**, F-2026-12-02-01: the keys the enclave bound at `init` are in the attested card, so the owner's tool
+compares them with the keys *it* sent before anything is recorded — `CARD_KEYS_MISMATCH` — and `recovery-verify` checks the
+blob against the attested recovery key, `RECOVERY_KEY_MISMATCH`; a v1 card does not decode, so a v1 wallet is a new
+wallet on the R13 build). MRENCLAVE
 is read from the enclave's own report (`sgx_create_report` with a null target).
 
 ## 6. Header verifier (pulled from R4 into R2: nothing signs without a chain view)

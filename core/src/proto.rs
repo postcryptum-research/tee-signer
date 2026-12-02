@@ -252,7 +252,7 @@ impl InitResponse {
             xpub: d.fixed()?,
             fingerprint: d.fixed()?,
             identity_pk: d.fixed()?,
-            card: d.bytes(limits::MAX_SMALL)?,
+            card: d.bytes(MAX_CARD_BYTES)?,
             card_sig: d.fixed()?,
             recovery_blob: d.bytes(limits::MAX_SMALL)?,
         };
@@ -276,10 +276,21 @@ pub struct IdentityCard {
     pub identity_pk: [u8; 33],
     /// Tier label, e.g. `T1-debug`.
     pub tier: String,
+    /// R13 (F-2026-12-02-01): the owner key the enclave bound at `INIT` — the one it will verify every owner
+    /// message against. SEC1 uncompressed P-256. The owner's tool compares it with the key IT holds.
+    pub owner_pk: [u8; 65],
+    /// R13 (F-2026-12-02-01): the recovery key the enclave encrypted the recovery blob to. The owner's tool
+    /// compares it with the key IT sent; a host that substituted its own key at `INIT` is seen here.
+    pub recovery_pk: [u8; 65],
 }
 
-/// Signature domain of the identity card.
-pub const IDENTITY_DOMAIN: &str = "tee-signer/identity/v1";
+/// The most an encoded identity card may be: the fixed fields (32+1+78+4+33+65+65) and the tier string with its
+/// length prefix — generous, so a v2 card (R13: two keys more) always fits.
+pub const MAX_CARD_BYTES: usize = 512;
+
+/// Signature domain of the identity card. `v2` (R13): the card names both keys; a `v1` card (before R13) does
+/// not decode under this version — a new measurement is a new wallet, there is no v1 wallet to keep.
+pub const IDENTITY_DOMAIN: &str = "tee-signer/identity/v2";
 
 impl IdentityCard {
     /// Canonical bytes.
@@ -290,7 +301,9 @@ impl IdentityCard {
             .fixed(&self.xpub)
             .fixed(&self.fingerprint)
             .fixed(&self.identity_pk)
-            .str(&self.tier);
+            .str(&self.tier)
+            .fixed(&self.owner_pk)
+            .fixed(&self.recovery_pk);
         e.finish()
     }
     /// Strict decode.
@@ -303,6 +316,8 @@ impl IdentityCard {
             fingerprint: d.fixed()?,
             identity_pk: d.fixed()?,
             tier: d.str(32)?,
+            owner_pk: d.fixed()?,
+            recovery_pk: d.fixed()?,
         };
         d.finish()?;
         Ok(c)
@@ -380,14 +395,22 @@ pub struct StatusResponse {
     pub ops: u64,
     /// REQ-r12 §2.8: `State::policy_digest()` of the loaded blob (zeros before install).
     pub policy_digest: [u8; 32],
-    /// REQ-r12 §2.8: the identity key's signature over `attest_digest()`; the owner's tool verifies it under
-    /// the record's identity key before it shows or raises anything (`STATUS_UNATTESTED` otherwise).
+    /// R13 (F-2026-12-02-01/04): the owner key the loaded blob holds (the envelope's before install).
+    pub owner_pk: [u8; 65],
+    /// R13: the recovery key the loaded blob holds.
+    pub recovery_pk: [u8; 65],
+    /// R13 (F-2026-12-02-04): the new owner key of the pending rotation, so the owner's tool can recompute
+    /// `policy_digest` from attested fields alone.
+    pub pending_owner_pk: Option<[u8; 65]>,
+    /// REQ-r12 §2.8, R13 (F-2026-12-02-04): the identity key's signature over `attest_digest()` — the WHOLE
+    /// response under `status-attest/v2`; the owner's tool decodes the attested bytes, verifies this, and reads
+    /// nothing else (`STATUS_UNATTESTED` otherwise).
     pub attest_sig: [u8; 64],
 }
 
 impl StatusResponse {
-    /// Canonical bytes.
-    pub fn encode(&self) -> Vec<u8> {
+    /// Every field but the signature, in canonical order — what the attestation signs.
+    fn encode_body(&self) -> Enc {
         let mut e = Enc::new();
         e.bool(self.installed)
             .str(&self.tier)
@@ -424,24 +447,26 @@ impl StatusResponse {
             .bool(self.tpm_last_fresh)
             .u64(self.ops)
             .fixed(&self.policy_digest)
-            .fixed(&self.attest_sig);
+            .fixed(&self.owner_pk)
+            .fixed(&self.recovery_pk)
+            .option(self.pending_owner_pk.as_ref(), |e, pk| {
+                e.fixed(pk);
+            });
+        e
+    }
+    /// Canonical bytes: the body, then the signature.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut e = self.encode_body();
+        e.fixed(&self.attest_sig);
         e.finish()
     }
 
-    /// REQ-r12 §2.8 (C-R12-4): the digest the enclave's identity key signs over a status — the loaded
-    /// blob's policy digest, the three counts, this load's session id and challenge, and the TPM binding —
-    /// under its own domain, so that a status signature never stands in for a receipt or a card.
+    /// REQ-r12 §2.8 (C-R12-4), R13 (F-2026-12-02-04): the digest the enclave's identity key signs over a status —
+    /// `domain_digest(STATUS_ATTEST_DOMAIN, every field but the signature)`. Before R13 the digest covered a
+    /// subset and the displayed `mandate_hash`, `frozen` and `pending` were read unverified; now a status is one
+    /// attested structure, and the owner's tool uses only what it decoded from the attested bytes.
     pub fn attest_digest(&self) -> [u8; 32] {
-        status_attest_digest(
-            &self.policy_digest,
-            self.ops,
-            self.seq,
-            self.nonce,
-            &self.session_id,
-            &self.boot_challenge,
-            self.tpm_bound,
-            self.tpm_expected,
-        )
+        crate::domain_digest(STATUS_ATTEST_DOMAIN, &self.encode_body().finish())
     }
     /// Strict decode.
     pub fn decode(b: &[u8]) -> Result<Self, DecodeError> {
@@ -478,6 +503,9 @@ impl StatusResponse {
             tpm_last_fresh: d.bool()?,
             ops: d.u64()?,
             policy_digest: d.fixed()?,
+            owner_pk: d.fixed()?,
+            recovery_pk: d.fixed()?,
+            pending_owner_pk: d.option(|d| d.fixed())?,
             attest_sig: d.fixed()?,
         };
         d.finish()?;
@@ -485,34 +513,9 @@ impl StatusResponse {
     }
 }
 
-/// REQ-r12 §2.8: the domain of the status attestation's signature (distinct from the receipt's and the card's).
-pub const STATUS_ATTEST_DOMAIN: &str = "tee-signer/status-attest/v1";
-
-/// REQ-r12 §2.8: the status attestation's digest from its parts — computed by the enclave over the status it
-/// returns and by the owner's tool over the JSON the host relayed, so a relayed status that does not verify under
-/// the identity key is refused (`STATUS_UNATTESTED`).
-#[allow(clippy::too_many_arguments)]
-pub fn status_attest_digest(
-    policy_digest: &[u8; 32],
-    ops: u64,
-    seq: u64,
-    nonce: u64,
-    session_id: &[u8; 16],
-    boot_challenge: &[u8; 32],
-    tpm_bound: bool,
-    tpm_expected: u64,
-) -> [u8; 32] {
-    let mut e = Enc::new();
-    e.fixed(policy_digest)
-        .u64(ops)
-        .u64(seq)
-        .u64(nonce)
-        .fixed(session_id)
-        .fixed(boot_challenge)
-        .bool(tpm_bound)
-        .u64(tpm_expected);
-    crate::domain_digest(STATUS_ATTEST_DOMAIN, &e.finish())
-}
+/// REQ-r12 §2.8, R13: the domain of the status attestation's signature (distinct from the receipt's and the
+/// card's). `v2`: the signature covers the whole response (F-2026-12-02-04).
+pub const STATUS_ATTEST_DOMAIN: &str = "tee-signer/status-attest/v2";
 
 /// `POLICY` response.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -595,7 +598,7 @@ impl ReportResponse {
     pub fn decode(b: &[u8]) -> Result<Self, DecodeError> {
         let mut d = Dec::new(b);
         let report = d.fixed()?;
-        let card = IdentityCard::decode(&d.bytes(256)?)?;
+        let card = IdentityCard::decode(&d.bytes(MAX_CARD_BYTES)?)?;
         d.finish()?;
         Ok(ReportResponse { report, card })
     }

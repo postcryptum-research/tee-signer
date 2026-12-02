@@ -19,6 +19,29 @@ use signer_core::proto::TpmProof;
 use signer_core::tpm_attest::{build_nv_attest, NV_NAME_LEN};
 
 /// What the owner needs to anchor: the attestation key, the index Name, the live counter.
+/// L-03 (the re-audit of 2026-12-02): a TPM2B's `size` is a value the TPM — or whatever answers as one — chose;
+/// it is checked against the buffer before any slice, never trusted to fit. The host is outside the TCB, but a
+/// panic here is a daemon down, and the check costs nothing.
+pub fn tpm2b_bytes<'a>(buf: &'a [u8], size: u16, what: &str) -> Result<&'a [u8]> {
+    buf.get(..usize::from(size))
+        .ok_or_else(|| anyhow!("{what}: TPM2B size {size} exceeds its {}-byte buffer — refused, not sliced", buf.len()))
+}
+
+#[cfg(test)]
+mod tpm2b_tests {
+    use super::tpm2b_bytes;
+
+    #[test]
+    fn an_oversized_size_field_is_an_error_not_a_panic() {
+        let buf = [7u8; 32];
+        assert_eq!(tpm2b_bytes(&buf, 32, "x").unwrap().len(), 32);
+        assert_eq!(tpm2b_bytes(&buf, 0, "x").unwrap().len(), 0);
+        let e = tpm2b_bytes(&buf, 33, "ECC x").unwrap_err().to_string();
+        assert!(e.contains("ECC x") && e.contains("33") && e.contains("32"), "{e}");
+        assert!(tpm2b_bytes(&buf, u16::MAX, "x").is_err());
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TpmInfo {
     pub ak_pk_hex: String,

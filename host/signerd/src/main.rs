@@ -363,13 +363,16 @@ impl Daemon {
         self.sealed.clone().ok_or_else(|| anyhow!("not initialised: POST /v1/init first"))
     }
 
-    fn status(&mut self) -> Result<proto::StatusResponse> {
+    /// The decoded status and, beside it, the enclave's encoded response as returned — the attested bytes the
+    /// owner's tool decodes and verifies itself (R13, F-2026-12-02-04); this daemon only relays them.
+    fn status(&mut self) -> Result<(proto::StatusResponse, Vec<u8>)> {
         let sealed = self.sealed()?;
         let r = self.call(op::STATUS, &sealed)?;
         if !r.ok {
             return Err(anyhow!("status: {:?}", r.reasons));
         }
-        proto::StatusResponse::decode(&r.payload).map_err(|_| anyhow!("status response"))
+        let st = proto::StatusResponse::decode(&r.payload).map_err(|_| anyhow!("status response"))?;
+        Ok((st, r.payload))
     }
 
     fn append_receipt(&self, rec: &ReceiptLine) -> Result<()> {
@@ -506,7 +509,7 @@ async fn feed_once(shared: &Shared) -> Result<u32> {
         let Some(b) = d.bitcoind.as_mut() else { return Ok(0) };
         b.refresh_auth();
         let (url, auth, http) = (b.url.clone(), b.auth.clone(), b.http.clone());
-        let st = d.status()?;
+        let (st, _) = d.status()?;
         if !st.installed {
             return Ok(0); // keys only: nothing to feed until a mandate pins the checkpoint
         }
@@ -770,9 +773,13 @@ struct StatusJson {
     ops: u64,
     /// REQ-r12 §2.8: the loaded blob's policy digest (mandate, freeze, pending items, keys, TPM binding), hex.
     policy_digest: String,
-    /// REQ-r12 §2.8: the enclave's identity-key signature over the status attestation, hex — the owner's tool
-    /// verifies it before it shows or records anything from this status; the daemon only relays it.
+    /// REQ-r12 §2.8: the enclave's identity-key signature over the status attestation, hex (also inside
+    /// `attested_hex`; kept for humans and scripts).
     attest_sig: String,
+    /// R13 (F-2026-12-02-04): the enclave's encoded `StatusResponse` exactly as returned, hex. The owner's tool
+    /// decodes THIS, verifies the signature under the record's identity key, and reads nothing else from this
+    /// JSON: every other field here is a human convenience the tool never trusts.
+    attested_hex: String,
     /// REQ-r9: the host's transport (`SIGNERD_TPM`), if any.
     tpm_transport: Option<String>,
     /// #16: the persist failure that stands, if any (`/healthz` answers 503 meanwhile).
@@ -796,7 +803,7 @@ async fn h_status(AxState(s): AxState<Shared>, headers: HeaderMap) -> axum::resp
         .into_response();
     }
     match d.status() {
-        Ok(st) => Json(StatusJson {
+        Ok((st, raw)) => Json(StatusJson {
             enclave: d.enclave.kind(),
             initialised: true,
             installed: st.installed,
@@ -831,6 +838,7 @@ async fn h_status(AxState(s): AxState<Shared>, headers: HeaderMap) -> axum::resp
             ops: st.ops,
             policy_digest: hex::encode(st.policy_digest),
             attest_sig: hex::encode(st.attest_sig),
+            attested_hex: hex::encode(raw),
             tpm_transport: d.tpm.as_ref().map(|t| t.describe()),
             persist_error: d.persist_error.clone(),
         })

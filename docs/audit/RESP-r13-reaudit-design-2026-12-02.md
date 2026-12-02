@@ -40,5 +40,4 @@ R13 design reviewed firsthand at 6db0246 (the doc + THREAT-MODEL §5). **DESIGN-
   `finding_2026_12_02_04::{spoofed_display_binds_the_old_digest_without_a_flag,
   initialised_false_bypasses_the_signature_and_poisons_the_record}` (`owner/owner-cli/src/main.rs`),
   `finding_2026_12_02_05_ops_regression_is_only_a_warning` (`owner/owner-cli/src/monitor.rs`). The fixes invert them.
-- Implementation: one branch, one IMPL round, as answered in 5. **Log:** `[the implementation request and its verdict
-  to fill]`
+- Implementation: one branch, one IMPL round, as answered in 5. **Log:** `REQ-r13-reaudit-impl-2026-12-02.md` (sent 2026-12-02 on `r13-reaudit`) → `[the verdict to fill]`

@@ -815,7 +815,10 @@ pub fn pass(sd: &Signerd, cfg: &Cfg) -> Result<i32> {
         }
     };
     let (last_session, max_seq) = check_sequence(&receipts, &hwm, &mut codes, &mut notes);
-    if codes.iter().any(|c| c == "RECEIPT_SIG" || c == "SEQ_FORK" || c == "SEQ_REGRESSION") {
+    // R13 (F-2026-12-02-05, the second model's M-1): OPS_REGRESSION — a higher seq carrying a lower operation
+    // count, the signature of re-signing from a rolled-back state that R12 put `ops` into the receipt for — is an
+    // alarm like the other rollback shapes, not a journal line
+    if codes.iter().any(|c| c == "RECEIPT_SIG" || c == "SEQ_FORK" || c == "SEQ_REGRESSION" || c == "OPS_REGRESSION") {
         alarm = true;
     }
     if codes.iter().any(|c| c == "RECEIPT_GAP" || c == "SIGNERD_UNREACHABLE") {
@@ -1424,12 +1427,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// F-2026-12-02-05 (Medium, the second model's M-1): `OPS_REGRESSION` is journaled but is in neither the alarm
-    /// nor the warn set, so two genuinely signed receipts whose higher `seq` carries a lower `ops` — the signature of
-    /// re-signing from a rolled-back state that R12 added `ops` to the receipt for — end in WARN with no FREEZE.
-    /// Passes while the finding is open; inverted by R13 §5 (the alarm set, verdict ALARM, exit 2, one FREEZE).
+    /// F-2026-12-02-05 (Medium, the second model's M-1) — INVERTED by the R13 fix. Before it, `OPS_REGRESSION` was
+    /// journaled but in neither the alarm nor the warn set, so two genuinely signed receipts whose higher `seq`
+    /// carries a lower `ops` — the signature of re-signing from a rolled-back state that R12 added `ops` to the
+    /// receipt for — ended in WARN with no FREEZE. Now: verdict ALARM, exit 2, exactly one FREEZE, the journal line.
     #[test]
-    fn finding_2026_12_02_05_ops_regression_is_only_a_warning() {
+    fn finding_2026_12_02_05_ops_regression_is_an_alarm() {
         let (sk, pk, eid) = identity();
         let (url, calls) = fake_signerd(serde_json::json!([
             receipt_line_ops(&sk, &eid, "s1", 1, 1, 5000, false, 10),
@@ -1459,10 +1462,10 @@ mod tests {
         let sd = Signerd { url, token: "t".into(), record: None, offline: None, out: None };
         let code = pass(&sd, &cfg).expect("the pass reaches its verdict");
         let j = std::fs::read_to_string(dir.join("monitor.jsonl")).unwrap();
-        assert!(j.contains("OPS_REGRESSION"), "the code is journaled: {j}");
-        assert_ne!(code, 2, "while the finding is open the verdict is not ALARM (got {code})");
+        assert!(j.contains("OPS_REGRESSION") && j.contains("\"verdict\":\"ALARM\""), "journaled as an ALARM: {j}");
+        assert_eq!(code, 2, "the verdict is ALARM (exit 2)");
         let freezes = calls.lock().unwrap().iter().filter(|c| *c == "POST /v1/freeze").count();
-        assert_eq!(freezes, 0, "and no FREEZE is sent (the finding): {:?}", calls.lock().unwrap());
+        assert_eq!(freezes, 1, "exactly one FREEZE is sent: {:?}", calls.lock().unwrap());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

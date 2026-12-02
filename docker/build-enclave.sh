@@ -21,7 +21,8 @@ if [ ! -f "$KEY" ]; then
   mkdir -p "$(dirname "$KEY")"; openssl genrsa -out "$KEY" -3 3072 2>/dev/null; chmod 600 "$KEY"
   echo "generated DEV signing key $KEY (dev only, labeled; a release key is a ceremony)"
 fi
-DOCKER_BUILDKIT=1 docker build -f docker/Dockerfile.enclave-build -t "$TAG" . > "${OUT%/}.image.log" 2>&1 || { tail -40 "${OUT%/}.image.log"; exit 1; }
+# NO_CACHE=1 (R13 L-02): rebuild every layer — the rule for a measurement that is to be published; a cached layer is an old layer
+DOCKER_BUILDKIT=1 docker build ${NO_CACHE:+--no-cache} -f docker/Dockerfile.enclave-build -t "$TAG" . > "${OUT%/}.image.log" 2>&1 || { tail -40 "${OUT%/}.image.log"; exit 1; }
 mkdir -p "$OUT"
 MK='make RELEASE=$RELEASE AUTO_ARM=$AUTO_ARM MITIGATION-CVE-2020-0551=LOAD SDK_CPUID_LIST=sdk-cpuid-baseline-2.28.txt CARGO=/opt/cargo/bin/cargo CARGO_FLAGS=--offline'
 DUMP='/opt/intel/sgxsdk/bin/x64/sgx_sign dump -enclave enclave.signed.so -dumpfile build/sigstruct.dump >/dev/null 2>&1'

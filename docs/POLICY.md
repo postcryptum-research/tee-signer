@@ -114,7 +114,7 @@ caps the fee burn below the outflow budget.
 | Field | Meaning |
 |---|---|
 | `maxPerTx` | upper bound on **net outflow** (Σ own inputs − Σ own outputs) of one transaction, any class |
-| `window.blocks` | window length; v1 fixes the semantic as *fixed windows starting at `window.start_height`*, rolled forward by whole windows when `best_height − start ≥ blocks` |
+| `window.blocks` | window length; v1 fixes the semantic as *fixed windows starting at `window.start_height`*, rolled forward by whole windows when `best_height − start ≥ blocks`. **A tumbling window, stated loudly (L-04 of the 2026-12-02 re-audit): the cap is per window, not per any `blocks` consecutive blocks — a spend at the end of one window and another at the start of the next are each inside their window's cap, so up to 2× `maxOutflow` can leave across one boundary. Size `maxOutflow` with that in mind. A sliding window would change the mandate's semantics and is the owner's decision, not a fix** |
 | `window.maxOutflow` | upper bound on the sum of net outflows in a window |
 | `maxFeeAbs` | fee = Σ all inputs − Σ all outputs, absolute bound **per transaction** |
 | `maxFeePerWindow` | optional; sum of fees over the window. Absent = bounded only by `window.maxOutflow` (fee ∈ net outflow, see `destinations`) |
@@ -231,5 +231,19 @@ override says they saw more operations than this blob remembers — a rolled-bac
 but the header feed advances the sealed operation count), `ARM_POLICY_MISMATCH` (the policy the owner's signed override
 expects — mandate, freeze, pending items, keys, TPM binding — is not the policy this blob holds: a reverted or
 substituted policy, refused before any count is looked at) and, on the owner's machine only, `STATUS_UNATTESTED` (a
-status the daemon relayed without a valid identity-key attestation is shown to nobody). Every one of them has at least
+status the daemon relayed without a valid identity-key attestation is shown to nobody); and from R13 (the re-audit of
+2026-12-02, `REQ-r13-reaudit-design-2026-12-02.md`) `STATE_ROLLBACK` (the blob is behind the **operation** mark of this
+enclave load — a freeze, a tightening or a header batch this load already sealed is missing from it; the seq mark counts
+signings only, so an older blob at the same seq was accepted before R13 — the freshness flag reads false after it),
+`INSTALL_AFTER_ANCHOR` (an `INSTALL` in a load that has verified a counter proof of an anchored lineage: the host is trying
+to start a second, unanchored lineage from the kept keys-only INIT blob — never legitimate), `TRUSTED_INDEX` (a classified
+output names a trusted destination the mandate of record does not have: an inconsistency between classification and
+judgment, refused rather than charged at a default cap), `TPM_REQUIRED` now also for a blob WITHOUT an anchor in a load
+that has seen an anchored one; and on the owner's machine only `CARD_KEYS_MISMATCH` (the enclave's signed identity card
+names an owner or recovery key other than the one the tool sent to `init`: nothing is recorded), `RECOVERY_KEY_MISMATCH`
+(`recovery-verify` with a key other than the one attested in the card: refused before any decryption),
+`STATUS_DIGEST_MISMATCH` (the policy digest in the attested status is not the digest of the attested parts — a status that
+does not agree with itself), and `STATUS_UNATTESTED` also for a status with no attested bytes or with `initialised:false`
+once a wallet record exists (a daemon that reports no enclave state over a recorded wallet is refused, not believed, and
+the record is not touched). Every one of them has at least
 one refusal vector in `vectors/`, in the `rcore` replay test or in `core/tests`.

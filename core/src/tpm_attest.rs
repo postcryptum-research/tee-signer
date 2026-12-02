@@ -37,6 +37,15 @@ pub struct TpmAnchor {
 }
 
 impl TpmAnchor {
+    /// R13 (F-2026-12-02-02 rule 1): the identity of the anchor without its counter — `SHA-256(ak_pk ‖ nv_name)` —
+    /// what the enclave shell binds a volatile arm to, so an arm granted on an anchored blob covers no blob of
+    /// another anchor and no unanchored one.
+    pub fn identity_digest(&self) -> [u8; 32] {
+        let mut b = [0u8; 65 + NV_NAME_LEN];
+        b[..65].copy_from_slice(&self.ak_pk);
+        b[65..].copy_from_slice(&self.nv_name);
+        crate::sha256(&b)
+    }
     /// Structural check at anchoring: a valid P-256 point and a SHA-256 Name.
     pub fn well_formed(&self) -> bool {
         crate::update::parse_p256_pubkey(&self.ak_pk).is_some()

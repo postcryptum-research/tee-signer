@@ -665,6 +665,41 @@ that holds a different policy is refused `ARM_POLICY_MISMATCH` whatever the host
 operations `ARM_OPS_BEHIND`. Before R12 the check compared signings only, so a tightening or a freeze could be
 reverted through an override without a word (the finding of 1 December 2026, `THREAT-MODEL.md §5`).
 
+### What changed for me with the re-audit of 2 December 2026 (R13)?
+
+The auditor's full re-audit of the code as deployed found two Critical, two High, one Medium and six Low findings
+([`THREAT-MODEL.md §5`](THREAT-MODEL.md), [issue #33](https://github.com/postcryptum-research/tee-signer/issues/33));
+the fixes are one round, R13 (`audit/REQ-r13-reaudit-*.md`). What you see:
+
+- **`init` checks the keys.** The enclave's signed identity card now carries the owner key and the recovery key it
+  bound. The tool compares both with the keys *it* sent before anything is written to your record; a difference is
+  `CARD_KEYS_MISMATCH` and nothing is recorded. Before R13 a hostile server could hand the enclave its own recovery key
+  and re-encrypt the recovery blob to yours, and you would not have seen it.
+- **`recovery-verify` checks the key.** The recovery key you present must be the one in the attested card
+  (`RECOVERY_KEY_MISMATCH` otherwise) — refused before the blob is decrypted.
+- **A status is believed only as attested bytes.** With a wallet record the tool decodes the enclave's signed status
+  (`attested_hex` in the daemon's answer) and shows only that; what the daemon wrote next to it is ignored, except
+  under `host_unattested` (the enclave type, the TPM transport, a persist error — host facts, labeled as such). A status
+  with a bad or missing attestation, or a daemon that says `initialised: false` over your recorded wallet, is
+  `STATUS_UNATTESTED`, shows nothing, and does not touch your record. Before R13 the signature covered a part of the
+  status, and the displayed mandate and freeze flag were read unverified.
+- **The monitor freezes on an operation count that went down.** `OPS_REGRESSION` is an alarm (one `POST /v1/freeze`,
+  exit code 2), like a seq regression; before R13 it was journaled and nothing else.
+- **The enclave refuses more.** `STATE_ROLLBACK`: a blob older than one this enclave load already sealed — the operation
+  count, not only the signings, so a freeze or a tightening counts. `INSTALL_AFTER_ANCHOR`: the server tried to install
+  the kept keys-only blob in a process that has worked on your anchored wallet. `TRUSTED_INDEX`: an inconsistency between
+  classification and mandate, refused rather than paid at a default cap. On an honest server you never see the second
+  and the third; if you do, the server is not honest — freeze, investigate.
+- **Your wallet is new.** The identity card changed format (v2); a wallet created on an earlier build does not match.
+  The R13 build is a new measurement and therefore a new wallet (["How do I move to a new enclave
+  build?"](#how-do-i-move-to-a-new-enclave-build-a-new-mrenclave)); the project's own T2 wallet `0e3949aa` is unfunded
+  and is re-created at the migration.
+- **One thing stays, stated.** A fresh server process has no memory of a lineage: root can restart and install the kept
+  keys-only blob into a new, unanchored wallet state. On the production (PAUSE) build that state signs nothing until you
+  `arm` it, and the tool refuses that `arm` on three distinct regressions — operations, the TPM binding, the policy —
+  unless you override explicitly (and logs that you did). The counter proof at install time that closes this
+  mechanically is the next round (R14).
+
 ### The signer answers `PERSIST_FAILED` (503) to every payout, and `/healthz` says `persist failed`. What happened?
 
 The daemon could not write its state file after the enclave changed the state — a full or read-only disk,
@@ -823,7 +858,9 @@ Every round — the design, the core, the enclave shell, the plugin, T2, the own
 the monitor — has an `IMPL-PASS` from an internal AI auditor working from written requests
 ([`audit/`](audit/)), with conditions tracked to discharge in
 [`audit/CONDITIONS.md`](audit/CONDITIONS.md). Each check ships with the negative vectors that
-prove it refuses. It is **not** a professional audit. Every enclave build deployed since
+prove it refuses. It is **not** a professional audit, and the rounds are not infallible: the auditor's full re-audit of `main` on
+2026-12-02 found two Critical findings in code earlier rounds had passed (`THREAT-MODEL.md §5`, the R13 entry above) —
+read "internal AI auditor" as exactly that. Every enclave build deployed since
 2026-11-19 was also rebuilt by the auditor on an unrelated machine, with the same measurement as
 the published one ([`REPRODUCIBLE-BUILD.md`](REPRODUCIBLE-BUILD.md)). The bigger the amount, the
 more review it deserves. And no audit replaces the limits: a small unlisted budget per window, tight trusted
