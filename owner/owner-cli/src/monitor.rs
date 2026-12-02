@@ -1169,6 +1169,20 @@ mod tests {
         net: u64,
         tamper: bool,
     ) -> serde_json::Value {
+        receipt_line_ops(sk, enclave_id_hex, session, seq, txid_byte, net, tamper, 0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn receipt_line_ops(
+        sk: &SecretKey,
+        enclave_id_hex: &str,
+        session: &str,
+        seq: u64,
+        txid_byte: u8,
+        net: u64,
+        tamper: bool,
+        ops: u64,
+    ) -> serde_json::Value {
         let secp = Secp256k1::new();
         let mut txid = [0u8; 32];
         txid[0] = txid_byte;
@@ -1184,7 +1198,7 @@ mod tests {
             mandate_hash: [7u8; 32],
             pending_hash: None,
             nonce: 0,
-            ops: 0,
+            ops,
         };
         let mut bytes = r.encode();
         let sig = signer_core::sign::sign_digest_secp(&secp, sk, &r.digest());
@@ -1407,6 +1421,48 @@ mod tests {
         assert_eq!(freezes, 1, "{:?}", calls.lock().unwrap());
         let j = std::fs::read_to_string(dir.join("monitor.jsonl")).unwrap();
         assert!(j.contains("\"verdict\":\"ALARM\"") && j.contains("RECEIPT_SIG") && j.contains("CHAIN_SOURCE"), "{j}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// F-2026-12-02-05 (Medium, the second model's M-1): `OPS_REGRESSION` is journaled but is in neither the alarm
+    /// nor the warn set, so two genuinely signed receipts whose higher `seq` carries a lower `ops` — the signature of
+    /// re-signing from a rolled-back state that R12 added `ops` to the receipt for — end in WARN with no FREEZE.
+    /// Passes while the finding is open; inverted by R13 §5 (the alarm set, verdict ALARM, exit 2, one FREEZE).
+    #[test]
+    fn finding_2026_12_02_05_ops_regression_is_only_a_warning() {
+        let (sk, pk, eid) = identity();
+        let (url, calls) = fake_signerd(serde_json::json!([
+            receipt_line_ops(&sk, &eid, "s1", 1, 1, 5000, false, 10),
+            receipt_line_ops(&sk, &eid, "s1", 2, 2, 2000, false, 9)
+        ]));
+        let dir = scratch("finding-05");
+        std::fs::write(dir.join("wallet.json"), wallet_json(&throwaway_xpub(), &pk, &eid).to_string()).unwrap();
+        std::fs::write(dir.join("mandate.json"), mandate_json()).unwrap();
+        let cfg = Cfg {
+            wallet: dir.join("wallet.json"),
+            mandate: dir.join("mandate.json"),
+            esplora: url.clone(),
+            interval: 0,
+            journal: dir.join("monitor.jsonl"),
+            once: true,
+            freeze: true,
+            witness_key: None,
+            stall_after: 3,
+            max_tip_lag: None,
+            max_addresses: 4,
+            esplora_delay_ms: 0,
+            full_every: 1,
+            node_rpc: None,
+            node_cookie: None,
+            acknowledge: Vec::new(),
+        };
+        let sd = Signerd { url, token: "t".into(), record: None, offline: None, out: None };
+        let code = pass(&sd, &cfg).expect("the pass reaches its verdict");
+        let j = std::fs::read_to_string(dir.join("monitor.jsonl")).unwrap();
+        assert!(j.contains("OPS_REGRESSION"), "the code is journaled: {j}");
+        assert_ne!(code, 2, "while the finding is open the verdict is not ALARM (got {code})");
+        let freezes = calls.lock().unwrap().iter().filter(|c| *c == "POST /v1/freeze").count();
+        assert_eq!(freezes, 0, "and no FREEZE is sent (the finding): {:?}", calls.lock().unwrap());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

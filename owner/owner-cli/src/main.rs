@@ -3668,3 +3668,103 @@ mod reconcile_tests {
         assert!(w.policy.is_none());
     }
 }
+
+/// F-2026-12-02-04 (High, the auditor's full re-audit of `ea02248`, the second model's H-1): reproducers committed
+/// before any fix. They PASS while the finding is open and are inverted by the R13 fix
+/// (`REQ-r13-reaudit-design-2026-12-02.md` §4: the attestation over the canonical response, the tool reading only
+/// attested bytes, no unattested status once a record exists).
+#[cfg(test)]
+mod finding_2026_12_02_04 {
+    use super::*;
+
+    fn identity() -> (bitcoin::secp256k1::SecretKey, String) {
+        let secp = bitcoin::secp256k1::Secp256k1::new();
+        let sk = bitcoin::secp256k1::SecretKey::from_slice(&[0x71u8; 32]).unwrap();
+        let pk = bitcoin::secp256k1::PublicKey::from_secret_key(&secp, &sk);
+        (sk, hex::encode(pk.serialize()))
+    }
+
+    /// An attested status of the OLD blob whose displayed `mandate_hash` the host rewrote to the NEW one: the
+    /// signature covers `policy_digest` but not the display, so it still verifies.
+    fn status_with_spoofed_display(old_digest: [u8; 32], shown_mandate: &str) -> serde_json::Value {
+        let (sk, _) = identity();
+        let secp = bitcoin::secp256k1::Secp256k1::new();
+        let session = [0x11u8; 16];
+        let challenge = [0x22u8; 32];
+        let digest = signer_core::proto::status_attest_digest(&old_digest, 7, 1, 3, &session, &challenge, false, 0);
+        let sig = signer_core::sign::sign_digest_secp(&secp, &sk, &digest);
+        serde_json::json!({
+            "initialised": true, "installed": true, "mandate_hash": shown_mandate, "frozen": false,
+            "pending": serde_json::Value::Null, "pending_owner": serde_json::Value::Null, "tpm_bound": false,
+            "tpm_expected": 0, "ops": 7, "seq": 1, "nonce": 3, "boot_armed": false,
+            "session_id": hex::encode(session), "boot_challenge": hex::encode(challenge),
+            "policy_digest": hex::encode(old_digest), "attest_sig": hex::encode(sig)
+        })
+    }
+
+    fn record_file(policy: PolicyRecord, last_ops: u64) -> std::path::PathBuf {
+        let (_, pk_hex) = identity();
+        let v = serde_json::json!({
+            "network": "regtest", "xpub": "tpub", "fingerprint": "00000000", "identity_pk": pk_hex, "enclave_id": "bb",
+            "card_hex": "", "card_sig_hex": "", "mrenclave": "", "tier": "T0-nosgx", "recovery_blob_hex": "",
+            "owner_pk": "02cc", "recovery_pk": "02dd", "last_seen_seq": 1, "last_seen_ops": last_ops, "last_seen_nonce": 3,
+            "policy": serde_json::to_value(policy).unwrap()
+        });
+        let dir = std::env::temp_dir().join(format!("tee-signer-finding-04-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("wallet.json");
+        std::fs::write(&p, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+        p
+    }
+
+    #[test]
+    fn spoofed_display_binds_the_old_digest_without_a_flag() {
+        let old = [0x5au8; 32];
+        let st = status_with_spoofed_display(old, "bb");
+        let (_, pk_hex) = identity();
+        assert!(
+            verify_status_attestation(&st, &pk_hex).is_ok(),
+            "the signature verifies although the display was rewritten (the finding)"
+        );
+        // the owner's record: the tightening to `bb` was signed by this tool (authorized), the policy of record is `aa`
+        let mut p =
+            PolicyRecord { mandate_hash: "aa".into(), digest: hex::encode([0x33u8; 32]), ..PolicyRecord::default() };
+        p.authorized_mandates.push("bb".into());
+        let path = record_file(p, 7);
+        let mut w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let b =
+            override_check(&mut w, &path, &st, false, &None, "arm").expect("no refusal, no flag needed (the finding)");
+        assert_eq!(
+            b.expected_policy, old,
+            "the override binds the OLD blob's digest: the enclave's gate will match the old blob"
+        );
+        let w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(w.policy.as_ref().unwrap().mandate_hash, "bb", "the record believes the tightening is installed");
+        assert_eq!(w.policy.as_ref().unwrap().digest, hex::encode(old), "while holding the old digest");
+    }
+
+    #[test]
+    fn initialised_false_bypasses_the_signature_and_poisons_the_record() {
+        let (_, pk_hex) = identity();
+        let st = serde_json::json!({
+            "initialised": false, "installed": true, "attest_sig": "not a signature",
+            "mandate_hash": "aa", "frozen": false, "pending": serde_json::Value::Null, "pending_owner": serde_json::Value::Null,
+            "tpm_bound": false, "policy_digest": hex::encode([0x44u8; 32]), "ops": 99, "seq": 99, "nonce": 99
+        });
+        assert!(
+            verify_status_attestation(&st, &pk_hex).is_ok(),
+            "no signature is checked when initialised is false (the finding)"
+        );
+        let path = record_file(
+            PolicyRecord { mandate_hash: "aa".into(), digest: hex::encode([0x44u8; 32]), ..PolicyRecord::default() },
+            7,
+        );
+        note_status(&path, &st).unwrap();
+        let w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            (w.last_seen_seq, w.last_seen_ops, w.last_seen_nonce),
+            (Some(99), Some(99), Some(99)),
+            "the record was raised without a signature (the finding)"
+        );
+    }
+}
