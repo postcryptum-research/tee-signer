@@ -3,7 +3,7 @@
 **Round:** R13, design. **Source:** the auditor's full adversarial re-audit of `main` at `ea02248` with an independent
 second-model pass (the audits repository, `audits/tee-signer/2026-12-02/`: `REPORT.md`, `REPORT_REAUDIT_kimi.md`,
 `poc_keys_only_reinstall.rs`). **Public plan:** issue #33. **Asked of the auditor:** DESIGN-PASS on the fixes below,
-with the questions of §8 answered; the reproducers of §7 are committed on the branch before any fix. **Status:** SENT.
+with the questions of §8 answered; the reproducers of §7 are committed on the branch before any fix. **Status:** **DESIGN-PASS** 2026-12-02 at `6db0246` (`RESP-r13-reaudit-design-2026-12-02.md`; C-R13-1…4).
 **Owner's go:** 2026-12-02 («приступи к фиксам вместе с аудитором»).
 
 The findings are recorded OPEN in `THREAT-MODEL.md` §5 as F-2026-12-02-01…05 and the Low group; the deployed measurement
