@@ -1,6 +1,6 @@
 # REQ-r13 — the full re-audit of 2026-12-02: the fixes (IMPL) — 2026-12-02
 
-**Round:** R13, implementation. **Branch:** `r13-reaudit` (PR `[number to fill at the push]`; the head under review is the
+**Round:** R13, implementation. **Branch:** `r13-reaudit` (PR #34, <https://github.com/postcryptum-research/tee-signer/pull/34>; the head under review is the
 one named in the message to the auditor). **Design:** `REQ-r13-reaudit-design-2026-12-02.md`, **DESIGN-PASS**
 `RESP-r13-reaudit-design-2026-12-02.md` at `6db0246`, conditions C-R13-1…4. **Findings:** F-2026-12-02-01…05 and
 L-01…L-06, I-01/I-02 of the auditor's re-audit of `main` `ea02248` (the audits repository, `audits/tee-signer/2026-12-02/`;
@@ -179,7 +179,7 @@ migration row), `CONDITIONS.md` C-R13-1…3, `REPRODUCIBLE-BUILD.md`, `fuzz/READ
 
 ## 3. Vectors
 
-**The six reproducers, inverted and renamed** (each asserted the finding at `a6a87c9`, each now proves the fix):
+**The six reproducers, inverted and renamed** (each asserted the finding at `f6ac901`, each now proves the fix):
 
 | finding | was | now |
 |---|---|---|
@@ -198,7 +198,9 @@ single-field mutations each change `attest_digest()` and round-trip; the signatu
 `enclave/rcore/tests/replay.rs`: `tpm_proof_deposit_takes_the_largest_decodable_proof_l06`; the R9/R9a adaptations of
 §1.2 assert `STATE_ROLLBACK` + the flag false on every superseded blob. `host/signerd/src/tpm.rs`: the two L-03 tests.
 `owner/owner-cli`: `the_json_boundary_only_the_attested_bytes_are_read`,
-`card_keys_mismatch_and_a_substituted_recovery_key_in_the_status`. `fuzz/tests/replay.rs`: dispatch seeds **S21** (rule 2)
+`card_keys_mismatch_and_a_substituted_recovery_key_in_the_status` — the F-01 **belt** has its own assertions there
+(`recovery_key_is_attested`: the attested key passes, another key is `RECOVERY_KEY_MISMATCH`) and its end-to-end step in
+`e2e-local.sh` (`recovery-verify` with a second recovery key refused before any decryption, then the attested one verifies). `fuzz/tests/replay.rs`: dispatch seeds **S21** (rule 2)
 and **S22** (rules 3/4 and the C-R13-1 residual), the seed files regenerated (`write_seeds`: `seeds/dispatch/seed-37`,
 `seed-38` new; the `proto_decode` seeds of types 5/7/9 — `InitResponse`, `StatusResponse`, `ReportResponse` — plus
 `cross_type/seed-11` and `dispatch/seed-06` follow the v2 encodings). `fuzz/injected-defects.sh`: six R13 cases
@@ -231,7 +233,17 @@ The two scripts needed one adaptation each: with a record the tool now shows the
 after — `TPM handle lists: identical to before`): OK end to end — the R9, R9a (the anchor pins the LIVE counter), the
 rollback (`STATE_STALE` against the real counter, no auto-arm) and the R12 override sections unchanged under the new
 shell rules; the one adaptation above (`tpm_transport` under `host_unattested`).
-`fuzz/injected-defects.sh`: [INJECTED-PENDING]
+`fuzz/injected-defects.sh`: **42 of 42 injected defects caught** — the full sweep on the clean tree at `e50ae78` caught 40
+and reported 2 edits that did not apply (the two C-R7-4 cases still looked for `if !session::armed() {`, which rule 1
+turned into `armed_for(s.ops, &anchor_id(&s))`); their patterns were re-targeted, and the C-R9-C missing-proof case was
+re-targeted too (its `0,/TPM_REQUIRED/` range now hit rule 4's refusal first — it was caught, by the wrong seed); the three
+re-run on their own with the script's own helpers: caught, with the signatures their names promise (`accepted although
+the reading refuses ["NOT_ARMED"]` on JUDGE and on SIGN; `… ["TPM_REQUIRED"]` on the proof-less JUDGE). The six R13
+cases: rule 2's comparison and its raise → `STATE_ROLLBACK` mismatches (seed-36); rule 3's `INSTALL_AFTER_ANCHOR` and rule
+4's `TPM_REQUIRED` → the refusal codes differ (seed-38 = S22); rule 3's count-zero kill → seed-36; the attestation body
+without `frozen` → the model's own digest refuses the enclave's signature (seed-19). The R12 domain case at v2 → `the
+enclave's status attestation does not verify under its own identity key` (seed-00). `core/` and `enclave/rcore/src/`
+restored clean after every case. The auditor's own run of the script in a decorrelated clone is the usual belt (C-R10-7(b)).
 L-02's recipe: the digest-pinned base pulled and the snapshot instant resolved on the laptop (§1.6); the image itself is
 built on the box at the merge, with `NO_CACHE=1`, as the next ceremony's agreement builds.
 

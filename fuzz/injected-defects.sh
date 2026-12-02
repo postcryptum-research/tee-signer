@@ -87,12 +87,14 @@ case_ "F10: SIGN's two-phase check dropped (any PSBT is signed on a charged blob
   enclave/rcore/src/ops.rs 's/if lj\.psbt_hash != signer_core::sha256\(&req\.data\) \|\| lj\.seq != s\.seq \{/if false {/' 'if false {'
 case_ "C-R7-3: the session high-water mark no longer refuses an older blob" \
   enclave/rcore/src/session.rs 's/seq >= HWM\.load\(Ordering::Acquire\)/seq.saturating_add(1) > 0/' 'seq.saturating_add(1) > 0'
+# R13: the arm is `armed_for(ops, anchor)` (rule 1); the two C-R7-4 cases drop the whole check, as before
 case_ "C-R7-4: JUDGE no longer checks the boot-arm" \
-  enclave/rcore/src/ops.rs '0,/if !session::armed\(\) \{/s//if !session::armed() \&\& false {/' 'if !session::armed() && false {'
+  enclave/rcore/src/ops.rs '0,/if !session::armed_for\(s\.ops, &anchor_id\(&s\)\) \{/s//if !session::armed_for(s.ops, \&anchor_id(\&s)) \&\& false {/' 'if !session::armed_for(s.ops, &anchor_id(&s)) && false {'
 case_ "C-R7-4: SIGN no longer checks the boot-arm" \
-  enclave/rcore/src/ops.rs '/^fn sign_op/,$ s/if !session::armed\(\) \{/if !session::armed() \&\& false {/' 'if !session::armed() && false {'
+  enclave/rcore/src/ops.rs '/^fn sign_op/,$ s/if !session::armed_for\(s\.ops, &anchor_id\(&s\)\) \{/if !session::armed_for(s.ops, \&anchor_id(\&s)) \&\& false {/' 'if !session::armed_for(s.ops, &anchor_id(&s)) && false {'
+# R13: the first TPM_REQUIRED of open_full_fresh is now rule 4 (the tpm-less blob); this case targets the missing-proof site
 case_ "C-R9-C: a Fresh op without a deposited proof proceeds (TPM_REQUIRED dropped)" \
-  enclave/rcore/src/ops.rs '0,/return Err\(refuse\(Reason::TpmRequired\.into\(\)\)\);/s//return Ok((env, state));/' 'return Ok((env, state));'
+  enclave/rcore/src/ops.rs '/tpm_proof_take\(\) else \{/,/TpmRequired/ s/return Err\(refuse\(Reason::TpmRequired\.into\(\)\)\);/return Ok((env, state));/' 'return Ok((env, state));'
 case_ "C-R9-C: the counter equality dropped (any certified value is fresh)" \
   core/src/tpm_attest.rs 's/if counter != anchor\.expected \{/if false {/' 'if false {'
 case_ "REQ-r9a: the Anchor pins a value other than the live certified counter" \
