@@ -49,8 +49,11 @@ SIGN=dev ENCLAVE_KEY=$PWD/out/dev-key.pem OUT=$PWD/out/build-1 docker/build-encl
 
 What happens:
 
-1. `docker build -f docker/Dockerfile.enclave-build` creates the pinned build image: Ubuntu 22.04,
-   the Intel SGX SDK and PSW packages at `2.28.100.1` / DCAP `1.25.100.1`, Rust `1.92.0`, the crate
+1. `docker build -f docker/Dockerfile.enclave-build` creates the pinned build image: Ubuntu 22.04 **by digest**
+   (`ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb`), the Ubuntu archive read from
+   the `snapshot.ubuntu.com` instant `20261201T000000Z` (so `gcc`, `binutils` and `libc` are the same on every rebuild),
+   the SGX SDK installer checked against its recorded sha256 — R13, L-02 of the 2026-12-02 re-audit; before it the base
+   was `ubuntu:22.04` by tag — the Intel SGX SDK and PSW packages at `2.28.100.1` / DCAP `1.25.100.1`, Rust `1.92.0`, the crate
    closure fetched once with `--locked` so the build itself runs offline, `SOURCE_DATE_EPOCH` fixed.
    The image compiles the unsigned `enclave.so` and the daemon.
 2. A container signs the enclave with the key at `ENCLAVE_KEY` (generated on the spot if the file
@@ -71,6 +74,11 @@ outputs: /…/out/build-1
 
 `build+gates: FAILED` means a gate refused the build — read `build.log`; a reproduction of that is a
 report in itself.
+
+For a measurement that is to be **published** (a ceremony build, an agreement build) run with `NO_CACHE=1` in front
+(`NO_CACHE=1 SIGN=… docker/build-enclave.sh` → `docker build --no-cache`): a cached layer is an old layer, and the
+recipe's pins are only as good as the layer that applied them. The project's own agreement builds are made that way
+from R13 on; a verifier's first build has no cache to worry about.
 
 ## Compare
 
@@ -116,13 +124,14 @@ measurement, a wrong signer and an unbound quote — those refusals are part of 
 
 ## Caveats, stated
 
-- The base image is `ubuntu:22.04` by tag, not by digest. The compilers that decide the enclave's
-  bytes come from pinned Intel and Rust versions, but a future Ubuntu point release could in theory
-  move `binutils`/`gcc` and change the measurement of a *new* build. Agreement on record so far
-  (four builds, two machines, 2026-11-19) says it does not today; pinning the base image by digest is
-  an open item for the owner.
-- Intel's apt repository and SDK installer are fetched by version at image-build time. If Intel
-  removes a version, the build **fails** (nothing is silently substituted); the pinned versions are in
+- The base image is pinned by digest and the Ubuntu archive by a snapshot instant since R13 (2026-12-02, L-02 of the
+  re-audit); the measurements above were built under `ubuntu:22.04` by tag, and the agreement on record for each holds
+  for it as measured. The snapshot service is Canonical's: if it is unavailable the image build **fails** rather than
+  falling back to the live archive (the CA bundle alone is installed from the live archive first — the snapshot service
+  is https-only — and decides no byte of the enclave). The `MANIFEST` names the base digest, the snapshot instant, the
+  installer's sha256 and the versions of `gcc`, `binutils`, `libc6` and `make`.
+- Intel's apt repository and SDK installer are fetched by version at image-build time, the installer checked against
+  its recorded sha256. If Intel removes or re-publishes a version, the build **fails** (nothing is silently substituted); the pinned versions are in
   `docker/Dockerfile.enclave-build` and in every `MANIFEST`.
 - The crate closure is pinned by the lockfiles and fetched with `--locked`; a yanked crate also fails
   the build rather than changing it.

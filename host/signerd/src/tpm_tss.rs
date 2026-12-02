@@ -198,7 +198,10 @@ impl Esys {
                 Err(anyhow!("the key at the ak handle is not an ECC key"))
             } else {
                 let e = &p.publicArea.unique.ecc;
-                let (x, y) = (pad32(&e.x.buffer[..e.x.size as usize])?, pad32(&e.y.buffer[..e.y.size as usize])?);
+                let (x, y) = (
+                    pad32(crate::tpm::tpm2b_bytes(&e.x.buffer, e.x.size, "AK public x")?)?,
+                    pad32(crate::tpm::tpm2b_bytes(&e.y.buffer, e.y.size, "AK public y")?)?,
+                );
                 let mut pk = [0u8; 65];
                 pk[0] = 0x04;
                 pk[1..33].copy_from_slice(&x);
@@ -233,8 +236,10 @@ impl Esys {
         // SAFETY: as above.
         let out = unsafe {
             let n = &*name;
-            let res = <[u8; NV_NAME_LEN]>::try_from(&n.name[..n.size as usize])
-                .map_err(|_| anyhow!("NV index Name is {} bytes, expected {NV_NAME_LEN} (SHA-256 index)", n.size));
+            let res = crate::tpm::tpm2b_bytes(&n.name, n.size, "NV index Name").and_then(|b| {
+                <[u8; NV_NAME_LEN]>::try_from(b)
+                    .map_err(|_| anyhow!("NV index Name is {} bytes, expected {NV_NAME_LEN} (SHA-256 index)", n.size))
+            });
             sys::Esys_Free(nvpub as *mut c_void);
             sys::Esys_Free(name as *mut c_void);
             res
@@ -263,9 +268,11 @@ impl Esys {
         // SAFETY: as above.
         let out = unsafe {
             let d = &*data;
-            let res = <[u8; 8]>::try_from(&d.buffer[..d.size as usize])
-                .map(u64::from_be_bytes)
-                .map_err(|_| anyhow!("NV_Read returned {} bytes, expected 8", d.size));
+            let res = crate::tpm::tpm2b_bytes(&d.buffer, d.size, "NV_Read data").and_then(|b| {
+                <[u8; 8]>::try_from(b)
+                    .map(u64::from_be_bytes)
+                    .map_err(|_| anyhow!("NV_Read returned {} bytes, expected 8", d.size))
+            });
             sys::Esys_Free(data as *mut c_void);
             res
         }?;
@@ -309,17 +316,19 @@ impl Esys {
         // union member is guarded by `sigAlg`.
         let out = unsafe {
             let a = &*attest;
-            let bytes = a.attestationData[..a.size as usize].to_vec();
             let s = &*sig;
-            let res = if s.sigAlg != TPM2_ALG_ECDSA {
+            let res = if let Err(e) = crate::tpm::tpm2b_bytes(&a.attestationData, a.size, "NV_Certify attest") {
+                Err(e)
+            } else if s.sigAlg != TPM2_ALG_ECDSA {
                 Err(anyhow!("NV_Certify returned signature alg 0x{:04x}, expected ECDSA", s.sigAlg))
             } else if s.signature.ecdsa.hash != TPM2_ALG_SHA256 {
                 Err(anyhow!("NV_Certify signed with hash 0x{:04x}, expected SHA-256", s.signature.ecdsa.hash))
             } else {
                 let e = &s.signature.ecdsa;
+                let bytes = crate::tpm::tpm2b_bytes(&a.attestationData, a.size, "NV_Certify attest")?.to_vec();
                 low_s(
-                    &pad32(&e.signatureR.buffer[..e.signatureR.size as usize])?,
-                    &pad32(&e.signatureS.buffer[..e.signatureS.size as usize])?,
+                    &pad32(crate::tpm::tpm2b_bytes(&e.signatureR.buffer, e.signatureR.size, "NV_Certify r")?)?,
+                    &pad32(crate::tpm::tpm2b_bytes(&e.signatureS.buffer, e.signatureS.size, "NV_Certify s")?)?,
                 )
                 .map(|sig64| (bytes, sig64))
             };

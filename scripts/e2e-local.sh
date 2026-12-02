@@ -73,7 +73,7 @@ SDPID=$!; trap 'kill $SDPID 2>/dev/null || true' EXIT; sleep 1.5
 "${OCW[@]}" status | python3 -c "
 import json,sys;d=json.load(sys.stdin)
 assert d['tpm_bound'] is False and d['boot_armed'] is False, d
-print('  unanchored after restart:', {k:d[k] for k in ['tpm_bound','tpm_expected','boot_armed','tpm_transport']})"
+print('  unanchored after restart:', {k:d[k] for k in ['tpm_bound','tpm_expected','boot_armed']} | {'tpm_transport': d['host_unattested']['tpm_transport']})"
 "${OCW[@]}" arm --key "$S/owner.key" >/dev/null
 echo "--- the owner anchors: tpm-info + an attested certify over the owner's nonce (C-R9-D) ---"
 "$SD" tpm-info --state-dir "$S/state" --url http://127.0.0.1:7391 --out "$S/tpm-info.json"
@@ -202,4 +202,59 @@ DIG=$("$OC" status 2>/dev/null | python3 -c "import json,sys;print(json.load(sys
 "$OC" freeze >/dev/null   # the owner's resolution: re-anchor, then freeze again at once
 "${OCW[@]}" status 2>/dev/null | python3 -c "import json,sys;d=json.load(sys.stdin);assert d['boot_armed'] and d['frozen'] is True, d;print('  re-anchored and frozen again')"
 "${OCW[@]}" unfreeze --key "$S/owner.key" >/dev/null; st
-echo "e2e-local: OK (incl. REQ-r9 TPM counter, REQ-r12 override bindings)"
+echo "--- R13 (F-2026-12-02-04): with a record the tool reads ONLY the attested bytes — a relay that rewrites the display is ignored; one that touches the attested bytes, or reports no enclave state, is refused ---"
+cat > "$S/relay.py" <<'PY'
+import json, os, urllib.request, urllib.error
+from http.server import BaseHTTPRequestHandler, HTTPServer
+UP = "http://127.0.0.1:7391"; MODE = os.environ["RELAY_MODE"]
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def _fwd(self):
+        n = int(self.headers.get("Content-Length") or 0); body = self.rfile.read(n) if n else None
+        req = urllib.request.Request(UP + self.path, data=body, method=self.command)
+        for k in ("Authorization", "Content-Type"):
+            if self.headers.get(k): req.add_header(k, self.headers[k])
+        try:
+            with urllib.request.urlopen(req) as r: code, data, ct = r.status, r.read(), r.headers.get("Content-Type", "application/json")
+        except urllib.error.HTTPError as e: code, data, ct = e.code, e.read(), e.headers.get("Content-Type", "application/json")
+        if self.path == "/v1/status" and code == 200:
+            d = json.loads(data)
+            if MODE == "spoof":   # root rewrites what the owner would read, the attested bytes untouched
+                d["mandate_hash"] = "bb" * 32; d["frozen"] = not d.get("frozen", False); d["ops"] = 999; d["seq"] = 999
+                d["pending"] = None; d["tpm_bound"] = not d.get("tpm_bound", False); d["policy_digest"] = "00" * 32
+            elif MODE == "tamper":  # one nibble of the attested bytes
+                h = d["attested_hex"]; d["attested_hex"] = h[:40] + ("0" if h[40] != "0" else "1") + h[41:]
+            elif MODE == "uninit":  # the daemon says it has no enclave state at all
+                d = {"enclave": "nosgx", "initialised": False, "installed": True, "mandate_hash": d["mandate_hash"], "ops": 999, "seq": 999, "nonce": 999}
+            data = json.dumps(d).encode()
+        self.send_response(code); self.send_header("Content-Type", ct); self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
+    do_GET = _fwd; do_POST = _fwd
+HTTPServer(("127.0.0.1", 7392), H).serve_forever()
+PY
+relay() { RELAY_MODE=$1 python3 "$S/relay.py" & RPID=$!; sleep 0.8; }
+unrelay() { kill $RPID 2>/dev/null || true; wait $RPID 2>/dev/null || true; }
+REAL=$("${OCW[@]}" status 2>/dev/null)
+relay spoof
+SPOOFED=$(SIGNERD_URL=http://127.0.0.1:7392 "${OCW[@]}" status 2>/dev/null)
+python3 -c "
+import json,sys;a=json.loads(sys.argv[1]);b=json.loads(sys.argv[2])
+for k in ['mandate_hash','frozen','ops','seq','pending','tpm_bound','policy_digest']: assert a[k]==b[k], (k,a[k],b[k])
+assert b['mandate_hash']!='bb'*32 and 'host_unattested' in b
+print('  the display the relay rewrote is not read: mandate_hash, frozen, ops, seq, pending, tpm_bound, policy_digest all as attested')" "$REAL" "$SPOOFED"
+unrelay
+relay tamper
+if out=$(SIGNERD_URL=http://127.0.0.1:7392 "${OCW[@]}" status 2>&1); then echo "UNEXPECTED: a tampered attestation was shown: $out"; exit 1; fi
+case "$out" in *STATUS_UNATTESTED*) echo "  tampered attested bytes: STATUS_UNATTESTED";; *) echo "UNEXPECTED: $out"; exit 1;; esac
+unrelay
+relay uninit
+cp "$S/wallet.json" "$S/wallet.json.pre-uninit"
+if out=$(SIGNERD_URL=http://127.0.0.1:7392 "${OCW[@]}" status 2>&1); then echo "UNEXPECTED: initialised:false was shown: $out"; exit 1; fi
+case "$out" in *STATUS_UNATTESTED*"initialised:false"*) echo "  initialised:false with a record: refused, not believed";; *) echo "UNEXPECTED: $out"; exit 1;; esac
+if cmp -s "$S/wallet.json" "$S/wallet.json.pre-uninit"; then echo "  the record is untouched"; else echo "UNEXPECTED: the record changed"; exit 1; fi
+unrelay
+echo "--- R13 (F-2026-12-02-01): recovery-verify with a key other than the one the enclave attested at init is refused before any decryption ---"
+"$OC" keygen --out "$S/recovery2.key" --role recovery >/dev/null
+if out=$("$OC" recovery-verify --wallet "$S/wallet.json" --recovery-key "$S/recovery2.key" 2>&1); then echo "UNEXPECTED: $out"; exit 1; fi
+case "$out" in *RECOVERY_KEY_MISMATCH*) echo "  refused: RECOVERY_KEY_MISMATCH";; *) echo "UNEXPECTED: $out"; exit 1;; esac
+"$OC" recovery-verify --wallet "$S/wallet.json" --recovery-key "$S/recovery.key" | tail -1
+echo "e2e-local: OK (incl. REQ-r9 TPM counter, REQ-r12 override bindings, R13 attested-only status and the attested keys)"

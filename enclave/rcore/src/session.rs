@@ -11,6 +11,20 @@ static SESSION_LO: AtomicU64 = AtomicU64::new(0);
 static SESSION_HI: AtomicU64 = AtomicU64::new(0);
 static CHALLENGE: [AtomicU64; 4] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
 static HWM: AtomicU64 = AtomicU64::new(0);
+/// R13 (F-2026-12-02-02 rule 2, L-01): the highest operation count this load has sealed or opened — raised by
+/// every op that opens a blob and seals (`HEADERS` included); a blob below it is `STATE_ROLLBACK`. The `seq`
+/// mark above stays for the signing-specific invariant (C-R7-3); this one sees every operation.
+static HWM_OPS: AtomicU64 = AtomicU64::new(0);
+/// R13 (rules 3 and 4): this load has verified a counter proof of an anchored lineage. From then on a keys-only
+/// `INSTALL` is `INSTALL_AFTER_ANCHOR` and a tpm-less blob is `TPM_REQUIRED` on every proof-gated op.
+static ANCHORED_SEEN: AtomicBool = AtomicBool::new(false);
+/// R13 (rule 1): the arm is bound to the blob it was granted on — its operation count and its anchor identity
+/// (`TpmAnchor::identity_digest`, zeros for none). A blob is armed only at or past that count AND under that
+/// anchor; the arm never leaks from one lineage to another.
+#[cfg(not(feature = "auto-arm"))]
+static ARMED_AT_OPS: AtomicU64 = AtomicU64::new(0);
+#[cfg(not(feature = "auto-arm"))]
+static ARMED_AT_ANCHOR: [AtomicU64; 4] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
 #[cfg(not(feature = "auto-arm"))]
 static ARMED: AtomicBool = AtomicBool::new(false);
 
@@ -20,9 +34,13 @@ static ARMED: AtomicBool = AtomicBool::new(false);
 static TPM_NONCE: [AtomicU64; 4] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
 static TPM_NONCE_LIVE: AtomicBool = AtomicBool::new(false);
 /// Proof storage: `MAX_ATTEST_LEN` (512) + 64 bytes of signature, as 72 little-endian words.
-static TPM_PROOF: [AtomicU64; 72] = [const { AtomicU64::new(0) }; 72];
+static TPM_PROOF: [AtomicU64; 73] = [const { AtomicU64::new(0) }; 73];
 /// The most a deposited proof may be: the 72 words (`MAX_ATTEST_LEN` 512 + the 64-byte signature).
-const TPM_PROOF_MAX: usize = 576;
+/// L-06 (R13): the largest proof `TpmProof::decode` accepts — the 4-byte length prefix, an attest of
+/// `tpm_attest::MAX_ATTEST_LEN` (512) and the 64-byte signature; 580 bytes, 73 words. Before R13 the slot was 576
+/// bytes: an attest of 509–512 bytes decoded but could not be deposited (`TPM_NONCE`), a size-dependent refusal no
+/// vector covered. The `slot_sizes` test pins the sum.
+const TPM_PROOF_MAX: usize = 580;
 static TPM_PROOF_LEN: AtomicU64 = AtomicU64::new(0);
 static TPM_PROOF_PRESENT: AtomicBool = AtomicBool::new(false);
 static TPM_LAST_FRESH: AtomicBool = AtomicBool::new(false);
@@ -80,24 +98,40 @@ pub fn challenge() -> [u8; 32] {
 
 /// Whether the owner has approved this load. False after every load until a valid `Arm`
 /// (pause build); the `auto-arm` build compiles the pause out and is always armed (C-R7-8).
+/// R13 rule 1: is a blob with this operation count and this anchor identity covered by the arm this load holds?
 #[cfg(not(feature = "auto-arm"))]
-pub fn armed() -> bool {
+pub fn armed_for(ops: u64, anchor: &[u8; 32]) -> bool {
     ensure();
-    ARMED.load(Ordering::Acquire)
+    if !ARMED.load(Ordering::Acquire) || ops < ARMED_AT_OPS.load(Ordering::Acquire) {
+        return false;
+    }
+    let mut at = [0u8; 32];
+    for (chunk, w) in at.chunks_exact_mut(8).zip(ARMED_AT_ANCHOR.iter()) {
+        chunk.copy_from_slice(&w.load(Ordering::Relaxed).to_le_bytes());
+    }
+    at == *anchor
 }
+/// `auto-arm` build (REQ-r7 §2.6, dev-signed only, its own MRENCLAVE): every blob is armed; the pause and its
+/// binding are compiled out.
 #[cfg(feature = "auto-arm")]
-pub const fn armed() -> bool {
+pub const fn armed_for(_ops: u64, _anchor: &[u8; 32]) -> bool {
     true
 }
 
 /// Record the owner's approval of this load (after `State::apply_arm` accepted the message).
+/// R13 rule 1: grant the arm on the blob with this operation count and anchor identity (the sealed blob of an
+/// accepted `Arm`/`Anchor`, the opened blob of a fresh counter proof, the keys-only blob of `INIT`).
 #[cfg(not(feature = "auto-arm"))]
-pub fn arm() {
+pub fn arm_at(ops: u64, anchor: &[u8; 32]) {
     ensure();
+    ARMED_AT_OPS.store(ops, Ordering::Relaxed);
+    for (w, chunk) in ARMED_AT_ANCHOR.iter().zip(anchor.chunks_exact(8)) {
+        w.store(word(chunk), Ordering::Relaxed);
+    }
     ARMED.store(true, Ordering::Release);
 }
 #[cfg(feature = "auto-arm")]
-pub fn arm() {}
+pub fn arm_at(_ops: u64, _anchor: &[u8; 32]) {}
 
 /// Refuse an input state whose sequence is below what this session already produced.
 pub fn check_seq(seq: u64) -> bool {
@@ -111,6 +145,25 @@ pub fn check_seq(seq: u64) -> bool {
 pub fn raise(seq: u64) {
     ensure();
     HWM.fetch_max(seq, Ordering::AcqRel);
+}
+/// R13 rule 2: a blob at or past the operation mark may be worked on; one below it is a rollback.
+pub fn check_ops(ops: u64) -> bool {
+    ensure();
+    ops >= HWM_OPS.load(Ordering::Acquire)
+}
+/// R13 rule 2: ratchet the operation mark to a blob this load sealed or opened (never lowered).
+pub fn raise_ops(ops: u64) {
+    ensure();
+    HWM_OPS.fetch_max(ops, Ordering::AcqRel);
+}
+/// R13 rules 3/4: a counter proof of an anchored lineage verified in this load.
+pub fn note_anchored() {
+    ensure();
+    ANCHORED_SEEN.store(true, Ordering::Release);
+}
+pub fn anchored_seen() -> bool {
+    ensure();
+    ANCHORED_SEEN.load(Ordering::Acquire)
 }
 
 /// REQ-r9: issue the nonce for the next blob-reading call. Random, in-enclave, single-use: a new
@@ -142,7 +195,7 @@ pub fn tpm_proof_store(bytes: &[u8]) -> bool {
     if !TPM_NONCE_LIVE.load(Ordering::Acquire) || bytes.len() > TPM_PROOF_MAX {
         return false;
     }
-    // the proof as 72 words, the last one zero-padded; words beyond the proof are zero (the length is kept)
+    // the proof as 73 words, the last one zero-padded; words beyond the proof are zero (the length is kept)
     let mut chunks = bytes.chunks(8);
     for w in TPM_PROOF.iter() {
         let mut word_bytes = [0u8; 8];
@@ -194,9 +247,74 @@ pub fn tpm_last_fresh() -> bool {
 pub fn reset() {
     INIT.store(false, Ordering::Release);
     HWM.store(0, Ordering::Release);
+    HWM_OPS.store(0, Ordering::Release);
+    ANCHORED_SEEN.store(false, Ordering::Release);
     #[cfg(not(feature = "auto-arm"))]
-    ARMED.store(false, Ordering::Release);
+    {
+        ARMED.store(false, Ordering::Release);
+        ARMED_AT_OPS.store(0, Ordering::Release);
+        for w in ARMED_AT_ANCHOR.iter() {
+            w.store(0, Ordering::Release);
+        }
+    }
     TPM_NONCE_LIVE.store(false, Ordering::Release);
     TPM_PROOF_PRESENT.store(false, Ordering::Release);
     TPM_LAST_FRESH.store(false, Ordering::Release);
+}
+
+/// R13 rule 1, the belt's own vectors: the arm is a (count, anchor) pair, not a flag. Reachable from the ops only
+/// behind the operation mark and the tpm-less refusal, so it is tested here directly.
+#[cfg(all(test, not(feature = "auto-arm")))]
+mod arm_binding {
+    use super::*;
+
+    #[test]
+    fn an_arm_covers_its_blob_and_later_ones_under_the_same_anchor_only() {
+        reset();
+        let a = [0x11u8; 32];
+        let b = [0x22u8; 32];
+        assert!(!armed_for(0, &[0; 32]), "a fresh load is unarmed for every blob");
+        arm_at(7, &a);
+        assert!(armed_for(7, &a) && armed_for(8, &a) && armed_for(u64::MAX, &a), "at or past the count, same anchor");
+        assert!(!armed_for(6, &a), "a blob behind the count the arm was granted on is not armed");
+        assert!(!armed_for(7, &b) && !armed_for(9, &b), "another anchor identity is not armed");
+        assert!(!armed_for(9, &[0; 32]), "an unanchored blob is not armed by an arm granted on an anchored one");
+        arm_at(3, &[0; 32]);
+        assert!(armed_for(3, &[0; 32]) && !armed_for(3, &a), "a later grant replaces the binding");
+        reset();
+        assert!(!armed_for(3, &[0; 32]), "a reset drops the arm");
+    }
+
+    #[test]
+    fn the_operation_mark_ratchets_and_the_anchor_flag_is_sticky_until_reset() {
+        reset();
+        assert!(check_ops(0) && check_ops(5));
+        raise_ops(5);
+        assert!(!check_ops(4) && check_ops(5) && check_ops(6));
+        raise_ops(2);
+        assert!(!check_ops(4), "never lowered");
+        assert!(!anchored_seen());
+        note_anchored();
+        assert!(anchored_seen());
+        reset();
+        assert!(check_ops(0) && !anchored_seen());
+    }
+}
+
+#[cfg(test)]
+mod slot_sizes {
+    use super::*;
+
+    /// L-06: the slot is exactly as large as the largest proof the decoder accepts, and the words cover it.
+    #[test]
+    fn the_proof_slot_matches_the_decoder_bound() {
+        let largest =
+            4usize.checked_add(signer_core::tpm_attest::MAX_ATTEST_LEN).and_then(|n| n.checked_add(64)).expect("fits");
+        assert_eq!(TPM_PROOF_MAX, largest, "4 + MAX_ATTEST_LEN + 64");
+        assert!(TPM_PROOF.len().checked_mul(8).expect("fits") >= TPM_PROOF_MAX, "the words cover the slot");
+        assert!(
+            TPM_PROOF.len().checked_sub(1).and_then(|n| n.checked_mul(8)).expect("fits") < TPM_PROOF_MAX,
+            "no spare word"
+        );
+    }
 }

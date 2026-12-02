@@ -223,7 +223,15 @@ fn judge_checks(
             }
             OutputClass::Trusted { dest, amount } => {
                 all_out = add(all_out, *amount).map_err(|r| (r, false))?;
-                let label = m.destinations.trusted.get(*dest).map(|d| d.label.clone()).unwrap_or_default();
+                // R13 (F-2026-12-02-03): the index comes from the classification of the very mandate judged here
+                // (the shell activates the pending mandate before it classifies); out of range is a refusal, never
+                // an empty label that would charge nothing
+                let label = m
+                    .destinations
+                    .trusted
+                    .get(*dest)
+                    .map(|d| d.label.clone())
+                    .ok_or_else(|| no(Reason::TrustedIndex))?;
                 match trusted.iter_mut().find(|(l, _)| *l == label) {
                     Some((_, v)) => *v = add(*v, *amount).map_err(|r| (r, false))?,
                     None => trusted.push((label, *amount)),

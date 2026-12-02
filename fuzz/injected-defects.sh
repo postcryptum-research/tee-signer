@@ -87,12 +87,14 @@ case_ "F10: SIGN's two-phase check dropped (any PSBT is signed on a charged blob
   enclave/rcore/src/ops.rs 's/if lj\.psbt_hash != signer_core::sha256\(&req\.data\) \|\| lj\.seq != s\.seq \{/if false {/' 'if false {'
 case_ "C-R7-3: the session high-water mark no longer refuses an older blob" \
   enclave/rcore/src/session.rs 's/seq >= HWM\.load\(Ordering::Acquire\)/seq.saturating_add(1) > 0/' 'seq.saturating_add(1) > 0'
+# R13: the arm is `armed_for(ops, anchor)` (rule 1); the two C-R7-4 cases drop the whole check, as before
 case_ "C-R7-4: JUDGE no longer checks the boot-arm" \
-  enclave/rcore/src/ops.rs '0,/if !session::armed\(\) \{/s//if !session::armed() \&\& false {/' 'if !session::armed() && false {'
+  enclave/rcore/src/ops.rs '0,/if !session::armed_for\(s\.ops, &anchor_id\(&s\)\) \{/s//if !session::armed_for(s.ops, \&anchor_id(\&s)) \&\& false {/' 'if !session::armed_for(s.ops, &anchor_id(&s)) && false {'
 case_ "C-R7-4: SIGN no longer checks the boot-arm" \
-  enclave/rcore/src/ops.rs '/^fn sign_op/,$ s/if !session::armed\(\) \{/if !session::armed() \&\& false {/' 'if !session::armed() && false {'
+  enclave/rcore/src/ops.rs '/^fn sign_op/,$ s/if !session::armed_for\(s\.ops, &anchor_id\(&s\)\) \{/if !session::armed_for(s.ops, \&anchor_id(\&s)) \&\& false {/' 'if !session::armed_for(s.ops, &anchor_id(&s)) && false {'
+# R13: the first TPM_REQUIRED of open_full_fresh is now rule 4 (the tpm-less blob); this case targets the missing-proof site
 case_ "C-R9-C: a Fresh op without a deposited proof proceeds (TPM_REQUIRED dropped)" \
-  enclave/rcore/src/ops.rs '0,/return Err\(refuse\(Reason::TpmRequired\.into\(\)\)\);/s//return Ok((env, state));/' 'return Ok((env, state));'
+  enclave/rcore/src/ops.rs '/tpm_proof_take\(\) else \{/,/TpmRequired/ s/return Err\(refuse\(Reason::TpmRequired\.into\(\)\)\);/return Ok((env, state));/' 'return Ok((env, state));'
 case_ "C-R9-C: the counter equality dropped (any certified value is fresh)" \
   core/src/tpm_attest.rs 's/if counter != anchor\.expected \{/if false {/' 'if false {'
 case_ "REQ-r9a: the Anchor pins a value other than the live certified counter" \
@@ -112,7 +114,25 @@ case_ "R12: the policy check dropped (a reverted policy passes the override)" \
 case_ "R12: the ops comparison dropped (ARM_OPS_BEHIND never fires)" \
   core/src/state.rs 's/Self::behind\(ops_seen, self\.ops, Reason::ArmOpsBehind\)$/Self::behind(0, self.ops, Reason::ArmOpsBehind)/' 'Self::behind(0, self.ops, Reason::ArmOpsBehind)'
 case_ "R12 C-R12-4: the status attestation signs the wrong bytes (the digest domain collapsed onto the receipt's)" \
-  core/src/proto.rs 's#pub const STATUS_ATTEST_DOMAIN: &str = "tee-signer/status-attest/v1";#pub const STATUS_ATTEST_DOMAIN: \&str = "tee-signer/receipt/v1";#' 'pub const STATUS_ATTEST_DOMAIN: &str = "tee-signer/receipt/v1";'
+  core/src/proto.rs 's#pub const STATUS_ATTEST_DOMAIN: &str = "tee-signer/status-attest/v2";#pub const STATUS_ATTEST_DOMAIN: \&str = "tee-signer/receipt/v1";#' 'pub const STATUS_ATTEST_DOMAIN: &str = "tee-signer/receipt/v1";'
+
+# --- R13 (the re-audit of 2026-12-02): the shell's four rules against the keys-only re-INSTALL (F-02) and the status
+# attestation over the WHOLE response (F-04). Rule 1 (the arm bound to count and anchor) is shadowed from outside by
+# rules 2 and 4 and by every verified proof re-arming, so its vectors are the session.rs unit tests, not a gate case;
+# the F-03 ordering (activation before classification) has its vector in the rcore replay test (a due pending mandate
+# is not reachable from the dispatch seeds). The dispatch seeds S19/S20 reach every refusal below. ---
+case_ "R13 rule 2 (F-2026-12-02-02 (d), L-01): the operation mark no longer refuses an older blob" \
+  enclave/rcore/src/session.rs 's/ops >= HWM_OPS\.load\(Ordering::Acquire\)/ops.saturating_add(1) > 0/' 'ops.saturating_add(1) > 0'
+case_ "R13 rule 2: the operation mark no longer rises at the seal (a FREEZE or a tightening leaves the mark behind)" \
+  enclave/rcore/src/ops.rs 's/^(\s+)session::raise_ops\(s\.ops\);$/\1let _ = s.ops;/' 'let _ = s.ops;'
+case_ "R13 rule 3 (F-2026-12-02-02 (a)): INSTALL no longer refused in a load that worked on an anchored lineage" \
+  enclave/rcore/src/ops.rs 's/^    if session::anchored_seen\(\) \{$/    if session::anchored_seen() \&\& false {/' 'if session::anchored_seen() && false {'
+case_ "R13 rule 3, the second kill: INSTALL's count-zero check against the mark dropped" \
+  enclave/rcore/src/ops.rs 's/if !session::check_ops\(0\) \{/if !session::check_ops(0) \&\& false {/' 'if !session::check_ops(0) && false {'
+case_ "R13 rule 4 (F-2026-12-02-02 (b)): a tpm-less blob opens for free in a load that verified an anchored lineage" \
+  enclave/rcore/src/ops.rs 's/^        if session::anchored_seen\(\) \{$/        if false \&\& session::anchored_seen() {/' 'if false && session::anchored_seen() {'
+case_ "R13 F-2026-12-02-04: the status attestation signs a subset again (the frozen flag left out of the body)" \
+  core/src/proto.rs 's/^(\s+)\.bool\(self\.frozen\)$/\1.bool(false)/' '.bool(false)'
 
 echo "== core/ and enclave/rcore/src/ restored: $([ -z "$(git status --porcelain core/ enclave/rcore/src/)" ] && echo clean || echo 'DIRTY — check git status')"
 [ "$rc" = 0 ] && echo "== every injected defect was caught" || echo "== rc=$rc (1 = a defect was NOT caught; 3 = an edit did not apply)"

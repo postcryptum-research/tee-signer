@@ -7,8 +7,20 @@
 # generated config; signing happens in a `docker run` with the key mounted read-only (a dev key
 # for the T2 demo, labeled; a release key is a ceremony). MRENCLAVE covers pages and config only,
 # so signing elsewhere yields the identical measurement.
-FROM ubuntu:22.04
+# R13 L-02 (2026-12-02): the base is pinned by DIGEST (the `22.04` tag of 2026-12-02, index digest), the Ubuntu archive
+# is read from a dated SNAPSHOT, and the SDK installer is checked by sha256 — so the compilers and linker that decide
+# the enclave's bytes (gcc, binutils, libc) are the same on every rebuild, and nothing is silently substituted:
+# a moved tag, a point release or a changed installer FAILS the build. Rebuild with `NO_CACHE=1 docker/build-enclave.sh`
+# for a measurement that is to be published: a cached layer is an old layer.
+FROM ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb
 ENV DEBIAN_FRONTEND=noninteractive SOURCE_DATE_EPOCH=1700000000 LC_ALL=C.UTF-8
+# The CA store first, from the live archive (the snapshot service is https-only and the base image carries no CA
+# bundle; ca-certificates decides no byte of the enclave). Then the archive at a fixed instant (snapshot.ubuntu.com):
+# every later apt-get resolves against that instant, so gcc, binutils and libc are the same on every rebuild.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+ARG UBUNTU_SNAPSHOT=20261201T000000Z
+RUN sed -i "s|http://archive.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}|g; s|http://security.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}|g" /etc/apt/sources.list && \
+    echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99snapshot
 # libtss2-dev + pkg-config: the daemon's `tss` TPM transport (REQ-r9, host side only — nothing of
 # libtss2 enters the enclave; gate 5 proves the measurement is unchanged by this line).
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -37,8 +49,11 @@ RUN mkdir -p /etc/apt/keyrings && \
         libsgx-dcap-quote-verify-dev=1.25.100.1-jammy1 \
         libsgx-dcap-default-qpl=1.25.100.1-jammy1 \
     && rm -rf /var/lib/apt/lists/*
-# SGX SDK 2.28, matching the cluster's PSW.
+# SGX SDK 2.28, matching the cluster's PSW; the installer is checked against its sha256 (recorded 2026-12-02) before
+# it runs — Intel re-publishing under the same name fails the build instead of changing the measurement (L-02).
+ARG SGX_SDK_SHA256=1f15a19c8f7674348546c235459fd090f2fcc91cb476a135158a734f83f03cad
 RUN curl -fsSL https://download.01.org/intel-sgx/sgx-linux/2.28/distro/ubuntu22.04-server/sgx_linux_x64_sdk_2.28.100.1.bin -o /tmp/sgx_sdk.bin && \
+    echo "${SGX_SDK_SHA256}  /tmp/sgx_sdk.bin" | sha256sum -c - && \
     chmod +x /tmp/sgx_sdk.bin && echo yes | /tmp/sgx_sdk.bin --prefix=/opt/intel && rm /tmp/sgx_sdk.bin
 # Rust, pinned to the exact toolchain the dev host uses (rust-toolchain pin lives here, not in $HOME).
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
@@ -63,5 +78,7 @@ RUN bash -o pipefail -c 'source /opt/intel/sgxsdk/environment && cd /src/host/si
 COPY docker/dcap-quote-helper.c /src/docker/dcap-quote-helper.c
 RUN gcc -O2 -Wall -o /src/host/dcap-quote-helper /src/docker/dcap-quote-helper.c -ldl
 # Manifest of everything that decides the measurement.
-RUN bash -c 'cd /src && { echo "image: tee-signer-build"; echo "ubuntu: $(. /etc/os-release && echo $VERSION)"; echo "gcc: $(gcc --version | head -1)"; echo "rust: $(rustc --version)"; dpkg -l | grep -E "^ii  libsgx" | awk "{print \$2\" \"\$3}"; echo "sdk: $(cat /opt/intel/sgxsdk/version.txt 2>/dev/null || echo 2.28.100.1)"; echo "signerd features: sgx,tss"; dpkg -l | grep -E "^ii  libtss2-dev" | awk "{print \$2\" \"\$3}"; echo "SOURCE_DATE_EPOCH: $SOURCE_DATE_EPOCH"; } > /src/MANIFEST'
+# R13 L-02: the manifest names the base digest, the archive snapshot, the SDK installer's sha256 and the versions of
+# every toolchain package that decides the bytes (gcc, g++, binutils, libc6, make) — a second builder compares these first.
+RUN bash -c 'cd /src && { echo "image: tee-signer-build"; echo "base: ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb"; echo "apt snapshot: ${UBUNTU_SNAPSHOT}"; echo "ubuntu: $(. /etc/os-release && echo $VERSION)"; echo "gcc: $(gcc --version | head -1)"; echo "rust: $(rustc --version)"; dpkg -l | grep -E "^ii  (gcc|g\\+\\+|binutils|libc6|make|python3|openssl):?[a-z0-9]* " | awk "{print \$2\" \"\$3}"; dpkg -l | grep -E "^ii  libsgx" | awk "{print \$2\" \"\$3}"; echo "sdk: $(cat /opt/intel/sgxsdk/version.txt 2>/dev/null || echo 2.28.100.1)"; echo "sdk installer sha256: ${SGX_SDK_SHA256}"; echo "signerd features: sgx,tss"; dpkg -l | grep -E "^ii  libtss2-dev" | awk "{print \$2\" \"\$3}"; echo "SOURCE_DATE_EPOCH: $SOURCE_DATE_EPOCH"; } > /src/MANIFEST'
 WORKDIR /src/enclave

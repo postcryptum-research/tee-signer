@@ -216,6 +216,9 @@ fn proto_seeds() -> Vec<(u8, Vec<u8>)> {
         tpm_last_fresh: true,
         ops: 0,
         policy_digest: [0; 32],
+        owner_pk: h.keys.owner.pk,
+        recovery_pk: h.keys.recovery.pk,
+        pending_owner_pk: None,
         attest_sig: [0; 64],
     };
     vec![
@@ -972,6 +975,55 @@ fn dispatch_seeds() -> Vec<Vec<u8>> {
             st(STATUS, 0),
             st(INSTALL, 0),
             judge_payout,
+        ],
+    ));
+    // S21 R13 rule 2 (F-2026-12-02-02 (d), L-01): the operation mark — the predecessor of a FREEZE at the same seq is
+    // STATE_ROLLBACK on JUDGE and on HEADERS (the seq mark alone let it through), the frozen predecessor of an Unfreeze
+    // likewise; FREEZE checks no mark (the emergency stop is accepted on any blob) and seals; a header batch raises the
+    // mark to a count it does not advance, so its predecessor still passes (the stated header-replay residual)
+    v.push(script(
+        0,
+        &[
+            judge_payout, // [s0, j1]: seq 1, one operation
+            sign_last,
+            st(FREEZE, 0),                  // [.., f2]: one more operation, seq unchanged
+            [JUDGE, 4, 1, 0, 0, 0, 0, 0],   // j1 (one back): STATE_ROLLBACK
+            [HEADERS, 0, 1, 0, 0, 1, 0, 0], // headers on j1: STATE_ROLLBACK
+            [FREEZE, 0, 1, 0, 0, 0, 0, 0],  // FREEZE on j1: accepted, sealed at the mark → [.., f3]
+            apply(5, 0, 0, 0),              // Unfreeze on f3 → [.., u4]
+            [JUDGE, 4, 1, 0, 0, 0, 0, 0],   // f3: STATE_ROLLBACK (the mark before the frozen flag)
+            headers(2, 0, 0),               // on u4 → [.., h5]: the count unchanged, the mark where it is
+            [JUDGE, 4, 1, 0, 0, 0, 0, 0],   // u4: at the mark — judged → [.., j6]
+            sign_last,
+            [JUDGE, 4, 2, 0, 0, 0, 0, 0], // h5: seq behind the session now (the seq mark, first)
+        ],
+    ));
+    // S22 R13 rules 3/4 (F-2026-12-02-02 (a), (b)) and the stated residual C-R13-1: INSTALL, then the keys-only blob on
+    // INSTALL again is STATE_ROLLBACK (the mark is 1); the owner anchors; now the keys-only blob on INSTALL is
+    // INSTALL_AFTER_ANCHOR and every Fresh op on the unanchored predecessor is TPM_REQUIRED (the deposit is not consumed);
+    // a reload forgets — the keys-only INSTALL is accepted into an unarmed lineage (NOT_ARMED on JUDGE) until a fresh
+    // proof on the anchored blob arms the load and re-closes the door
+    v.push(script(
+        1,
+        &[
+            st(INSTALL, 0),                 // [k0, i1]: the mark at 1
+            [INSTALL, 0, 1, 0, 0, 0, 0, 0], // k0 again: STATE_ROLLBACK (rule 3's second kill)
+            apply(8, 0, 0, 0),              // Anchor on i1 → [.., a2]
+            [INSTALL, 0, 2, 0, 0, 0, 0, 0], // k0: INSTALL_AFTER_ANCHOR
+            [JUDGE, 4, 1, 0, 0, 0, 0, 0],   // i1, unanchored: TPM_REQUIRED (rule 4)
+            [HEADERS, 0, 1, 0, 0, 1, 0, 0], // i1: TPM_REQUIRED
+            [FREEZE, 0, 1, 0, 0, 0, 0, 0],  // i1: TPM_REQUIRED
+            [JUDGE, 4, 0, 0, 0, 0, 0, 0],   // a2 with an honest proof → [.., j3]
+            st(RELOAD, 0),
+            [INSTALL, 0, 3, 0, 0, 0, 0, 0], // k0 in a fresh process: accepted into an unarmed lineage → [.., i4]
+            st(STATUS, 0),                  // boot_armed false, tpm_bound false
+            judge_payout,                   // on i4: NOT_ARMED (the PAUSE build's bound, C-R13-1)
+            st(NONCE, 0),
+            [PROOF, 0, 0, 0, 0, 0, 0, 0],   // an honest proof for j3's expectation
+            [JUDGE, 4, 1, 0, 0, 0, 0, 0],   // j3: the proof arms the load for the anchored lineage → [.., j5]
+            [INSTALL, 0, 5, 0, 0, 0, 0, 0], // k0: INSTALL_AFTER_ANCHOR again
+            [JUDGE, 4, 1, 0, 0, 0, 0, 0],   // i4: TPM_REQUIRED (rule 4) — the reinstalled lineage is dead in this load
+            sign_last,                      // on j5
         ],
     ));
     v

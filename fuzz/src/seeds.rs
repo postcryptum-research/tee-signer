@@ -245,6 +245,8 @@ fn build() -> Honest {
         fingerprint: wallet.account.fingerprint,
         identity_pk,
         tier: "T0-fuzz".into(),
+        owner_pk: keys.owner.pk,
+        recovery_pk: keys.recovery.pk,
     };
     let card_sig = sign_digest_secp(&secp, &identity_sk, &card.digest());
 

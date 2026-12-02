@@ -37,6 +37,9 @@ const OID_YK_SERIAL: &str = "1.3.6.1.4.1.41482.3.7";
 const OID_YK_POLICY: &str = "1.3.6.1.4.1.41482.3.8";
 const OID_YK_FORM_FACTOR: &str = "1.3.6.1.4.1.41482.3.9";
 const MAX_CHAIN: usize = 8;
+/// R13 I-02: the smallest RSA modulus accepted for a chain signature. Every Yubico attestation link is RSA-2048;
+/// a weaker issuer key in a chain that still verifies is a forged chain, not a Yubico one.
+const MIN_RSA_BITS: usize = 2048;
 
 /// What the verified attestation says about the key.
 #[derive(Debug, serde::Serialize)]
@@ -132,14 +135,19 @@ fn pinned() -> Result<(Certificate, Vec<Certificate>)> {
     Ok((roots.remove(0), pem_certs(YUBICO_INTERMEDIATES_PEM)?))
 }
 
-/// Walk from `leaf` to `root` through `pool`, verifying every signature; returns the subjects.
+/// Walk from `leaf` to `root` through `pool`, verifying every signature; returns the subjects. R13 I-02: a CA's
+/// `pathLenConstraint` is honoured — it bounds the number of CA certificates BELOW it in the chain (RFC 5280
+/// §4.2.1.9), so an intermediate constrained to 0 cannot issue another intermediate, however valid its signature.
 fn build_chain(leaf: &Certificate, pool: &[&Certificate], root: &Certificate) -> Result<Vec<String>> {
     let root_subject = root.tbs_certificate().subject().to_der()?;
     let mut names = vec![leaf.tbs_certificate().subject().to_string()];
     let mut cur = leaf;
+    // the CA certificates below the one being examined (the leaf is not a CA; each intermediate adds one)
+    let mut cas_below: usize = 0;
     for _ in 0..MAX_CHAIN {
         let issuer_name = cur.tbs_certificate().issuer().to_der()?;
         if issuer_name == root_subject {
+            check_path_len(root, cas_below)?;
             verify_signature(cur, root)?;
             names.push(root.tbs_certificate().subject().to_string());
             return Ok(names);
@@ -157,20 +165,46 @@ fn build_chain(leaf: &Certificate, pool: &[&Certificate], root: &Certificate) ->
         if !is_ca(issuer) {
             bail!("REFUSED: {} is not a CA certificate", issuer.tbs_certificate().subject());
         }
+        check_path_len(issuer, cas_below)?;
         verify_signature(cur, issuer)?;
         names.push(issuer.tbs_certificate().subject().to_string());
         cur = issuer;
+        cas_below = cas_below.checked_add(1).ok_or_else(|| anyhow!("chain depth overflow"))?;
     }
     bail!("REFUSED: attestation chain longer than {MAX_CHAIN}")
 }
 
-/// `cert` is signed by `issuer`'s key: RSA PKCS#1 v1.5 over SHA-256 of the TBS bytes.
+/// R13 I-02: `ca` may have at most `pathLenConstraint` CA certificates below it.
+fn check_path_len(ca: &Certificate, cas_below: usize) -> Result<()> {
+    if let Some(max) = basic_constraints(ca).and_then(|bc| bc.path_len_constraint) {
+        if cas_below > usize::from(max) {
+            bail!(
+                "REFUSED: {} allows {max} CA certificate(s) below it, the chain has {cas_below}",
+                ca.tbs_certificate().subject()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// `cert` is signed by `issuer`'s key: RSA PKCS#1 v1.5 over SHA-256 of the TBS bytes. R13 I-01: the algorithm
+/// named INSIDE the signed TBS must be the one on the outside (RFC 5280 §4.1.2.3) — the outer field is unsigned
+/// and could otherwise name an algorithm the issuer never used. R13 I-02: the issuer's RSA modulus is at least
+/// `MIN_RSA_BITS`.
 fn verify_signature(cert: &Certificate, issuer: &Certificate) -> Result<()> {
     use rsa::pkcs8::DecodePublicKey;
+    use rsa::traits::PublicKeyParts;
     let subject = cert.tbs_certificate().subject().to_string();
     if cert.signature_algorithm().oid.to_string() != OID_SHA256_WITH_RSA {
         bail!(
             "REFUSED: {subject}: signature algorithm {} is not sha256WithRSAEncryption",
+            cert.signature_algorithm().oid
+        );
+    }
+    if cert.tbs_certificate().signature().oid != cert.signature_algorithm().oid {
+        bail!(
+            "REFUSED: {subject}: the signed (inner) signature algorithm {} differs from the outer {}",
+            cert.tbs_certificate().signature().oid,
             cert.signature_algorithm().oid
         );
     }
@@ -179,6 +213,13 @@ fn verify_signature(cert: &Certificate, issuer: &Certificate) -> Result<()> {
     let spki = issuer.tbs_certificate().subject_public_key_info().to_der()?;
     let pk = rsa::RsaPublicKey::from_public_key_der(&spki)
         .map_err(|e| anyhow!("{}: issuer key: {e}", issuer.tbs_certificate().subject()))?;
+    let bits = pk.n().bits();
+    if bits < MIN_RSA_BITS {
+        bail!(
+            "REFUSED: {}: an RSA-{bits} issuer key; the attestation chain is RSA-{MIN_RSA_BITS} or stronger",
+            issuer.tbs_certificate().subject()
+        );
+    }
     let vk = rsa::pkcs1v15::VerifyingKey::<Sha256>::new(pk);
     let sig = rsa::pkcs1v15::Signature::try_from(sig).map_err(|e| anyhow!("{subject}: signature: {e}"))?;
     vk.verify(&tbs, &sig).map_err(|_| {
@@ -186,11 +227,12 @@ fn verify_signature(cert: &Certificate, issuer: &Certificate) -> Result<()> {
     })
 }
 
+fn basic_constraints(cert: &Certificate) -> Option<x509_cert::ext::pkix::BasicConstraints> {
+    ext(cert, OID_BASIC_CONSTRAINTS).and_then(|v| x509_cert::ext::pkix::BasicConstraints::from_der(v).ok())
+}
+
 fn is_ca(cert: &Certificate) -> bool {
-    ext(cert, OID_BASIC_CONSTRAINTS)
-        .and_then(|v| x509_cert::ext::pkix::BasicConstraints::from_der(v).ok())
-        .map(|bc| bc.ca)
-        .unwrap_or(false)
+    basic_constraints(cert).map(|bc| bc.ca).unwrap_or(false)
 }
 
 fn ext<'a>(cert: &'a Certificate, oid: &str) -> Option<&'a [u8]> {

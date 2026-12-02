@@ -1090,7 +1090,7 @@ struct Signerd {
 
 impl Signerd {
     fn get(&self, path: &str) -> Result<serde_json::Value> {
-        let v: serde_json::Value = match &self.offline {
+        let mut v: serde_json::Value = match &self.offline {
             Some(st) if path == "/v1/status" => st.clone(),
             Some(_) => bail!("no tunnel: {path} is not in the status file; this step needs the live daemon's answer carried as a file"),
             None => {
@@ -1106,14 +1106,17 @@ impl Signerd {
         if path == "/v1/status" {
             match &self.record {
                 Some(rec) => {
-                    // REQ-r12 §2.8: nothing from a status is shown, recorded or compared before the enclave's
-                    // identity-key attestation over it verifies — the daemon that relayed it is root's
+                    // REQ-r12 §2.8, R13 (F-2026-12-02-04): nothing from a status is shown, recorded or compared
+                    // before the enclave's identity-key attestation over it verifies — and what is shown, recorded
+                    // and compared is ONLY what was decoded from the attested bytes the daemon relayed; the JSON
+                    // fields beside them are root's prose and are not read from here on
                     let w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(rec)?)
                         .with_context(|| format!("reading {}", rec.display()))?;
-                    verify_status_attestation(&v, &w.identity_pk)?;
-                    if let Err(e) = note_status(rec, &v) {
+                    let attested = verify_status_attestation(&v, &w.identity_pk)?;
+                    if let Err(e) = note_status(rec, &attested) {
                         eprintln!("warning: could not update the record {}: {e}", rec.display());
                     }
+                    v = attested;
                 }
                 None => {
                     if v["initialised"].as_bool() == Some(true) {
@@ -1176,6 +1179,21 @@ struct AttestRecord {
 fn note_status(path: &Path, st: &serde_json::Value) -> Result<()> {
     let mut w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(path)?)?;
     let before = serde_json::to_string(&w)?;
+    // R13 (F-2026-12-02-04): an attested status that says "no mandate installed" against a record that holds a
+    // policy or has seen operations is an alarm, not a reason to touch the record — a keys-only blob is loaded
+    // where an installed wallet lived (a re-INSTALL lineage, F-2026-12-02-02, or a state file from before the
+    // install). Before R13 the daemon's `initialised:false` skipped the signature and raised the counts.
+    if st["installed"].as_bool() != Some(true) {
+        if w.policy.is_some() || w.last_seen_ops.unwrap_or(0) > 0 || w.last_seen_seq.unwrap_or(0) > 0 {
+            eprintln!(
+                "ALARM: the enclave attests NO installed mandate (a keys-only state) while your record holds {} and counts (ops {}, seq {}) — a wallet re-initialised or re-installed without you, or a state file from before the install; nothing in the record is updated; do not arm or anchor; tell the auditor",
+                if w.policy.is_some() { "a policy" } else { "no policy" },
+                w.last_seen_ops.unwrap_or(0),
+                w.last_seen_seq.unwrap_or(0)
+            );
+        }
+        return Ok(());
+    }
     if let Some(seq) = st["seq"].as_u64() {
         if seq > w.last_seen_seq.unwrap_or(0) {
             w.last_seen_seq = Some(seq);
@@ -1454,7 +1472,19 @@ fn reconcile_policy(w: &mut WalletRecord, st: &serde_json::Value) -> Vec<String>
     let obs_pending_owner = st["pending_owner"].as_u64().and_then(|h| u32::try_from(h).ok());
     let obs_tpm = st["tpm_bound"].as_bool().unwrap_or(false);
     let obs_digest = st["policy_digest"].as_str().unwrap_or("").to_string();
+    let obs_owner = st["owner_pk"].as_str().unwrap_or("").to_lowercase();
+    let obs_recovery = st["recovery_pk"].as_str().unwrap_or("").to_lowercase();
     let mut diffs = Vec::new();
+    // R13 (F-2026-12-02-01/04): the keys are in the attested status. The recovery key never changes for a wallet's
+    // life; a difference is a substitution, whatever else agrees. (The owner key is compared below, where the
+    // rotation this tool authorized is known.)
+    if !obs_recovery.is_empty() && obs_recovery != w.recovery_pk.to_lowercase() {
+        diffs.push(format!(
+            "recovery key: the enclave holds {}…, the key attested at init was {}… — a SUBSTITUTED recovery key; never legitimate",
+            &obs_recovery[..obs_recovery.len().min(16)],
+            &w.recovery_pk[..w.recovery_pk.len().min(16)]
+        ));
+    }
     // an accepted change of a compared field in this pass: the digest is expected to move with it, and the
     // "invisible field" check below is only for a digest that moved while every compared field stood still
     let mut visible_change = false;
@@ -1468,6 +1498,9 @@ fn reconcile_policy(w: &mut WalletRecord, st: &serde_json::Value) -> Vec<String>
             obs_tpm,
             &obs_digest,
         );
+        if !diffs.is_empty() {
+            return diffs; // a substituted key is never adopted as the first observation
+        }
         if !obs_frozen && obs_pending.is_none() && obs_pending_owner.is_none() && !obs_tpm {
             // a record from before R12, or a wallet whose install this tool did not record: adopt the enclave's first
             // policy only when nothing has happened yet that a revert could hide behind (no freeze, nothing pending, no
@@ -1591,12 +1624,27 @@ fn reconcile_policy(w: &mut WalletRecord, st: &serde_json::Value) -> Vec<String>
             diffs.push("tpm_bound: you anchored this wallet to a TPM, the enclave holds NO binding — a REVERT of the anti-rollback counter (C-R12-2)".to_string());
         }
     }
-    // a recovery (no pending step) changes the owner key invisibly to the status; this tool knows what it did
-    if diffs.is_empty() && p.digest != obs_digest && !visible_change {
-        if let Some(newpk) = p.authorized_owner_pk.clone() {
-            w.owner_pk = newpk;
+    // R13: the owner key is attested in the status — a recovery (no pending step) or a rotation shows here; only
+    // the key this tool itself rotated or recovered to is adopted, anything else is a change the owner did not sign
+    if !obs_owner.is_empty() && obs_owner != w.owner_pk.to_lowercase() {
+        if p.authorized_owner_pk.as_deref().map(str::to_lowercase) == Some(obs_owner.clone()) {
+            w.owner_pk = obs_owner.clone();
             p.authorized_owner_pk = None;
-        } else if !p.digest.is_empty() {
+            visible_change = true;
+        } else {
+            diffs.push(format!(
+                "owner key: the enclave holds {}…, your record {}… — a rotation or recovery you did not sign",
+                &obs_owner[..obs_owner.len().min(16)],
+                &w.owner_pk[..w.owner_pk.len().min(16)]
+            ));
+        }
+    }
+    // the belt: a digest that moved while every compared field stood still (the fields above cover every part of
+    // the digest since R13, and the boundary check already recomputed it — this line is for a tool that lags)
+    if diffs.is_empty() && p.digest != obs_digest && !visible_change {
+        if p.digest.is_empty() {
+            // nothing to compare against yet
+        } else {
             diffs.push(format!(
                 "policy digest: the record expects {}…, the enclave holds {}… although every visible field agrees — an invisible field changed (a key?); accept only after investigating",
                 &p.digest[..p.digest.len().min(16)],
@@ -1630,51 +1678,138 @@ fn WalletRecord_policy_fresh(
     }
 }
 
-/// REQ-r12 §2.8: verify the enclave's identity-key attestation over a relayed status. The daemon is root's;
-/// what it relays is believed only under this signature. A status before `init` carries none and is passed
-/// through (nothing in it is a policy); an initialised status without a valid signature is `STATUS_UNATTESTED`.
-fn verify_status_attestation(st: &serde_json::Value, identity_pk_hex: &str) -> Result<()> {
-    if st["initialised"].as_bool() == Some(false) {
-        return Ok(());
-    }
+/// REQ-r12 §2.8, R13 (F-2026-12-02-04): the one door a relayed status passes when a record exists. The daemon is
+/// root's; the only thing it relays that is believed is `attested_hex` — the enclave's encoded `StatusResponse`.
+/// It is decoded, its signature verified under the record's identity key over the WHOLE structure
+/// (`status-attest/v2`), its identity key compared with the record's, and its policy digest recomputed from its
+/// own fields (`STATUS_DIGEST_MISMATCH` if the enclave does not add up). What comes back is a JSON value built
+/// from the decoded structure alone — the same field names the daemon uses, so every display, record update and
+/// comparison downstream reads attested data without knowing it; the daemon's own fields are not read. The
+/// daemon's host facts (`enclave`, `tpm_transport`, `persist_error`) ride along under `host_unattested`.
+/// No attested bytes at all — the daemon says it has no enclave state, or predates R13 — is `STATUS_UNATTESTED`
+/// too: with a record there is no status this tool shows unverified (before R13 `initialised:false` skipped the
+/// signature and raised the record; the second model's H-1).
+fn verify_status_attestation(st: &serde_json::Value, identity_pk_hex: &str) -> Result<serde_json::Value> {
     let fail = |what: &str| {
-        anyhow!("STATUS_UNATTESTED: {what} — the status the server returned does not carry a valid attestation by the enclave's identity key; nothing in it is shown or trusted")
+        anyhow!("STATUS_UNATTESTED: {what} — the status the server returned does not carry a valid attestation by the enclave's identity key; nothing in it is shown, recorded or trusted (a lying or outdated daemon, or a lost state file?)")
     };
+    let Some(hexs) = st["attested_hex"].as_str() else {
+        return Err(if st["initialised"].as_bool() == Some(false) {
+            fail("the daemon reports no enclave state at all (initialised:false) while your record names a wallet — a withheld or lost state file, or a daemon starting over")
+        } else {
+            fail("no attested_hex in the status (a daemon before R13?)")
+        });
+    };
+    let raw = hex::decode(hexs).map_err(|_| fail("attested_hex is not hex"))?;
+    let r = signer_core::proto::StatusResponse::decode(&raw)
+        .map_err(|_| fail("the attested bytes do not decode as a status (an enclave before R13, or garbage)"))?;
     let pk = hex::decode(identity_pk_hex).map_err(|_| fail("record identity_pk"))?;
     let pk: [u8; 33] = pk.as_slice().try_into().map_err(|_| fail("record identity_pk length"))?;
-    let h32 = |k: &str| -> Result<[u8; 32]> {
-        hex::decode(st[k].as_str().ok_or_else(|| fail(&format!("missing {k}")))?)
-            .map_err(|_| fail(&format!("{k} hex")))?
-            .as_slice()
-            .try_into()
-            .map_err(|_| fail(&format!("{k} length")))
-    };
-    let policy_digest = h32("policy_digest")?;
-    let boot_challenge = h32("boot_challenge")?;
-    let session: [u8; 16] = hex::decode(st["session_id"].as_str().ok_or_else(|| fail("missing session_id"))?)
-        .map_err(|_| fail("session_id hex"))?
-        .as_slice()
-        .try_into()
-        .map_err(|_| fail("session_id length"))?;
-    let sig: [u8; 64] =
-        hex::decode(st["attest_sig"].as_str().ok_or_else(|| fail("missing attest_sig (an enclave before R12?)"))?)
-            .map_err(|_| fail("attest_sig hex"))?
-            .as_slice()
-            .try_into()
-            .map_err(|_| fail("attest_sig length"))?;
-    let digest = signer_core::proto::status_attest_digest(
-        &policy_digest,
-        json_u64(&st["ops"], "status ops")?,
-        json_u64(&st["seq"], "status seq")?,
-        json_u64(&st["nonce"], "status nonce")?,
-        &session,
-        &boot_challenge,
-        st["tpm_bound"].as_bool().unwrap_or(false),
-        json_u64(&st["tpm_expected"], "status tpm_expected")?,
-    );
     let secp = bitcoin::secp256k1::Secp256k1::verification_only();
-    if !signer_core::sign::verify_digest_secp(&secp, &pk, &digest, &sig) {
-        return Err(fail("signature does not verify"));
+    if !signer_core::sign::verify_digest_secp(&secp, &pk, &r.attest_digest(), &r.attest_sig) {
+        return Err(fail("the signature over the attested bytes does not verify under your record's identity key"));
+    }
+    if r.identity_pk != pk {
+        return Err(fail("the attested status names another identity key than your record"));
+    }
+    if r.installed {
+        let recomputed = signer_core::state::policy_digest_parts(
+            &r.mandate_hash,
+            r.frozen,
+            r.pending,
+            r.pending_owner.and_then(|h| r.pending_owner_pk.map(|pk| (pk, h))),
+            &r.owner_pk,
+            &r.recovery_pk,
+            r.tpm_bound,
+        );
+        if recomputed != r.policy_digest {
+            bail!("STATUS_DIGEST_MISMATCH: the policy digest recomputed from the attested fields ({}…) is not the digest the enclave attests ({}…) — an enclave or a relay that does not add up; nothing is shown, recorded or compared; tell the auditor",
+                &hex::encode(recomputed)[..16], &hex::encode(r.policy_digest)[..16]);
+        }
+    }
+    Ok(attested_value(&r, st))
+}
+
+/// The JSON the rest of this tool reads, built from the decoded attested status alone (the field names are the
+/// daemon's, so scripts and the FAQ's examples keep working). `attested_hex` is carried for a later re-check.
+fn attested_value(r: &signer_core::proto::StatusResponse, daemon: &serde_json::Value) -> serde_json::Value {
+    let mut best = r.best_hash;
+    best.reverse();
+    serde_json::json!({
+        "initialised": true,
+        "installed": r.installed,
+        "tier": r.tier.as_str(),
+        "mrenclave": hex::encode(r.mrenclave),
+        "session_id": hex::encode(r.session_id),
+        "network": r.network,
+        "xpub": Xpub::decode(&r.xpub).map(|x| x.to_string()).unwrap_or_default(),
+        "fingerprint": hex::encode(r.fingerprint),
+        "identity_pk": hex::encode(r.identity_pk),
+        "nonce": r.nonce,
+        "seq": r.seq,
+        "frozen": r.frozen,
+        "armed": r.armed,
+        "chain_frozen": r.chain_frozen,
+        "best_height": r.best_height,
+        "best_hash": hex::encode(best),
+        "window_start": r.window_start,
+        "window_outflow": r.window_outflow,
+        "window_unlisted": r.window_unlisted,
+        "window_fees": r.window_fees,
+        "mandate_hash": hex::encode(r.mandate_hash),
+        "pending": r.pending.map(|(h, a)| serde_json::json!([hex::encode(h), a])),
+        "pending_owner": r.pending_owner,
+        "pending_owner_pk": r.pending_owner_pk.map(hex::encode),
+        "clock_label": r.clock_label.as_str(),
+        "boot_armed": r.boot_armed,
+        "boot_challenge": hex::encode(r.boot_challenge),
+        "auto_arm": r.auto_arm,
+        "tpm_bound": r.tpm_bound,
+        "tpm_expected": r.tpm_expected,
+        "tpm_last_fresh": r.tpm_last_fresh,
+        "ops": r.ops,
+        "policy_digest": hex::encode(r.policy_digest),
+        "owner_pk": hex::encode(r.owner_pk),
+        "recovery_pk": hex::encode(r.recovery_pk),
+        "attest_sig": hex::encode(r.attest_sig),
+        "attested_hex": daemon["attested_hex"].clone(),
+        "host_unattested": {
+            "enclave": daemon["enclave"].clone(),
+            "tpm_transport": daemon["tpm_transport"].clone(),
+            "persist_error": daemon["persist_error"].clone(),
+        },
+    })
+}
+
+/// R13 (F-2026-12-02-01): the attested card must name the keys THIS tool holds and sent — the owner key it
+/// derived from the owner's locator, the recovery public key the owner typed or gave as a file — never a value
+/// echoed back by the host. A difference means the server substituted a key at `INIT`: the recovery blob is then
+/// readable by whoever holds the substituted key, and the wallet is not recorded.
+fn check_card_keys(card: &IdentityCard, sent_owner: &[u8; 65], sent_recovery_hex: &str) -> Result<()> {
+    let sent_recovery = hex::decode(sent_recovery_hex.trim()).map_err(|_| anyhow!("--recovery-pk is not hex"))?;
+    if card.owner_pk != *sent_owner || card.recovery_pk[..] != sent_recovery[..] {
+        bail!(
+            "CARD_KEYS_MISMATCH: the enclave's attested identity card names owner {}… and recovery {}…, but this tool sent owner {}… and recovery {}… — the server substituted a key at init; do NOT fund this wallet; nothing was recorded; tell the auditor",
+            hex::encode(&card.owner_pk[1..9]),
+            hex::encode(&card.recovery_pk[1..9]),
+            hex::encode(&sent_owner[1..9]),
+            hex::encode(sent_recovery.get(1..9).unwrap_or(&[]))
+        );
+    }
+    Ok(())
+}
+
+/// R13 (F-2026-12-02-01, the belt): the recovery key the owner holds must be the one the enclave attested at
+/// `INIT`. A recovery blob that decrypts under the owner's key proves nothing by itself — whoever held the
+/// substituted key could decrypt the enclave's blob and re-encrypt the same seed to the owner's real key; the
+/// attested card says which key the enclave actually used.
+fn recovery_key_is_attested(card: &IdentityCard, held_pk: &[u8; 65]) -> Result<()> {
+    if card.recovery_pk != *held_pk {
+        bail!(
+            "RECOVERY_KEY_MISMATCH: the recovery key you hold ({}…) is not the one the enclave attested at init ({}…) — a blob that decrypts under your key was re-encrypted by someone who held the attested key; do NOT fund this wallet; tell the auditor",
+            hex::encode(&held_pk[1..9]),
+            hex::encode(&card.recovery_pk[1..9])
+        );
     }
     Ok(())
 }
@@ -2324,7 +2459,9 @@ fn main() -> Result<()> {
                 )?,
             };
             let card_hex = r["card_hex"].as_str().unwrap_or("").to_string();
-            let card = IdentityCard::decode(&hex::decode(&card_hex)?).map_err(|_| anyhow!("card"))?;
+            let card = IdentityCard::decode(&hex::decode(&card_hex)?).map_err(|_| {
+                anyhow!("the identity card does not decode as a v2 card (R13: the card names both keys) — an enclave before R13 returned a v1 card; a new measurement is a new wallet: do not record this one")
+            })?;
             let identity_pk = hex::decode(r["identity_pk"].as_str().unwrap_or(""))?;
             let card_sig = <[u8; 64]>::try_from(hex::decode(r["card_sig_hex"].as_str().unwrap_or(""))?.as_slice())
                 .map_err(|_| anyhow!("card sig"))?;
@@ -2339,6 +2476,9 @@ fn main() -> Result<()> {
             {
                 bail!("identity card does not name the returned wallet — do not fund this wallet");
             }
+            // R13 (F-2026-12-02-01): the card names the keys the enclave bound; they must be the ones THIS tool
+            // holds and sent — compared before anything is recorded or printed as a wallet
+            check_card_keys(&card, &opk, recovery_pk)?;
             let mut rec = WalletRecord {
                 network: network.clone(),
                 xpub: r["xpub"].as_str().unwrap_or("").into(),
@@ -2356,8 +2496,9 @@ fn main() -> Result<()> {
                 mrenclave: hex::encode(card.mrenclave),
                 tier: card.tier.clone(),
                 recovery_blob_hex: r["recovery_blob_hex"].as_str().unwrap_or("").into(),
-                owner_pk: owner_pk.clone(),
-                recovery_pk: recovery_pk.clone(),
+                // the ATTESTED keys (equal to the sent ones, checked above), normalised hex
+                owner_pk: hex::encode(card.owner_pk),
+                recovery_pk: hex::encode(card.recovery_pk),
                 last_seen_seq: Some(0),
                 rollback_acceptances: None,
                 owner_pin_hint: None,
@@ -2880,6 +3021,15 @@ fn main() -> Result<()> {
         Cmd::RecoveryVerify { wallet, recovery_key, print_mnemonic } => {
             let w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(wallet)?)?;
             let rkey = open_key(recovery_key)?;
+            // R13 (F-2026-12-02-01 step 3): the key in hand is the key the enclave attested — checked against the
+            // signed card in the record, before the blob is even looked at
+            let card = IdentityCard::decode(&hex::decode(&w.card_hex)?).map_err(|_| {
+                anyhow!("the record's identity card does not decode as a v2 card (R13) — a wallet from before R13; a new measurement is a new wallet")
+            })?;
+            recovery_key_is_attested(&card, &rkey.pk)?;
+            if hex::encode(card.recovery_pk) != w.recovery_pk.to_lowercase() {
+                bail!("the record's recovery_pk is not the card's — the record was edited; restore it from the attested card");
+            }
             let fp =
                 <[u8; 4]>::try_from(hex::decode(&w.fingerprint)?.as_slice()).map_err(|_| anyhow!("fingerprint"))?;
             let xpub = Xpub::from_str(&w.xpub)?.encode();
@@ -3109,7 +3259,9 @@ fn attest_record(
     };
     let quote_bytes = hex::decode(r["quote_hex"].as_str().ok_or_else(|| anyhow!("quote_hex"))?)?;
     let card_bytes = hex::decode(r["card_hex"].as_str().ok_or_else(|| anyhow!("card_hex"))?)?;
-    let card = IdentityCard::decode(&card_bytes).map_err(|_| anyhow!("card decode"))?;
+    let card = IdentityCard::decode(&card_bytes).map_err(|_| {
+        anyhow!("the enclave's card does not decode as a v2 identity card (R13) — an enclave before R13; a new measurement is a new wallet")
+    })?;
     println!("quote: {} bytes via {}", quote_bytes.len(), r["quoted_via"].as_str().unwrap_or("?"));
 
     // 1. chain + collateral (Intel PCS v4) + expiry
@@ -3666,5 +3818,267 @@ mod reconcile_tests {
         let mut w = record(None);
         assert!(reconcile_policy(&mut w, &serde_json::json!({ "installed": false })).is_empty());
         assert!(w.policy.is_none());
+    }
+}
+
+/// R13 vectors on the owner's machine. F-2026-12-02-04 (High, the second model's H-1) — the two reproducers committed
+/// before the fix, INVERTED: the display the host rewrote is not read, the attested bytes are; a status without
+/// attested bytes is refused and the record untouched. Plus the JSON-boundary negative tests of REQ-r13 §4.5 and
+/// the key vectors of §1 (`CARD_KEYS_MISMATCH`, the recovery-key belt).
+#[cfg(test)]
+mod reaudit_r13 {
+    use super::*;
+    use signer_core::proto::StatusResponse;
+
+    fn identity() -> (bitcoin::secp256k1::SecretKey, [u8; 33], String) {
+        let secp = bitcoin::secp256k1::Secp256k1::new();
+        let sk = bitcoin::secp256k1::SecretKey::from_slice(&[0x71u8; 32]).unwrap();
+        let pk = bitcoin::secp256k1::PublicKey::from_secret_key(&secp, &sk).serialize();
+        (sk, pk, hex::encode(pk))
+    }
+
+    const OWNER: [u8; 65] = [0x04; 65];
+    const RECOVERY: [u8; 65] = [0x05; 65];
+
+    /// An attested status of a blob holding `mandate` (frozen or not), signed by the identity key — the digest
+    /// recomputed the way the enclave does, so the boundary check agrees.
+    fn attested(mandate: [u8; 32], frozen: bool, ops: u64, seq: u64, nonce: u64, installed: bool) -> StatusResponse {
+        let (sk, pk, _) = identity();
+        let secp = bitcoin::secp256k1::Secp256k1::new();
+        let policy_digest = if installed {
+            signer_core::state::policy_digest_parts(&mandate, frozen, None, None, &OWNER, &RECOVERY, false)
+        } else {
+            [0; 32]
+        };
+        let mut r = StatusResponse {
+            installed,
+            tier: "T0-nosgx".into(),
+            mrenclave: [0; 32],
+            session_id: [0x11; 16],
+            network: 3,
+            xpub: [0; 78],
+            fingerprint: [1, 2, 3, 4],
+            identity_pk: pk,
+            nonce,
+            seq,
+            frozen,
+            armed: true,
+            chain_frozen: false,
+            best_height: 120,
+            best_hash: [9; 32],
+            window_start: 100,
+            window_outflow: 0,
+            window_unlisted: 0,
+            window_fees: 0,
+            mandate_hash: if installed { mandate } else { [0; 32] },
+            pending: None,
+            pending_owner: None,
+            clock_label: String::new(),
+            boot_armed: true,
+            boot_challenge: [0x22; 32],
+            auto_arm: false,
+            tpm_bound: false,
+            tpm_expected: 0,
+            tpm_last_fresh: false,
+            ops,
+            policy_digest,
+            owner_pk: OWNER,
+            recovery_pk: RECOVERY,
+            pending_owner_pk: None,
+            attest_sig: [0; 64],
+        };
+        r.attest_sig = signer_core::sign::sign_digest_secp(&secp, &sk, &r.attest_digest());
+        r
+    }
+
+    /// The daemon's JSON: the attested bytes beside DISPLAY fields the host may have rewritten.
+    fn daemon_json(r: &StatusResponse, shown_mandate: &str, shown_frozen: bool) -> serde_json::Value {
+        serde_json::json!({
+            "enclave": "nosgx", "initialised": true, "installed": r.installed, "mandate_hash": shown_mandate, "frozen": shown_frozen,
+            "pending": ["ff".repeat(32), 999], "pending_owner": 777, "tpm_bound": !r.tpm_bound,
+            "tpm_expected": 55, "ops": r.ops.wrapping_add(100), "seq": r.seq.wrapping_add(100), "nonce": r.nonce.wrapping_add(100),
+            "boot_armed": !r.boot_armed, "session_id": hex::encode(r.session_id), "boot_challenge": hex::encode(r.boot_challenge),
+            "policy_digest": "00".repeat(32), "owner_pk": "04".repeat(65), "recovery_pk": "04".repeat(65),
+            "attest_sig": hex::encode(r.attest_sig), "attested_hex": hex::encode(r.encode()),
+            "tpm_transport": "software:/tmp/x", "persist_error": serde_json::Value::Null
+        })
+    }
+
+    fn record_file(policy: Option<PolicyRecord>, last_ops: u64, last_seq: u64) -> std::path::PathBuf {
+        let (_, _, pk_hex) = identity();
+        let v = serde_json::json!({
+            "network": "regtest", "xpub": "tpub", "fingerprint": "01020304", "identity_pk": pk_hex, "enclave_id": "bb",
+            "card_hex": "", "card_sig_hex": "", "mrenclave": "", "tier": "T0-nosgx", "recovery_blob_hex": "",
+            "owner_pk": hex::encode(OWNER), "recovery_pk": hex::encode(RECOVERY),
+            "last_seen_seq": last_seq, "last_seen_ops": last_ops, "last_seen_nonce": 3,
+            "policy": policy.map(|p| serde_json::to_value(p).unwrap())
+        });
+        let dir = std::env::temp_dir().join(format!(
+            "tee-signer-r13-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("wallet.json");
+        std::fs::write(&p, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+        p
+    }
+
+    fn read(path: &Path) -> WalletRecord {
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    /// F-04, inverted: the host shows the NEW mandate over the attested bytes of the OLD blob. The tool reads the
+    /// attested bytes: the override sees the revert and refuses; nothing binds the old digest as the owner's.
+    #[test]
+    fn finding_2026_12_02_04_spoofed_display_is_not_read_the_revert_is_seen() {
+        let (_, _, pk_hex) = identity();
+        let old = attested([0xaa; 32], false, 7, 1, 3, true);
+        let new_hash = hex::encode([0xbb; 32]);
+        let st = verify_status_attestation(&daemon_json(&old, &new_hash, true), &pk_hex).expect("verifies");
+        assert_eq!(st["mandate_hash"], hex::encode([0xaa; 32]), "the attested mandate, not the shown one");
+        assert_eq!(st["frozen"], false);
+        assert_eq!(st["ops"], 7);
+        assert!(st["pending"].is_null() && st["pending_owner"].is_null());
+        assert_eq!(st["policy_digest"], hex::encode(old.policy_digest));
+        // the record: the owner installed bb (signed by this tool, observed installed: policy of record bb)
+        let p = PolicyRecord {
+            mandate_hash: new_hash.clone(),
+            digest: hex::encode(signer_core::state::policy_digest_parts(
+                &[0xbb; 32],
+                false,
+                None,
+                None,
+                &OWNER,
+                &RECOVERY,
+                false,
+            )),
+            ..PolicyRecord::default()
+        };
+        let path = record_file(Some(p), 7, 1);
+        let mut w = read(&path);
+        let e = override_check(&mut w, &path, &st, false, &None, "arm").err().expect("refused").to_string();
+        assert!(e.contains("REFUSED to arm: the policy the enclave holds is not the one your record expects"), "{e}");
+        let w = read(&path);
+        assert_eq!(w.policy.as_ref().unwrap().mandate_hash, new_hash, "the record still expects bb");
+        // --accept-policy must name the ATTESTED digest, never the shown one
+        let mut w = read(&path);
+        let e =
+            override_check(&mut w, &path, &st, true, &Some("00".repeat(32)), "arm").err().expect("refused").to_string();
+        assert!(e.contains("is not the digest the enclave attests"), "{e}");
+    }
+
+    /// F-04b, inverted: `initialised:false` with a record is a refusal, not a bypass; the record is untouched.
+    #[test]
+    fn finding_2026_12_02_04b_uninitialised_or_unattested_status_is_refused_and_the_record_untouched() {
+        let (_, _, pk_hex) = identity();
+        let path = record_file(Some(PolicyRecord { mandate_hash: "aa".into(), ..PolicyRecord::default() }), 7, 1);
+        let before = std::fs::read_to_string(&path).unwrap();
+        let st = serde_json::json!({
+            "initialised": false, "installed": true, "attest_sig": "not a signature",
+            "mandate_hash": "aa", "frozen": false, "ops": 99, "seq": 99, "nonce": 99
+        });
+        let e = verify_status_attestation(&st, &pk_hex).unwrap_err().to_string();
+        assert!(e.starts_with("STATUS_UNATTESTED") && e.contains("initialised:false"), "{e}");
+        // a status without attested bytes at all (a daemon before R13)
+        let e = verify_status_attestation(&serde_json::json!({"initialised": true, "ops": 99}), &pk_hex)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("no attested_hex"), "{e}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "nothing reached the record");
+        // a genuinely attested keys-only status against a record with history: an alarm line, no update
+        let keys_only = attested([0; 32], false, 0, 0, 0, false);
+        let v = verify_status_attestation(&daemon_json(&keys_only, "aa", false), &pk_hex).expect("verifies");
+        assert_eq!(v["installed"], false);
+        note_status(&path, &v).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "an uninstalled status updates nothing");
+    }
+
+    /// §4.5: every displayed field altered in the JSON with the attested bytes intact is ignored; the attested
+    /// bytes altered are STATUS_UNATTESTED; the attested identity key must be the record's.
+    #[test]
+    fn the_json_boundary_only_the_attested_bytes_are_read() {
+        let (_, _, pk_hex) = identity();
+        let r = attested([0xaa; 32], true, 12, 4, 6, true);
+        let v = verify_status_attestation(&daemon_json(&r, "deadbeef", false), &pk_hex).unwrap();
+        for (k, want) in [
+            ("mandate_hash", serde_json::json!(hex::encode([0xaa; 32]))),
+            ("frozen", serde_json::json!(true)),
+            ("pending", serde_json::Value::Null),
+            ("pending_owner", serde_json::Value::Null),
+            ("tpm_bound", serde_json::json!(false)),
+            ("tpm_expected", serde_json::json!(0)),
+            ("ops", serde_json::json!(12)),
+            ("seq", serde_json::json!(4)),
+            ("nonce", serde_json::json!(6)),
+            ("boot_armed", serde_json::json!(true)),
+            ("policy_digest", serde_json::json!(hex::encode(r.policy_digest))),
+            ("owner_pk", serde_json::json!(hex::encode(OWNER))),
+            ("recovery_pk", serde_json::json!(hex::encode(RECOVERY))),
+        ] {
+            assert_eq!(v[k], want, "{k}: the attested value, not the daemon's");
+        }
+        assert_eq!(v["host_unattested"]["tpm_transport"], "software:/tmp/x", "host facts ride along, labeled");
+        // the attested bytes tampered (one byte of the body): unattested
+        let mut j = daemon_json(&r, "aa", false);
+        let mut raw = r.encode();
+        raw[40] ^= 1;
+        j["attested_hex"] = serde_json::json!(hex::encode(&raw));
+        assert!(verify_status_attestation(&j, &pk_hex).unwrap_err().to_string().contains("does not verify"));
+        // the signature replaced by another key's
+        let other = bitcoin::secp256k1::SecretKey::from_slice(&[0x72u8; 32]).unwrap();
+        let mut forged = r.clone();
+        forged.attest_sig =
+            signer_core::sign::sign_digest_secp(&bitcoin::secp256k1::Secp256k1::new(), &other, &forged.attest_digest());
+        j["attested_hex"] = serde_json::json!(hex::encode(forged.encode()));
+        assert!(verify_status_attestation(&j, &pk_hex).unwrap_err().to_string().contains("does not verify"));
+        // a status whose own fields do not add up to its digest (a lagging or lying enclave build)
+        let mut bad = r.clone();
+        bad.policy_digest[0] ^= 1;
+        let (sk, _, _) = identity();
+        bad.attest_sig =
+            signer_core::sign::sign_digest_secp(&bitcoin::secp256k1::Secp256k1::new(), &sk, &bad.attest_digest());
+        j["attested_hex"] = serde_json::json!(hex::encode(bad.encode()));
+        assert!(verify_status_attestation(&j, &pk_hex).unwrap_err().to_string().starts_with("STATUS_DIGEST_MISMATCH"));
+    }
+
+    /// §1: the attested keys are compared with the ones this tool holds and sent; a substituted recovery key seen
+    /// in the status is a difference the record never adopts.
+    #[test]
+    fn card_keys_mismatch_and_a_substituted_recovery_key_in_the_status() {
+        let card = IdentityCard {
+            mrenclave: [0; 32],
+            network: 3,
+            xpub: [0; 78],
+            fingerprint: [1, 2, 3, 4],
+            identity_pk: [2; 33],
+            tier: "T0-nosgx".into(),
+            owner_pk: OWNER,
+            recovery_pk: RECOVERY,
+        };
+        assert!(check_card_keys(&card, &OWNER, &hex::encode(RECOVERY)).is_ok());
+        assert!(check_card_keys(&card, &OWNER, &hex::encode(RECOVERY).to_uppercase()).is_ok(), "case-insensitive hex");
+        let e = check_card_keys(&card, &OWNER, &hex::encode([0x06u8; 65])).unwrap_err().to_string();
+        assert!(e.starts_with("CARD_KEYS_MISMATCH"), "{e}");
+        assert!(check_card_keys(&card, &[0x07; 65], &hex::encode(RECOVERY)).is_err());
+        // the belt: the recovery key in hand must be the attested one
+        assert!(recovery_key_is_attested(&card, &RECOVERY).is_ok());
+        let e = recovery_key_is_attested(&card, &[0x06; 65]).unwrap_err().to_string();
+        assert!(e.starts_with("RECOVERY_KEY_MISMATCH"), "{e}");
+        // in a status: the enclave holds another recovery key than the attested one — never adopted
+        let (_, _, pk_hex) = identity();
+        let mut r = attested([0xaa; 32], false, 7, 1, 3, true);
+        r.recovery_pk = [0x06; 65];
+        r.policy_digest =
+            signer_core::state::policy_digest_parts(&[0xaa; 32], false, None, None, &OWNER, &r.recovery_pk, false);
+        let (sk, _, _) = identity();
+        r.attest_sig =
+            signer_core::sign::sign_digest_secp(&bitcoin::secp256k1::Secp256k1::new(), &sk, &r.attest_digest());
+        let v = verify_status_attestation(&daemon_json(&r, "aa", false), &pk_hex).unwrap();
+        let path = record_file(None, 0, 0);
+        let mut w = read(&path);
+        let diffs = reconcile_policy(&mut w, &v);
+        assert!(diffs.iter().any(|d| d.contains("SUBSTITUTED recovery key")), "{diffs:?}");
+        assert!(w.policy.is_none(), "not adopted as a first observation");
     }
 }

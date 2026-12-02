@@ -5,7 +5,7 @@
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use bitcoin::bip32::{ChildNumber, DerivationPath, Xpriv, Xpub};
+use bitcoin::bip32::{ChainCode, ChildNumber, DerivationPath, Xpriv, Xpub};
 use bitcoin::secp256k1::{All, Secp256k1, SecretKey};
 use zeroize::Zeroize;
 
@@ -67,27 +67,39 @@ struct Keys {
 
 impl Drop for Keys {
     fn drop(&mut self) {
-        // Xpriv holds the secret; overwrite the bytes we can reach
-        let mut raw = self.account_xpriv.private_key.secret_bytes();
-        raw.zeroize();
+        // L-05 (R13): erase the secret IN PLACE. `secret_bytes()` returns a copy — zeroising that copy, as the code
+        // did before R13, left the account key's scalar and chain code in the enclave heap until the allocator
+        // happened to reuse them.
+        erase_xpriv(&mut self.account_xpriv);
     }
 }
 
+/// L-05 (R13): erase an extended private key where it lies — the scalar and the chain code.
+fn erase_xpriv(x: &mut Xpriv) {
+    x.private_key.non_secure_erase();
+    x.chain_code = ChainCode::from([0u8; 32]);
+}
+
 fn derive_keys(secp: &Secp256k1<All>, network: Network, seed: &[u8; 32]) -> Option<Keys> {
-    let m = bip39::mnemonic(seed);
+    // L-05 (R13): every intermediate secret is erased in place before it leaves scope — the mnemonic string, the
+    // 64-byte BIP39 seed, the master key's scalar and chain code; only the account key survives, inside `Keys`
+    let mut m = bip39::mnemonic(seed);
     let mut seed64 = bip39::seed(&m);
+    m.zeroize();
     let master = Xpriv::new_master(network.to_bitcoin(), &seed64).ok();
     seed64.zeroize();
-    let master = master?;
+    let mut master = master?;
     let path = DerivationPath::from(alloc::vec![
         ChildNumber::from_hardened_idx(84).ok()?,
         ChildNumber::from_hardened_idx(network.coin_type()).ok()?,
         ChildNumber::from_hardened_idx(0).ok()?,
     ]);
-    let account_xpriv = master.derive_priv(secp, &path).ok()?;
-    let xpub_obj = Xpub::from_priv(secp, &account_xpriv);
+    let derived = master.derive_priv(secp, &path).ok();
     let mut fingerprint = [0u8; 4];
     fingerprint.copy_from_slice(master.fingerprint(secp).as_bytes());
+    erase_xpriv(&mut master);
+    let account_xpriv = derived?;
+    let xpub_obj = Xpub::from_priv(secp, &account_xpriv);
     let xpub = xpub_obj.encode();
     let account = Account {
         fingerprint,
@@ -234,27 +246,42 @@ fn open_full_stale(sealed: &[u8]) -> Result<(Envelope, State), Response> {
 /// would attest.
 fn open_full_fresh(sealed: &[u8]) -> Result<(Envelope, State), Response> {
     let (env, state) = open_full_stale(sealed)?;
-    if let Some(anchor) = state.tpm.as_ref() {
-        let Some((nonce, bytes)) = session::tpm_proof_take() else {
+    let Some(anchor) = state.tpm.as_ref() else {
+        // R13 rule 4 (F-2026-12-02-02): once this load has verified a proof of an anchored lineage, a blob
+        // WITHOUT an anchor is not a blob of this wallet's lineage — it is refused like a missing proof, never
+        // waved through for having nothing to prove
+        if session::anchored_seen() {
             session::tpm_set_last_fresh(false);
             return Err(refuse(Reason::TpmRequired.into()));
-        };
-        let Ok(proof) = proto::TpmProof::decode(&bytes) else {
+        }
+        return Ok((env, state));
+    };
+    let Some((nonce, bytes)) = session::tpm_proof_take() else {
+        session::tpm_set_last_fresh(false);
+        return Err(refuse(Reason::TpmRequired.into()));
+    };
+    let Ok(proof) = proto::TpmProof::decode(&bytes) else {
+        session::tpm_set_last_fresh(false);
+        return Err(refuse(Reason::TpmParse.into()));
+    };
+    match signer_core::tpm_attest::verify_nv_certify(&proof.attest, &proof.sig, anchor, &nonce) {
+        Ok(_) => {
+            session::tpm_set_last_fresh(true);
+            session::note_anchored();
+            // R13 rule 1: the arm the fresh proof grants is bound to THIS blob — its count and its anchor
+            session::arm_at(state.ops, &anchor.identity_digest());
+        }
+        Err(r) => {
             session::tpm_set_last_fresh(false);
-            return Err(refuse(Reason::TpmParse.into()));
-        };
-        match signer_core::tpm_attest::verify_nv_certify(&proof.attest, &proof.sig, anchor, &nonce) {
-            Ok(_) => {
-                session::tpm_set_last_fresh(true);
-                session::arm();
-            }
-            Err(r) => {
-                session::tpm_set_last_fresh(false);
-                return Err(refuse(r.into()));
-            }
+            return Err(refuse(r.into()));
         }
     }
     Ok((env, state))
+}
+
+/// R13 rule 1: the anchor identity a blob is armed under (zeros for an unanchored one).
+fn anchor_id(s: &State) -> [u8; 32] {
+    s.tpm.as_ref().map(|t| t.identity_digest()).unwrap_or([0; 32])
 }
 
 /// REQ-r9a: the counter an `Anchor` pins — read from the proof the host deposited for THIS call,
@@ -290,6 +317,7 @@ fn anchor_live_counter(s: &State, msg: &Message) -> Result<u64, signer_core::rea
     match signer_core::tpm_attest::certified_counter(&proof.attest, &proof.sig, &ak_pk, &nv_name, &nonce) {
         Ok(live) => {
             session::tpm_set_last_fresh(true);
+            session::note_anchored(); // R13 rules 3/4: this load has worked on an anchored lineage
             Ok(live)
         }
         Err(r) => {
@@ -311,6 +339,9 @@ fn seal_or(env: &mut Envelope, advance_ops: bool) -> Result<Vec<u8>, Response> {
             return Err(refuse(Reason::Overflow.into()));
         }
         s.bump_tpm();
+        // R13 rule 2: the operation mark follows every blob this load seals (HEADERS included — same count, but
+        // a fresh load's mark rises to it), so an older blob is STATE_ROLLBACK from here on
+        session::raise_ops(s.ops);
     }
     env.seal().ok_or_else(|| refuse_code("SEAL_FAILED"))
 }
@@ -355,8 +386,9 @@ fn init(input: &[u8]) -> Response {
     }
     let r = build_init(secp, network, seed, identity_sk, req.owner_pk, req.recovery_pk, None);
     if r.ok {
-        // init is an attended owner operation on a fresh enclave: the process it runs in is armed
-        session::arm();
+        // init is an attended owner operation on a fresh enclave: the process it runs in is armed — for the
+        // keys-only blob (count 0, no anchor) and what follows it (R13 rule 1)
+        session::arm_at(0, &[0; 32]);
     }
     r
 }
@@ -382,6 +414,7 @@ fn build_init(
         identity_sk.zeroize();
         return refuse_code("RECOVERY_BLOB");
     };
+    // R13 (F-2026-12-02-01): the card names the keys this enclave actually bound — from the request IT processed
     let card = IdentityCard {
         mrenclave: sgx::mrenclave(),
         network: network as u8,
@@ -389,6 +422,8 @@ fn build_init(
         fingerprint: keys.fingerprint,
         identity_pk: idpk,
         tier: tier_label(),
+        owner_pk,
+        recovery_pk,
     };
     let Ok(id_sk) = SecretKey::from_slice(&identity_sk) else { return refuse_code("KEY_DERIVATION") };
     let card_sig = sign_digest_secp(&secp, &id_sk, &card.digest());
@@ -421,6 +456,14 @@ fn install(input: &[u8]) -> Response {
     };
     if env.state.is_some() {
         return refuse(Reason::PolicyPending.into()); // already installed: use APPLY_MESSAGE
+    }
+    // R13 rule 3 (F-2026-12-02-02): a load that has worked on an anchored lineage installs no second one; and a
+    // keys-only blob (count 0) behind the operation mark is an older blob like any other
+    if session::anchored_seen() {
+        return refuse(Reason::InstallAfterAnchor.into());
+    }
+    if !session::check_ops(0) {
+        return refuse(Reason::StateRollback.into());
     }
     let Some(sig_bytes) = req.extra.as_deref() else { return refuse(Reason::PolicySig.into()) };
     let Ok(sig) = <[u8; 64]>::try_from(sig_bytes) else { return refuse(Reason::PolicySig.into()) };
@@ -490,6 +533,8 @@ fn report(input: &[u8]) -> Response {
         fingerprint: keys.fingerprint,
         identity_pk: idpk,
         tier: tier_label(),
+        owner_pk: env.owner_pk,
+        recovery_pk: env.recovery_pk,
     };
     let mut target = [0u8; quote::TARGET_INFO_LEN];
     target.copy_from_slice(&req.data[..quote::TARGET_INFO_LEN]);
@@ -536,7 +581,7 @@ fn status(input: &[u8]) -> Response {
             pending: None,
             pending_owner: None,
             clock_label: clock_label(network).to_string(),
-            boot_armed: session::armed(),
+            boot_armed: session::armed_for(0, &[0; 32]),
             boot_challenge: session::challenge(),
             auto_arm: cfg!(feature = "auto-arm"),
             tpm_bound: false,
@@ -544,6 +589,9 @@ fn status(input: &[u8]) -> Response {
             tpm_last_fresh: session::tpm_last_fresh(),
             ops: 0,
             policy_digest: [0; 32],
+            owner_pk: env.owner_pk,
+            recovery_pk: env.recovery_pk,
+            pending_owner_pk: None,
             attest_sig: [0; 64],
         };
         return attest_status(&secp, &env.identity_sk, r);
@@ -575,7 +623,8 @@ fn status(input: &[u8]) -> Response {
         pending: st.pending.as_ref().map(|p| (p.mandate.hash(), p.activation_height)),
         pending_owner: st.pending_owner.as_ref().map(|p| p.activation_height),
         clock_label: clock_label(network).to_string(),
-        boot_armed: session::armed(),
+        // R13 rule 1: armed for THIS blob (its count, its anchor), not a process-wide flag
+        boot_armed: session::armed_for(s.ops, &anchor_id(&s)),
         boot_challenge: session::challenge(),
         auto_arm: cfg!(feature = "auto-arm"),
         tpm_bound: st.tpm.is_some(),
@@ -583,16 +632,19 @@ fn status(input: &[u8]) -> Response {
         tpm_last_fresh: session::tpm_last_fresh(),
         ops: st.ops,
         policy_digest: st.policy_digest(),
+        owner_pk: st.owner_pk,
+        recovery_pk: st.recovery_pk,
+        pending_owner_pk: st.pending_owner.as_ref().map(|p| p.new_owner_pk),
         attest_sig: [0; 64],
     };
     attest_status(&secp, &env.identity_sk, r)
 }
 
-/// REQ-r12 §2.8 (C-R12-4): sign the status with the identity key under the status-attestation domain, so
-/// the owner's tool can tell the policy and the counts of the blob the enclave actually loaded from
-/// anything the host relays. The signature covers `attest_digest()`: the policy digest, the three counts,
-/// this load's session id and challenge, the TPM binding. It proves what the loaded blob says, not that
-/// the blob is the latest — that is the counts' and the override's job.
+/// REQ-r12 §2.8 (C-R12-4), R13 (F-2026-12-02-04): sign the status with the identity key under the
+/// status-attestation domain, so the owner's tool can tell what the blob the enclave actually loaded says from
+/// anything the host relays. The signature covers `attest_digest()`: the WHOLE response (v2) — the owner's tool
+/// decodes the attested bytes the daemon relays and reads nothing else. It proves what the loaded blob says, not
+/// that the blob is the latest — that is the counts' and the override's job.
 fn attest_status(secp: &Secp256k1<All>, identity_sk: &[u8; 32], mut r: proto::StatusResponse) -> Response {
     let Ok(id_sk) = SecretKey::from_slice(identity_sk) else { return refuse_code("KEY_DERIVATION") };
     r.attest_sig = sign_digest_secp(secp, &id_sk, &r.attest_digest());
@@ -637,6 +689,11 @@ fn apply_message(input: &[u8]) -> Response {
     if !session::check_seq(s.seq) {
         return refuse(Reason::SeqBehindSession.into());
     }
+    if !session::check_ops(s.ops) {
+        // the op did not apply: the freshness flag reads false, as after every other refusal of a proof-gated op
+        session::tpm_set_last_fresh(false);
+        return refuse(Reason::StateRollback.into());
+    }
     let result = match &msg {
         // REQ-r7: the boot-arm takes THIS load's challenge as data; the core stays pure
         Message::Arm { .. } => s.apply_arm(&msg, &session::challenge()),
@@ -655,12 +712,19 @@ fn apply_message(input: &[u8]) -> Response {
             // the HWM ratchets on every accepted blob, Arm included (C-R7-3): an armed process can
             // never be handed a blob older than the one it was armed on
             session::raise(ns.seq);
-            if matches!(msg, Message::Arm { .. } | Message::Anchor { .. }) {
-                session::arm();
-            }
+            let grants_arm = matches!(msg, Message::Arm { .. } | Message::Anchor { .. });
             env.state = Some(ns);
             match seal_or(&mut env, true) {
-                Ok(sealed) => Response::ok(proto::SealedResponse { sealed }.encode()),
+                Ok(sealed) => {
+                    // R13 rule 1: the arm is granted on the blob just sealed — its count and its anchor (for
+                    // an Anchor, the anchor it created)
+                    if grants_arm {
+                        if let Some(s) = env.state.as_ref() {
+                            session::arm_at(s.ops, &anchor_id(s));
+                        }
+                    }
+                    Response::ok(proto::SealedResponse { sealed }.encode())
+                }
                 Err(r) => r,
             }
         }
@@ -696,6 +760,11 @@ fn headers(input: &[u8]) -> Response {
     if !session::check_seq(s.seq) {
         return refuse(Reason::SeqBehindSession.into());
     }
+    if !session::check_ops(s.ops) {
+        // the op did not apply: the freshness flag reads false, as after every other refusal of a proof-gated op
+        session::tpm_set_last_fresh(false);
+        return refuse(Reason::StateRollback.into());
+    }
     let hs: Vec<[u8; 80]> = req
         .data
         .chunks_exact(80)
@@ -725,18 +794,27 @@ fn judge_op(input: &[u8]) -> Response {
         Ok(r) => r,
         Err(_) => return refuse(Reason::PsbtParse.into()),
     };
-    let (mut env, s) = match open_full_fresh(&req.sealed) {
+    let (mut env, mut s) = match open_full_fresh(&req.sealed) {
         Ok(x) => x,
         Err(r) => return r,
     };
     if !session::check_seq(s.seq) {
         return refuse(Reason::SeqBehindSession.into());
     }
-    // REQ-r7 (C-R7-4): no judging, hence no charging and no signing, until the owner armed this load
+    if !session::check_ops(s.ops) {
+        // the op did not apply: the freshness flag reads false, as after every other refusal of a proof-gated op
+        session::tpm_set_last_fresh(false);
+        return refuse(Reason::StateRollback.into());
+    }
+    // REQ-r7 (C-R7-4): no judging, hence no charging and no signing, until the owner armed this load — R13 rule
+    // 1: armed for THIS blob (its count, its anchor), never for another lineage
     #[cfg(not(feature = "auto-arm"))]
-    if !session::armed() {
+    if !session::armed_for(s.ops, &anchor_id(&s)) {
         return refuse(Reason::NotArmed.into());
     }
+    // R13 (F-2026-12-02-03): the mandate of record is the one due at this height — activated HERE, before the
+    // classification, so one mandate classifies and judges (the judge's own activation is then a no-op)
+    s.activate_pending();
     let witness = match &req.extra {
         None => None,
         Some(b) => match Message::decode(b) {
@@ -785,18 +863,25 @@ fn sign_op(input: &[u8]) -> Response {
         Ok(r) => r,
         Err(_) => return refuse(Reason::PsbtParse.into()),
     };
-    let (env, s) = match open_full_fresh(&req.sealed) {
+    let (env, mut s) = match open_full_fresh(&req.sealed) {
         Ok(x) => x,
         Err(r) => return r,
     };
     if !session::check_seq(s.seq) {
         return refuse(Reason::SeqBehindSession.into());
     }
+    if !session::check_ops(s.ops) {
+        // the op did not apply: the freshness flag reads false, as after every other refusal of a proof-gated op
+        session::tpm_set_last_fresh(false);
+        return refuse(Reason::StateRollback.into());
+    }
     // REQ-r7 (C-R7-4): the signing entrypoint checks the volatile boot-arm itself, not only judge
     #[cfg(not(feature = "auto-arm"))]
-    if !session::armed() {
+    if !session::armed_for(s.ops, &anchor_id(&s)) {
         return refuse(Reason::NotArmed.into());
     }
+    // R13 (F-2026-12-02-03): the same ordering as JUDGE — the mandate due at this height classifies
+    s.activate_pending();
     // the two-phase rule: only the PSBT this very blob was charged for, byte for byte
     let Some(lj) = env.last_judged.as_ref() else { return refuse(Reason::PsbtParse.into()) };
     if lj.psbt_hash != signer_core::sha256(&req.data) || lj.seq != s.seq {
@@ -850,7 +935,7 @@ fn test_init(input: &[u8]) -> Response {
     };
     let r = build_init(secp(), network, req.seed, req.identity_sk, req.init.owner_pk, req.init.recovery_pk, state);
     if r.ok {
-        session::arm();
+        session::arm_at(0, &[0; 32]);
     }
     r
 }

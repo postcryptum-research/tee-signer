@@ -86,8 +86,8 @@ cat > "$S/mandate.json" <<JSON
 JSON
 "${OCW[@]}" policy-sign --json "$S/mandate.json" --key "$S/owner.key" | tail -1
 "${OCW[@]}" status | python3 -c "
-import json,sys;d=json.load(sys.stdin); assert d['tpm_bound'] is False and d['tpm_transport'].startswith('tss:'), d
-print('  installed, unanchored:', {k:d[k] for k in ['installed','tpm_bound','tpm_transport']})"
+import json,sys;d=json.load(sys.stdin); assert d['tpm_bound'] is False and d['host_unattested']['tpm_transport'].startswith('tss:'), d
+print('  installed, unanchored:', {k:d[k] for k in ['installed','tpm_bound']} | {'tpm_transport': d['host_unattested']['tpm_transport']})"
 
 echo "--- the owner anchors from an ATTESTED certify over the owner's nonce (C-R9-D; a real TPMS_ATTEST through the fixed-layout parser) ---"
 "$SD" tpm-info --state-dir "$S/state" --url http://127.0.0.1:7393 --out "$S/tpm-info.json"

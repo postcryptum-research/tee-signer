@@ -246,7 +246,7 @@ fn payout_psbt(
 
 #[test]
 fn full_flow_init_install_headers_judge_sign_and_fork_refusal() {
-    let _guard = SESSION_LOCK.lock().unwrap();
+    let _guard = SESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let secp = Secp256k1::new();
     let owner = p256_key(0xa1);
     let recovery = p256_key(0xb2);
@@ -558,7 +558,7 @@ struct Vector {
 
 #[test]
 fn replay_r1_vectors_through_the_dispatcher() {
-    let _guard = SESSION_LOCK.lock().unwrap();
+    let _guard = SESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let secp = Secp256k1::new();
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../vectors/r1");
     let mut names: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
@@ -777,7 +777,7 @@ fn status_of(sealed: &[u8]) -> proto::StatusResponse {
 
 #[test]
 fn tpm_counter_freshness_r9() {
-    let _guard = SESSION_LOCK.lock().unwrap();
+    let _guard = SESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let owner = p256_key(0xc1);
     let recovery = p256_key(0xd2);
     let entropy = [0x44u8; 32];
@@ -984,22 +984,29 @@ fn tpm_counter_freshness_r9() {
     tpm.increment();
     let st = status_of(&live2);
     assert!(st.boot_armed && st.tpm_expected == tpm.counter && st.nonce == 2, "{st:?}");
-    // the re-anchored blob is fresh again: a proven FREEZE goes through
-    let r = fresh_call(&tpm, op::FREEZE, &live2);
-    assert!(r.ok, "{:?}", r.reasons);
-    tpm.increment();
     // a captured old Anchor (nonce 2 again) is refused after the fact, proof or not
     let r = bare_apply(&live2, &re);
     assert!(!r.ok && r.reasons == vec!["TPM_REQUIRED"], "{:?}", r.reasons);
     let r = anchor_call(&tpm, &live2, &re);
     assert!(!r.ok && r.reasons == vec!["POLICY_NONCE"], "{:?}", r.reasons);
+    // the re-anchored blob is fresh again: a proven FREEZE goes through
+    let r = fresh_call(&tpm, op::FREEZE, &live2);
+    assert!(r.ok, "{:?}", r.reasons);
+    tpm.increment();
+    // R13 rule 2 (L-01): the FREEZE sealed a later blob of this lineage; the blob it was applied to is behind the
+    // operation mark now — a rollback, refused before any proof is looked at, with or without one, flag false
+    let r = bare_apply(&live2, &re);
+    assert!(!r.ok && r.reasons == vec!["STATE_ROLLBACK"], "{:?}", r.reasons);
+    let r = anchor_call(&tpm, &live2, &re);
+    assert!(!r.ok && r.reasons == vec!["STATE_ROLLBACK"], "{:?}", r.reasons);
+    assert!(!status_of(&live2).tpm_last_fresh, "a rollback refusal leaves the flag false");
 }
 
 /// REQ-r9a (RESP-r9a §4): the Anchor pins the LIVE counter of the proof the host deposits, verified
 /// against the SEALED TPM identity, the owner's attested value as the lower bound. Vectors 1–5, 7, 7b.
 #[test]
 fn anchor_pins_the_live_counter_r9a() {
-    let _guard = SESSION_LOCK.lock().unwrap();
+    let _guard = SESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let owner = p256_key(0xc7);
     let recovery = p256_key(0xd8);
     call(op::TEST_RESET_SESSION, &[]);
@@ -1100,8 +1107,23 @@ fn anchor_pins_the_live_counter_r9a() {
     let r = bare_apply(&live1, &a3);
     assert!(!r.ok && r.reasons == vec!["TPM_REQUIRED"], "the proof was consumed: {:?}", r.reasons);
     assert!(status_of(&live1).tpm_expected == 505 && status_of(&live1).nonce == 2, "unchanged");
-    // prime the flag with a proven op (blob discarded), then a proof-less refusal must clear it
-    assert!(fresh_call(&tpm, op::FREEZE, &live1).ok);
+    // prime the flag with a proven op, then a proof-less refusal must clear it. R13 rule 2: the proven FREEZE seals
+    // a later blob of this lineage — the blob it was applied to is behind the operation mark from here on (a
+    // rollback: STATE_ROLLBACK before any proof is looked at, flag false), so the vectors continue on the sealed
+    // blob and the host's counter follows (FREEZE is idempotent: the frozen blob freezes again)
+    let r = fresh_call(&tpm, op::FREEZE, &live1);
+    assert!(r.ok, "{:?}", r.reasons);
+    let superseded = live1;
+    let live1 = proto::SealedResponse::decode(&r.payload).unwrap().sealed;
+    tpm.increment();
+    assert!(status_of(&live1).tpm_last_fresh);
+    let r = bare_apply(&superseded, &a3);
+    assert!(!r.ok && r.reasons == vec!["STATE_ROLLBACK"], "L-01, the pre-FREEZE blob at the same seq: {:?}", r.reasons);
+    assert!(!status_of(&superseded).tpm_last_fresh, "a rollback refusal leaves the flag false");
+    let r = fresh_call(&tpm, op::FREEZE, &live1);
+    assert!(r.ok, "{:?}", r.reasons);
+    let live1 = proto::SealedResponse::decode(&r.payload).unwrap().sealed;
+    tpm.increment();
     assert!(status_of(&live1).tpm_last_fresh);
     let r = bare_apply(&live1, &a3);
     assert!(!r.ok && r.reasons == vec!["TPM_REQUIRED"], "{:?}", r.reasons);
@@ -1139,8 +1161,11 @@ fn anchor_pins_the_live_counter_r9a() {
     // valid proof from that TPM → ANCHOR_TPM_MISMATCH, proof consumed, state unchanged ---
     let rogue = SoftTpm::new(0xf7, 0x5C, tpm.counter + 40);
     let a7 = mk(3, st.boot_challenge, rogue.ak.pk, rogue.name, rogue.counter, &live1);
-    // a proven op first (its blob is discarded): the flag reads true going into the mismatch
-    assert!(fresh_call(&tpm, op::FREEZE, &live1).ok);
+    // a proven op first (its blob adopted, R13): the flag reads true going into the mismatch
+    let r = fresh_call(&tpm, op::FREEZE, &live1);
+    assert!(r.ok, "{:?}", r.reasons);
+    let live1 = proto::SealedResponse::decode(&r.payload).unwrap().sealed;
+    tpm.increment();
     assert!(status_of(&live1).tpm_last_fresh);
     let r = anchor_call(&rogue, &live1, &a7);
     assert!(!r.ok && r.reasons == vec!["ANCHOR_TPM_MISMATCH"], "{:?}", r.reasons);
@@ -1148,17 +1173,23 @@ fn anchor_pins_the_live_counter_r9a() {
     let r = bare_apply(&live1, &a7);
     assert!(!r.ok && r.reasons == vec!["TPM_REQUIRED"], "the rogue proof was consumed: {:?}", r.reasons);
     let st = status_of(&live1);
-    assert!(st.tpm_expected == 505 && st.nonce == 2 && st.tpm_bound, "unchanged: {st:?}");
+    assert!(
+        st.tpm_expected == 508 && st.tpm_expected == tpm.counter && st.nonce == 2 && st.tpm_bound,
+        "unchanged: {st:?}"
+    );
     // the same forged identity with the honest TPM's proof is the mismatch too (identity before signature)
-    assert!(fresh_call(&tpm, op::FREEZE, &live1).ok);
+    let r = fresh_call(&tpm, op::FREEZE, &live1);
+    assert!(r.ok, "{:?}", r.reasons);
+    let live1 = proto::SealedResponse::decode(&r.payload).unwrap().sealed;
+    tpm.increment();
     assert!(status_of(&live1).tpm_last_fresh);
     let r = anchor_call(&tpm, &live1, &a7);
     assert!(!r.ok && r.reasons == vec!["ANCHOR_TPM_MISMATCH"], "{:?}", r.reasons);
     assert!(!status_of(&live1).tpm_last_fresh, "the honest proof was not verified either: identity first");
 
-    // --- vector 5 + 7b (positive): the blob is STALE (expects 505, the TPM moved on to 507 — a rollback, or
+    // --- vector 5 + 7b (positive): the blob is STALE (expects 509, the TPM moved on to 511 — a rollback, or
     // two persists the blob never saw); an unattended reload stays unarmed; the owner's same-identity re-pin
-    // with a live proof APPLIES, expects 508 after the host's increment, arms; a proven op then goes through ---
+    // with a live proof APPLIES, expects 512 after the host's increment, arms; a proven op then goes through ---
     tpm.increment();
     tpm.increment();
     let r = fresh_call(&tpm, op::FREEZE, &live1);
@@ -1174,7 +1205,7 @@ fn anchor_pins_the_live_counter_r9a() {
     let st = status_of(&live2);
     assert!(
         st.tpm_bound
-            && st.tpm_expected == 508
+            && st.tpm_expected == 512
             && st.tpm_expected == tpm.counter
             && st.boot_armed
             && st.tpm_last_fresh
@@ -1185,10 +1216,10 @@ fn anchor_pins_the_live_counter_r9a() {
     assert!(r.ok, "a proven op after the re-pin: {:?}", r.reasons);
     let frozen2 = proto::SealedResponse::decode(&r.payload).unwrap().sealed;
     tpm.increment();
-    assert!(status_of(&frozen2).tpm_expected == 509 && tpm.counter == 509);
+    assert!(status_of(&frozen2).tpm_expected == 513 && tpm.counter == 513);
 
     // --- vector 1 again on a LIVE bound state (a re-pin while the feed runs, k=1 — exactly 2026-11-18 16:11):
-    // the owner attests 509, one persist lands before the apply, the anchor pins 510 ---
+    // the owner attests 513, one persist lands before the apply, the anchor pins 514 ---
     let st = status_of(&frozen2);
     let a_live = mk(4, st.boot_challenge, tpm.ak.pk, tpm.name, tpm.counter, &frozen2);
     tpm.increment(); // the feed persisted a block inside the owner's window
@@ -1197,7 +1228,7 @@ fn anchor_pins_the_live_counter_r9a() {
     let live3 = proto::SealedResponse::decode(&r.payload).unwrap().sealed;
     tpm.increment();
     let st = status_of(&live3);
-    assert!(st.tpm_expected == 511 && st.tpm_expected == tpm.counter && st.nonce == 4, "{st:?}");
+    assert!(st.tpm_expected == 515 && st.tpm_expected == tpm.counter && st.nonce == 4, "{st:?}");
     let mut un = Message::Unfreeze { enclave_id, nonce: 5, sig: [0; 64] };
     owner.sign(&mut un);
     let r = fresh_call(
@@ -1214,7 +1245,7 @@ fn anchor_pins_the_live_counter_r9a() {
 /// accepted. The control shows a valid bound state's Fresh op consuming the proof (a second deposit refused).
 #[test]
 fn validate_on_open_refuses_an_invalid_state_and_leaves_the_proof_unconsumed() {
-    let _guard = SESSION_LOCK.lock().unwrap();
+    let _guard = SESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let owner = p256_key(0xa1);
     let recovery = p256_key(0xb2);
     call(op::TEST_RESET_SESSION, &[]);
@@ -1301,7 +1332,7 @@ fn ops_invariant(parent: &[u8], child: &[u8], what: &str) {
 /// identity key and a tampered one does not verify; a pending activation is judged by the activated digest (C-R12-3).
 #[test]
 fn override_sees_every_operation_r12() {
-    let _guard = SESSION_LOCK.lock().unwrap();
+    let _guard = SESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let secp = Secp256k1::new();
     let owner = p256_key(0xc7);
     let recovery = p256_key(0xd8);
@@ -1362,11 +1393,50 @@ fn override_sees_every_operation_r12() {
         "a forged policy fails"
     );
     let mut forged = st0.clone();
-    forged.frozen = !forged.frozen; // not in the attested tuple directly — the digest carries it
+    forged.frozen = !forged.frozen; // R13 (F-2026-12-02-04): the whole response is under the signature
     assert!(
-        verify_digest_secp(&secp, &st0.identity_pk, &forged.attest_digest(), &forged.attest_sig),
-        "frozen is read through the digest"
+        !verify_digest_secp(&secp, &st0.identity_pk, &forged.attest_digest(), &forged.attest_sig),
+        "frozen is covered directly (status-attest/v2); before R13 only the digest carried it"
     );
+    for (what, forged) in [
+        ("mandate_hash", {
+            let mut f = st0.clone();
+            f.mandate_hash[0] ^= 1;
+            f
+        }),
+        ("pending", {
+            let mut f = st0.clone();
+            f.pending = Some(([9; 32], 1));
+            f
+        }),
+        ("owner_pk", {
+            let mut f = st0.clone();
+            f.owner_pk[1] ^= 1;
+            f
+        }),
+        ("recovery_pk", {
+            let mut f = st0.clone();
+            f.recovery_pk[1] ^= 1;
+            f
+        }),
+        ("boot_armed", {
+            let mut f = st0.clone();
+            f.boot_armed = !f.boot_armed;
+            f
+        }),
+        ("installed", {
+            let mut f = st0.clone();
+            f.installed = !f.installed;
+            f
+        }),
+    ] {
+        assert!(
+            !verify_digest_secp(&secp, &st0.identity_pk, &forged.attest_digest(), &forged.attest_sig),
+            "{what} is covered directly"
+        );
+    }
+    assert_eq!(st0.owner_pk, owner.pk, "the status attests the owner key");
+    assert_eq!(st0.recovery_pk, recovery.pk, "and the recovery key");
 
     // HEADERS: the chain view only — ops unchanged
     let mut hs = Vec::new();
@@ -1693,4 +1763,305 @@ fn override_sees_every_operation_r12() {
     ops_invariant(&blob, &done, "Anchor (with the rotation)");
     let sd = state_of(&done);
     assert!(sd.pending_owner.is_none() && sd.owner_pk == new_owner.pk, "the owner key rotated inside the override");
+}
+
+/// F-2026-12-02-02 (Critical, the auditor's full re-audit of `ea02248`): the auditor's proof of concept, committed
+/// before any fix as the finding's reproducer (it passed: a real signature was released from a TPM-anchor-stripped,
+/// proof-less blob after a restart) — INVERTED by the R13 fix (`REQ-r13-reaudit-design-2026-12-02.md` §2). Each
+/// of the four rules is hit by the link of the PoC it kills: rule 3 the re-INSTALL (`INSTALL_AFTER_ANCHOR`), rule 4
+/// the pre-anchor blob (`TPM_REQUIRED`), rule 2 the superseded blob and the keys-only blob in a load that has worked
+/// on the lineage (`STATE_ROLLBACK`); the stated residual (C-R13-1) is pinned at the end: a fresh load that has seen
+/// nothing installs the keys-only blob, UNARMED.
+#[test]
+fn finding_2026_12_02_02_keys_only_reinstall_is_refused_after_the_anchor() {
+    let _guard = SESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let secp = Secp256k1::new();
+    let owner = p256_key(0xc1);
+    let recovery = p256_key(0xd2);
+    let entropy = [0x44u8; 32];
+
+    // INIT: the enclave returns the one-time keys-only blob (state = None); the host keeps it
+    call(op::TEST_RESET_SESSION, &[]);
+    let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: recovery.pk };
+    let treq = proto::TestInitRequest { init, seed: entropy, identity_sk: [0x66; 32], state: vec![] };
+    let r = call(op::TEST_INIT, &treq.encode());
+    assert!(r.ok, "{:?}", r.reasons);
+    let ir = proto::InitResponse::decode(&r.payload).unwrap();
+    let keys_only = ir.sealed.clone();
+    let w = wallet(&entropy, bitcoin::Network::Regtest, 1);
+    let enclave_id = signer_core::sha256(&ir.identity_pk);
+
+    // INSTALL the owner-signed mandate on the real lineage
+    let genesis = Header {
+        version: bitcoin::block::Version::TWO,
+        prev_blockhash: bitcoin::BlockHash::all_zeros(),
+        merkle_root: bitcoin::TxMerkleNode::all_zeros(),
+        time: 1_000_000,
+        bits: CompactTarget::from_consensus(0x207f_ffff),
+        nonce: 0,
+    };
+    let cp = mine(&genesis, 1_000_000, 1);
+    let mandate = regtest_mandate(ir.fingerprint, &cp);
+    let mut m = Message::PolicyUpdate { enclave_id, nonce: 0, mandate: mandate.encode(), sig: [0; 64] };
+    owner.sign(&mut m);
+    let r = call(
+        op::INSTALL,
+        &proto::SealedWith { sealed: keys_only.clone(), data: mandate.encode(), extra: Some(m.sig().to_vec()) }
+            .encode(),
+    );
+    assert!(r.ok, "install: {:?}", r.reasons);
+    let unbound = proto::SealedResponse::decode(&r.payload).unwrap().sealed;
+
+    // headers so a payout can be judged
+    let mut hs = Vec::new();
+    let mut prev = cp;
+    for i in 0..10u32 {
+        let h = mine(&prev, prev.time.checked_add(10).unwrap(), 100u32.checked_add(i).unwrap());
+        hs.push(serialize(&h));
+        prev = h;
+    }
+    let raw: Vec<u8> = hs.concat();
+    let r = call(op::HEADERS, &proto::SealedWith { sealed: unbound.clone(), data: raw.clone(), extra: None }.encode());
+    assert!(r.ok, "headers: {:?}", r.reasons);
+    let unbound = proto::HeadersResponse::decode(&r.payload).unwrap().sealed;
+
+    // ANCHOR the real blob to the owner's TPM (R9): it now claims the counter bound
+    let mut tpm = SoftTpm::new(0xe3, 0x5A, 1000);
+    let st = status_of(&unbound);
+    let mut anchor = Message::Anchor {
+        enclave_id,
+        nonce: 1,
+        boot_challenge: st.boot_challenge,
+        ak_pk: tpm.ak.pk,
+        nv_name: tpm.name,
+        counter: tpm.counter,
+        seq_seen: st.seq,
+        ops_seen: 0,
+        expected_policy: st.policy_digest,
+        sig: [0; 64],
+    };
+    owner.sign(&mut anchor);
+    let r = anchor_call(&tpm, &unbound, &anchor);
+    assert!(r.ok, "anchor: {:?}", r.reasons);
+    let bound = proto::SealedResponse::decode(&r.payload).unwrap().sealed;
+    tpm.increment();
+    assert!(status_of(&bound).tpm_bound, "the real blob is TPM-anchored");
+
+    // (A) the protection is live: a proof-less JUDGE on the anchored blob is refused
+    let psbt = payout_psbt(&secp, &w, 1, 5, 2_000_000, 900_000, 2_000);
+    let bytes = psbt.serialize();
+    let r = call(op::JUDGE, &proto::SealedWith { sealed: bound.clone(), data: bytes.clone(), extra: None }.encode());
+    assert!(!r.ok && r.reasons == vec!["TPM_REQUIRED"], "R9 guards the anchored blob: {:?}", r.reasons);
+
+    // (B) the break: a restart; the whole process armed with ONE genuine fresh proof on the real anchored blob
+    call(op::TEST_RESET_SESSION, &[]);
+    assert!(!status_of(&bound).boot_armed, "a reload starts unarmed");
+    let r = fresh_call(&tpm, op::FREEZE, &bound);
+    assert!(r.ok, "self-arm via a fresh proof on the real blob: {:?}", r.reasons);
+
+    // R13 rule 3 (INSTALL_AFTER_ANCHOR): no second lineage in a load that has verified a proof of the anchored one —
+    // the PoC's re-INSTALL of the retained keys-only blob is refused before the signature is even looked at
+    let install = |sealed: &[u8]| {
+        call(
+            op::INSTALL,
+            &proto::SealedWith { sealed: sealed.to_vec(), data: mandate.encode(), extra: Some(m.sig().to_vec()) }
+                .encode(),
+        )
+    };
+    let r = install(&keys_only);
+    assert!(!r.ok && r.reasons == vec!["INSTALL_AFTER_ANCHOR"], "keys-only re-INSTALL: {:?}", r.reasons);
+
+    // R13 rule 4 (TPM_REQUIRED): the wallet's own pre-anchor blob (tpm = None) is not waved through for having
+    // nothing to prove — not for the chain view, not for a judgement
+    let r = call(op::HEADERS, &proto::SealedWith { sealed: unbound.clone(), data: raw.clone(), extra: None }.encode());
+    assert!(!r.ok && r.reasons == vec!["TPM_REQUIRED"], "proof-less HEADERS on the unanchored blob: {:?}", r.reasons);
+    let r = call(op::JUDGE, &proto::SealedWith { sealed: unbound.clone(), data: bytes.clone(), extra: None }.encode());
+    assert!(!r.ok && r.reasons == vec!["TPM_REQUIRED"], "proof-less JUDGE on the unanchored blob: {:?}", r.reasons);
+
+    // R13 rule 2 (STATE_ROLLBACK, L-01): the FREEZE in (B) sealed a later blob of the anchored lineage and the host
+    // kept the old one — its seq is unchanged (no signature) and its counter still matches the TPM (the host never
+    // incremented), so R9 and the signing mark both pass; the operation mark refuses it, fresh proof and all
+    let r = fresh_call(
+        &tpm,
+        op::JUDGE,
+        &proto::SealedWith { sealed: bound.clone(), data: bytes.clone(), extra: None }.encode(),
+    );
+    assert!(!r.ok && r.reasons == vec!["STATE_ROLLBACK"], "the pre-FREEZE blob: {:?}", r.reasons);
+
+    // a fresh load that worked on the real lineage first: the keys-only blob (ops 0) is behind the operation mark
+    call(op::TEST_RESET_SESSION, &[]);
+    let r = call(op::FREEZE, &unbound);
+    assert!(r.ok, "the unanchored blob in a load that has seen no anchor: {:?}", r.reasons);
+    let r = install(&keys_only);
+    assert!(
+        !r.ok && r.reasons == vec!["STATE_ROLLBACK"],
+        "keys-only INSTALL after an op on the lineage: {:?}",
+        r.reasons
+    );
+
+    // the stated residual (C-R13-1, THREAT-MODEL §5): in a fresh load that has seen nothing, the keys-only blob
+    // installs — UNARMED: the reinstalled lineage judges nothing until the owner arms it in person, and the owner's
+    // tool refuses on the regressions its record shows (ops, tpm_bound, policy)
+    call(op::TEST_RESET_SESSION, &[]);
+    let r = install(&keys_only);
+    assert!(r.ok, "the residual: {:?}", r.reasons);
+    let b0 = proto::SealedResponse::decode(&r.payload).unwrap().sealed;
+    let st = status_of(&b0);
+    assert!(!st.tpm_bound && !st.boot_armed, "reinstalled: unanchored and unarmed — {st:?}");
+    let r = call(op::HEADERS, &proto::SealedWith { sealed: b0.clone(), data: raw, extra: None }.encode());
+    assert!(r.ok, "the chain view needs no arm: {:?}", r.reasons);
+    let b0 = proto::HeadersResponse::decode(&r.payload).unwrap().sealed;
+    let r = call(op::JUDGE, &proto::SealedWith { sealed: b0, data: bytes, extra: None }.encode());
+    assert!(!r.ok && r.reasons == vec!["NOT_ARMED"], "no signature leaves the reinstalled lineage: {:?}", r.reasons);
+}
+
+/// F-2026-12-02-01 (Critical): before R13 the attested identity card did not bind the recovery key — two INITs with
+/// the same seed and identity key but different `recovery_pk` produced byte-identical cards and card signatures, so
+/// a host that substituted the recovery key left nothing in the attested material for the owner to compare. INVERTED
+/// by the card v2 of R13 (`REQ-r13-reaudit-design-2026-12-02.md` §1): the card names both keys the enclave bound.
+#[test]
+fn finding_2026_12_02_01_identity_card_binds_the_recovery_key() {
+    let _guard = SESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let owner = p256_key(0xc1);
+    let recovery_real = p256_key(0xd2);
+    let recovery_subst = p256_key(0xd3);
+    let entropy = [0x45u8; 32];
+    let mut cards = Vec::new();
+    for rec in [&recovery_real, &recovery_subst] {
+        call(op::TEST_RESET_SESSION, &[]);
+        let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: rec.pk };
+        let treq = proto::TestInitRequest { init, seed: entropy, identity_sk: [0x66; 32], state: vec![] };
+        let r = call(op::TEST_INIT, &treq.encode());
+        assert!(r.ok, "{:?}", r.reasons);
+        let ir = proto::InitResponse::decode(&r.payload).unwrap();
+        cards.push((ir.card.clone(), ir.card_sig));
+    }
+    assert_ne!(cards[0].0, cards[1].0, "R13 card v2: the card bytes bind the recovery key");
+    assert_ne!(cards[0].1, cards[1].1, "and so does the card signature");
+    for ((card_bytes, _), rec) in cards.iter().zip([&recovery_real, &recovery_subst]) {
+        let card = proto::IdentityCard::decode(card_bytes).expect("a v2 card decodes");
+        assert_eq!(card.recovery_pk, rec.pk, "the card names the recovery key the enclave bound");
+        assert_eq!(card.owner_pk, owner.pk, "and the owner key it bound");
+    }
+}
+
+/// F-2026-12-02-03 (High): before R13 the PSBT was classified against the opened (pre-activation) mandate while the
+/// judge activated the pending one before reading the caps, so a `Trusted{dest}` index resolved against the new
+/// list: a pending loosening that reordered the trusted list, activated inside JUDGE, let a payout to the first OLD
+/// entry (cap 1 000) be charged against the first NEW entry (cap 200 000) and ACCEPTED. INVERTED by R13 §3: the
+/// mandate due at this height is activated before classification, so one list classifies, judges and receipts.
+#[test]
+fn finding_2026_12_02_03_classified_against_the_activated_mandate() {
+    let _guard = SESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let secp = Secp256k1::new();
+    let owner = p256_key(0xc1);
+    let recovery = p256_key(0xd2);
+    let entropy = [0x46u8; 32];
+    call(op::TEST_RESET_SESSION, &[]);
+    let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: recovery.pk };
+    let treq = proto::TestInitRequest { init, seed: entropy, identity_sk: [0x66; 32], state: vec![] };
+    let r = call(op::TEST_INIT, &treq.encode());
+    assert!(r.ok, "{:?}", r.reasons);
+    let ir = proto::InitResponse::decode(&r.payload).unwrap();
+    let w = wallet(&entropy, bitcoin::Network::Regtest, 1);
+    let enclave_id = signer_core::sha256(&ir.identity_pk);
+    let genesis = Header {
+        version: bitcoin::block::Version::TWO,
+        prev_blockhash: bitcoin::BlockHash::all_zeros(),
+        merkle_root: bitcoin::TxMerkleNode::all_zeros(),
+        time: 1_000_000,
+        bits: CompactTarget::from_consensus(0x207f_ffff),
+        nonce: 0,
+    };
+    let cp = mine(&genesis, 1_000_000, 1);
+    // the payout helper pays `foreign`; X is that script with a small cap, Y another script with a large one
+    let foreign = wallet(&[0x77; 32], bitcoin::Network::Regtest, 1).spk(&secp, 0, 1);
+    let other = wallet(&[0x78; 32], bitcoin::Network::Regtest, 1).spk(&secp, 0, 1);
+    let x = |cap: u64| TrustedDest {
+        label: "x".into(),
+        matcher: Matcher::Address { script_pubkey: foreign.to_bytes() },
+        max_per_tx: cap,
+        max_per_window: cap,
+    };
+    let y = |cap: u64| TrustedDest {
+        label: "y".into(),
+        matcher: Matcher::Address { script_pubkey: other.to_bytes() },
+        max_per_tx: cap,
+        max_per_window: cap,
+    };
+    let mut old = regtest_mandate(ir.fingerprint, &cp);
+    old.destinations.trusted = vec![x(1_000), y(100_000)];
+    let mut m = Message::PolicyUpdate { enclave_id, nonce: 0, mandate: old.encode(), sig: [0; 64] };
+    owner.sign(&mut m);
+    let r = call(
+        op::INSTALL,
+        &proto::SealedWith { sealed: ir.sealed.clone(), data: old.encode(), extra: Some(m.sig().to_vec()) }.encode(),
+    );
+    assert!(r.ok, "install: {:?}", r.reasons);
+    let mut blob = proto::SealedResponse::decode(&r.payload).unwrap().sealed;
+    // a loosening that REORDERS the list (Y first, with a raised cap): pending, timelocked
+    let mut new = old.clone();
+    new.destinations.trusted = vec![y(200_000), x(1_000)];
+    let mut m2 = Message::PolicyUpdate { enclave_id, nonce: 1, mandate: new.encode(), sig: [0; 64] };
+    owner.sign(&mut m2);
+    let r =
+        call(op::APPLY_MESSAGE, &proto::SealedWith { sealed: blob.clone(), data: m2.encode(), extra: None }.encode());
+    assert!(r.ok, "the loosening goes pending: {:?}", r.reasons);
+    blob = proto::SealedResponse::decode(&r.payload).unwrap().sealed;
+    let act_h = state_of(&blob).pending.as_ref().expect("pending").activation_height;
+    // headers past the activation height (HEADERS never activates)
+    let mut last = cp;
+    let mut height = 100u32;
+    let mut hs = Vec::new();
+    while height < act_h {
+        let h = mine(&last, last.time.checked_add(10).unwrap(), 500u32.checked_add(height).unwrap());
+        hs.push(serialize(&h));
+        last = h;
+        height = height.checked_add(1).unwrap();
+        if hs.len() == 100 || height == act_h {
+            let r =
+                call(op::HEADERS, &proto::SealedWith { sealed: blob.clone(), data: hs.concat(), extra: None }.encode());
+            assert!(r.ok, "headers to {height}: {:?}", r.reasons);
+            blob = proto::HeadersResponse::decode(&r.payload).unwrap().sealed;
+            hs.clear();
+        }
+    }
+    let sb = state_of(&blob);
+    assert!(sb.pending.is_some() && sb.mandate == old, "due but not yet activated: the opened mandate is the old one");
+    // R13 §3: the mandate due at this height is activated BEFORE classification, so the payout of 50 000 to X is
+    // charged to X (cap 1 000) wherever X stands in the activated list — refused. Before R13 it was classified
+    // against the old list (index 0 = X) and judged against the new one (index 0 = Y, cap 200 000): accepted.
+    let psbt = payout_psbt(&secp, &w, 1, 5, 2_000_000, 50_000, 2_000);
+    let r = call(op::JUDGE, &proto::SealedWith { sealed: blob.clone(), data: psbt.serialize(), extra: None }.encode());
+    assert!(!r.ok && r.reasons.contains(&"CAP_TRUSTED_TX".to_string()), "X's own cap applies: {:?}", r.reasons);
+    // within X's cap: accepted, judged and receipted against the ACTIVATED mandate
+    let psbt = payout_psbt(&secp, &w, 1, 5, 2_000_000, 900, 2_000);
+    let r = call(op::JUDGE, &proto::SealedWith { sealed: blob.clone(), data: psbt.serialize(), extra: None }.encode());
+    assert!(r.ok, "within X's cap under the activated list: {:?}", r.reasons);
+    let jr = proto::JudgeResponse::decode(&r.payload).unwrap();
+    let sc = state_of(&jr.sealed);
+    assert!(sc.pending.is_none() && sc.mandate == new, "the pending mandate activated in the call");
+    let receipt = signer_core::receipt::Receipt::decode(&jr.receipt).unwrap();
+    assert_eq!(receipt.mandate_hash, new.hash(), "the receipt names the mandate that judged");
+    assert_eq!(receipt.trusted, vec![("x".to_string(), 900)], "charged to X under the activated list");
+}
+
+/// L-06 (R13): the proof slot takes the largest proof the decoder accepts — an attest of `MAX_ATTEST_LEN` (512)
+/// bytes with the 64-byte signature and the 4-byte length prefix, 580 bytes. Before R13 the slot was 576 bytes: an
+/// attest of 509–512 bytes decoded but was refused at the deposit (`TPM_NONCE`), a size-dependent refusal no vector
+/// covered. The deposit only — such a proof fails verification at the next proof-gated call like any other garbage.
+#[test]
+fn tpm_proof_deposit_takes_the_largest_decodable_proof_l06() {
+    let _guard = SESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for len in [508usize, 509, 511, 512] {
+        call(op::TEST_RESET_SESSION, &[]);
+        assert!(call(op::TPM_NONCE, &[]).ok);
+        let r = call(op::TPM_PROOF, &proto::TpmProof { attest: vec![0xA5; len], sig: [1; 64] }.encode());
+        assert!(r.ok, "an attest of {len} bytes is deposited: {:?}", r.reasons);
+    }
+    call(op::TEST_RESET_SESSION, &[]);
+    assert!(call(op::TPM_NONCE, &[]).ok);
+    let r = call(op::TPM_PROOF, &proto::TpmProof { attest: vec![0xA5; 513], sig: [1; 64] }.encode());
+    assert!(!r.ok && r.reasons == vec!["TPM_PARSE"], "above the decoder's bound: {:?}", r.reasons);
+    call(op::TEST_RESET_SESSION, &[]);
 }
