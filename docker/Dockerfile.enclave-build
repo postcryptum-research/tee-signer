@@ -27,7 +27,8 @@ RUN sed -i "s|http://archive.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubunt
 # source below priority 1000 — so the three drifted between builders (openssl 3.0.2-0ubuntu1.30 on 12-02, .31 on 12-03,
 # a different image digest) while enclave.so stayed byte-identical. The snapshot origin pinned above 1000 and one
 # allowed downgrade bring them back to the snapshot's versions: from here every package in the image, hence the
-# MANIFEST and the image digest, is the snapshot's whatever the day. None of the three reaches the enclave.
+# MANIFEST, is the snapshot's whatever the day. None of the three reaches the enclave. The Docker image digest is not
+# a claim — layer metadata differs between machines; the claim is MRENCLAVE / the SIGSTRUCT fields and enclave.so.
 RUN printf 'Package: *\nPin: origin "snapshot.ubuntu.com"\nPin-Priority: 1001\n' > /etc/apt/preferences.d/99snapshot && \
     apt-get update && apt-get install -y --no-install-recommends --allow-downgrades openssl libssl3 ca-certificates && \
     rm -rf /var/lib/apt/lists/*

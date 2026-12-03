@@ -134,8 +134,11 @@ measurement, a wrong signer and an unbound quote — those refusals are part of 
   `openssl 3.0.2-0ubuntu1.30` on the project's box, `.31` on the auditor's machine, `enclave.so` byte-identical. That is
   **not** a build difference: the claim is `MRENCLAVE` and the SIGSTRUCT fields (`compare-builds.sh`) and, in practice,
   `enclave.so`; compare those. From the recipe after `2a4a875` (the L-02 follow-up of 2026-12-03) the three are re-pinned
-  to the snapshot — an apt origin pin above priority 1000 and one allowed downgrade right after the switch — so the whole
-  image is the snapshot's whatever the day, and the `MANIFEST` lists them. The `MANIFEST` names the base digest, the
+  to the snapshot — an apt origin pin above priority 1000 and one allowed downgrade right after the switch — so every
+  package in the image is the snapshot's whatever the day, and the `MANIFEST` lists them (the auditor's rebuild of
+  `2a4a875` with the new recipe, 2026-12-03: `enclave.so` and `MRENCLAVE` unchanged, the `MANIFEST` differing from the
+  old recipe's in those three lines only). The Docker image digest itself is **not** a claim: layer metadata differs
+  between machines even for identical content; compare the `MANIFEST`, then the measurement. The `MANIFEST` names the base digest, the
   snapshot instant, the installer's sha256 and the versions of `gcc`, `binutils`, `libc6`, `make`, `openssl`, `libssl3`
   and `ca-certificates`.
 - Intel's apt repository and SDK installer are fetched by version at image-build time, the installer checked against
