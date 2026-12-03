@@ -3,10 +3,10 @@
 //! certificate in NV `0x01C101D0`, issued under Microsoft's CA) runs `TPM2_Certify` over OUR attestation key with the
 //! owner's nonce; this module checks, against the bytes `signerd tpm-certify-ak` carried:
 //!
-//! 1. the platform AK certificate chains to the root the owner pins (`--tpm-root-file`, its SHA-256 equal to the
-//!    compiled-in pin or to the owner's explicit `--accept-root`), through the intermediates given, every certificate
-//!    valid at the owner's clock, every signature genuine (C-R14-3: the pin is the fingerprint read from the node's
-//!    real chain at the IMPL review; no EK certificate is required — C-R14-2);
+//! 1. the platform AK certificate chains to the root file the owner gives, whose SHA-256 must equal the compiled-in
+//!    pin — no runtime flag replaces it (changing the anchor is a rebuild and a review, C-R14-3) — through the
+//!    intermediates given, every certificate valid at the owner's clock, every signature genuine (no EK certificate is
+//!    required — C-R14-2);
 //! 2. the certificate's RSA key equals the platform AK's public area;
 //! 3. the certify signature verifies under that key over the attest bytes;
 //! 4. the attest is a `TPM_ST_ATTEST_CERTIFY` over the owner's nonce whose certified Name is the Name of OUR AK's
@@ -24,9 +24,8 @@ use x509_cert::Certificate;
 /// The SHA-256 of the DER of the Azure vTPM root the tool pins: "Azure Virtual TPM Root Certificate Authority 2023"
 /// (RSA-4096, valid 2023-06-01 … 2048-06-01), as Microsoft publishes it (pkiops `.crt` and the Trusted Launch FAQ —
 /// the same bytes), verified independently by the auditor from their own download (C-R14-3, 2026-12-03).
-/// `--accept-root` still overrides it — the owner's explicit decision, printed.
-pub const AZURE_VTPM_ROOT_SHA256: Option<&str> =
-    Some("e6c596b17f8ffefba5c300f714cfb1260c6028704ecf7becc4ab5018efb00e95");
+/// Nothing at run time replaces it: another root is a rebuild and a review.
+pub const AZURE_VTPM_ROOT_SHA256: &str = "e6c596b17f8ffefba5c300f714cfb1260c6028704ecf7becc4ab5018efb00e95";
 
 const TPM_GENERATED: u32 = 0xff54_4347;
 const ST_ATTEST_CERTIFY: u16 = 0x8017;
@@ -201,20 +200,13 @@ pub fn verify(
     nonce: &[u8; 32],
     root_der: &[u8],
     intermediates_der: &[Vec<u8>],
-    accept_root: Option<&str>,
+    pinned_root_sha256: &str,
     now: u64,
 ) -> Result<Verdict> {
-    // the root the owner pins
+    // the pinned root: `tpm-verify-ak` passes the compiled-in AZURE_VTPM_ROOT_SHA256, nothing else
     let root_sha = hex::encode(Sha256::digest(root_der));
-    let want = match (AZURE_VTPM_ROOT_SHA256, accept_root) {
-        (_, Some(a)) => a.trim().to_lowercase(),
-        (Some(p), None) => p.to_string(),
-        (None, None) => bail!(
-            "AK_CERT_CHAIN: no root is pinned in this build yet (C-R14-3); name the root you verified with --accept-root {root_sha}"
-        ),
-    };
-    if root_sha != want {
-        bail!("AK_CERT_CHAIN: the root file's SHA-256 is {root_sha}, the pinned root is {want}");
+    if root_sha != pinned_root_sha256 {
+        bail!("AK_CERT_CHAIN: the root file's SHA-256 is {root_sha}, the pinned root is {pinned_root_sha256}");
     }
     let root = Certificate::from_der(root_der).map_err(|e| anyhow!("AK_CERT_CHAIN: the root: {e}"))?;
     let pool: Vec<Certificate> = intermediates_der
@@ -384,7 +376,7 @@ mod real_azure_chain {
         let (root, ica) = (cert(ROOT), cert(ICA03));
         let fp = hex::encode(<Sha256 as sha2::Digest>::digest(root.to_der().unwrap()));
         assert_eq!(fp, "e6c596b17f8ffefba5c300f714cfb1260c6028704ecf7becc4ab5018efb00e95");
-        assert_eq!(AZURE_VTPM_ROOT_SHA256, Some(fp.as_str()), "the compiled-in pin is the published root");
+        assert_eq!(AZURE_VTPM_ROOT_SHA256, fp, "the compiled-in pin is the published root");
         let names = build_chain(&ica, &[], &root, NOW).unwrap();
         assert_eq!(names.len(), 2, "{names:?}");
         assert!(
@@ -553,7 +545,7 @@ mod tests {
         }
     }
     fn run(f: &Fx) -> Result<Verdict> {
-        verify(&f.ev, &f.our_pk, &[0x11; 32], &f.root, std::slice::from_ref(&f.inter), Some(&f.root_sha), NOW)
+        verify(&f.ev, &f.our_pk, &[0x11; 32], &f.root, std::slice::from_ref(&f.inter), &f.root_sha, NOW)
     }
     fn refused(f: &Fx, code: &str) {
         let e = run(f).unwrap_err().to_string();
@@ -573,13 +565,15 @@ mod tests {
         let mut f = fixture();
         f.root_sha = "00".repeat(32);
         refused(&f, "AK_CERT_CHAIN");
-        // nothing accepted: the pinned root is Microsoft's, not this throwaway one
+        // the build's pin (Microsoft's root) refuses this throwaway root — what `tpm-verify-ak` passes
         let f = fixture();
-        let e = verify(&f.ev, &f.our_pk, &[0x11; 32], &f.root, std::slice::from_ref(&f.inter), None, NOW).unwrap_err();
+        let e =
+            verify(&f.ev, &f.our_pk, &[0x11; 32], &f.root, std::slice::from_ref(&f.inter), AZURE_VTPM_ROOT_SHA256, NOW)
+                .unwrap_err();
         assert!(e.to_string().starts_with("AK_CERT_CHAIN"), "{e}");
         // the intermediate missing
         let f = fixture();
-        let e = verify(&f.ev, &f.our_pk, &[0x11; 32], &f.root, &[], Some(&f.root_sha), NOW).unwrap_err();
+        let e = verify(&f.ev, &f.our_pk, &[0x11; 32], &f.root, &[], &f.root_sha, NOW).unwrap_err();
         assert!(e.to_string().contains("no issuer"), "{e}");
         // an expired leaf
         let mut f = fixture();
