@@ -15,12 +15,23 @@
 FROM ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb
 ENV DEBIAN_FRONTEND=noninteractive SOURCE_DATE_EPOCH=1700000000 LC_ALL=C.UTF-8
 # The CA store first, from the live archive (the snapshot service is https-only and the base image carries no CA
-# bundle; ca-certificates decides no byte of the enclave). Then the archive at a fixed instant (snapshot.ubuntu.com):
+# bundle; ca-certificates decides no byte of the enclave and is re-pinned to the snapshot below). Then the archive at a
+# fixed instant (snapshot.ubuntu.com):
 # every later apt-get resolves against that instant, so gcc, binutils and libc are the same on every rebuild.
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 ARG UBUNTU_SNAPSHOT=20261201T000000Z
 RUN sed -i "s|http://archive.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}|g; s|http://security.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}|g" /etc/apt/sources.list && \
     echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99snapshot
+# L-02 follow-up (the auditor's reproduction of cd19586d…, 2026-12-03): the bootstrap above left ca-certificates and its
+# openssl/libssl3 at the LIVE archive's versions of the build day, and apt never downgrades an installed package for a
+# source below priority 1000 — so the three drifted between builders (openssl 3.0.2-0ubuntu1.30 on 12-02, .31 on 12-03,
+# a different image digest) while enclave.so stayed byte-identical. The snapshot origin pinned above 1000 and one
+# allowed downgrade bring them back to the snapshot's versions: from here every package in the image, hence the
+# MANIFEST, is the snapshot's whatever the day. None of the three reaches the enclave. The Docker image digest is not
+# a claim — layer metadata differs between machines; the claim is MRENCLAVE / the SIGSTRUCT fields and enclave.so.
+RUN printf 'Package: *\nPin: origin "snapshot.ubuntu.com"\nPin-Priority: 1001\n' > /etc/apt/preferences.d/99snapshot && \
+    apt-get update && apt-get install -y --no-install-recommends --allow-downgrades openssl libssl3 ca-certificates && \
+    rm -rf /var/lib/apt/lists/*
 # libtss2-dev + pkg-config: the daemon's `tss` TPM transport (REQ-r9, host side only — nothing of
 # libtss2 enters the enclave; gate 5 proves the measurement is unchanged by this line).
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -80,5 +91,5 @@ RUN gcc -O2 -Wall -o /src/host/dcap-quote-helper /src/docker/dcap-quote-helper.c
 # Manifest of everything that decides the measurement.
 # R13 L-02: the manifest names the base digest, the archive snapshot, the SDK installer's sha256 and the versions of
 # every toolchain package that decides the bytes (gcc, g++, binutils, libc6, make) — a second builder compares these first.
-RUN bash -c 'cd /src && { echo "image: tee-signer-build"; echo "base: ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb"; echo "apt snapshot: ${UBUNTU_SNAPSHOT}"; echo "ubuntu: $(. /etc/os-release && echo $VERSION)"; echo "gcc: $(gcc --version | head -1)"; echo "rust: $(rustc --version)"; dpkg -l | grep -E "^ii  (gcc|g\\+\\+|binutils|libc6|make|python3|openssl):?[a-z0-9]* " | awk "{print \$2\" \"\$3}"; dpkg -l | grep -E "^ii  libsgx" | awk "{print \$2\" \"\$3}"; echo "sdk: $(cat /opt/intel/sgxsdk/version.txt 2>/dev/null || echo 2.28.100.1)"; echo "sdk installer sha256: ${SGX_SDK_SHA256}"; echo "signerd features: sgx,tss"; dpkg -l | grep -E "^ii  libtss2-dev" | awk "{print \$2\" \"\$3}"; echo "SOURCE_DATE_EPOCH: $SOURCE_DATE_EPOCH"; } > /src/MANIFEST'
+RUN bash -c 'cd /src && { echo "image: tee-signer-build"; echo "base: ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb"; echo "apt snapshot: ${UBUNTU_SNAPSHOT}"; echo "ubuntu: $(. /etc/os-release && echo $VERSION)"; echo "gcc: $(gcc --version | head -1)"; echo "rust: $(rustc --version)"; dpkg -l | grep -E "^ii  (gcc|g\\+\\+|binutils|libc6|make|python3|openssl|libssl3|ca-certificates):?[a-z0-9]* " | awk "{print \$2\" \"\$3}"; dpkg -l | grep -E "^ii  libsgx" | awk "{print \$2\" \"\$3}"; echo "sdk: $(cat /opt/intel/sgxsdk/version.txt 2>/dev/null || echo 2.28.100.1)"; echo "sdk installer sha256: ${SGX_SDK_SHA256}"; echo "signerd features: sgx,tss"; dpkg -l | grep -E "^ii  libtss2-dev" | awk "{print \$2\" \"\$3}"; echo "SOURCE_DATE_EPOCH: $SOURCE_DATE_EPOCH"; } > /src/MANIFEST'
 WORKDIR /src/enclave
