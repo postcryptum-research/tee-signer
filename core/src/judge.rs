@@ -290,10 +290,13 @@ fn judge_checks(
     }
 
     // --- per-window caps ---
+    // REQ-r15: each cap is judged against the sum of every slot of the ring (the last `N + 1` buckets) plus the
+    // candidate — an overflow of that sum is a refusal (IMPL checkpoint 1)
     let w = &s.window;
-    let w_outflow = add(w.outflow, net_outflow).map_err(|r| (r, false))?;
-    let w_unlisted = add(w.unlisted, unlisted).map_err(|r| (r, false))?;
-    let w_fees = add(w.fees, fee).map_err(|r| (r, false))?;
+    let overflow = || (Refusal::one(Reason::Overflow), false);
+    let w_outflow = add(w.outflow_sum().ok_or_else(overflow)?, net_outflow).map_err(|r| (r, false))?;
+    let w_unlisted = add(w.unlisted_sum().ok_or_else(overflow)?, unlisted).map_err(|r| (r, false))?;
+    let w_fees = add(w.fees_sum().ok_or_else(overflow)?, fee).map_err(|r| (r, false))?;
     #[cfg(feature = "hollow-test")]
     let window_caps = g.window_caps;
     #[cfg(not(feature = "hollow-test"))]
@@ -311,20 +314,25 @@ fn judge_checks(
             }
         }
     }
+    // per trusted label: the window sum for the check, the head slot for the commit
+    let head = w.head_slot();
+    let ring = w.ring_len();
     let mut w_trusted = w.trusted.clone();
     for (label, v) in &trusted {
         let d = m.destinations.trusted.iter().find(|d| &d.label == label);
         let entry = match w_trusted.iter_mut().find(|(l, _)| l == label) {
             Some(e) => e,
             None => {
-                w_trusted.push((label.clone(), 0));
+                w_trusted.push((label.clone(), alloc::vec![0; ring]));
                 w_trusted.last_mut().expect("just pushed")
             }
         };
-        entry.1 = add(entry.1, *v).map_err(|r| (r, false))?;
+        let slot = entry.1.get_mut(head).ok_or_else(overflow)?;
+        *slot = add(*slot, *v).map_err(|r| (r, false))?;
+        let total = crate::state::ring_sum(&entry.1).ok_or_else(overflow)?;
         if window_caps {
             if let Some(d) = d {
-                if entry.1 > d.max_per_window {
+                if total > d.max_per_window {
                     reasons.push(Reason::CapTrustedWindow(label.clone()));
                 }
             }
@@ -342,9 +350,11 @@ fn judge_checks(
     #[cfg(not(feature = "hollow-test"))]
     let commit = true;
     if commit {
-        s.window.outflow = w_outflow;
-        s.window.unlisted = w_unlisted;
-        s.window.fees = w_fees;
+        // the candidate goes into the head bucket (the sums above were only for the check)
+        let h = s.window.head_slot();
+        s.window.outflow[h] = add(s.window.outflow[h], net_outflow).map_err(|r| (r, false))?;
+        s.window.unlisted[h] = add(s.window.unlisted[h], unlisted).map_err(|r| (r, false))?;
+        s.window.fees[h] = add(s.window.fees[h], fee).map_err(|r| (r, false))?;
         s.window.trusted = w_trusted;
         s.own_index_bound = new_bound;
         s.seq = seq;

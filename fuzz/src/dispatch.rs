@@ -222,7 +222,7 @@ fn decode_env(b: &[u8]) -> Option<Env> {
 
 /// The envelope and whether its state was sealed under an encoding version before REQ-r12 (such a state decodes
 /// with `ops = 0` and re-seals as version 3 — the one accepted non-canonical input, by design §2.6).
-fn decode_env_versioned(b: &[u8]) -> Option<(Env, bool)> {
+fn decode_env_versioned(b: &[u8]) -> Option<(Env, Option<u16>)> {
     let mut d = Dec::new(b);
     if d.u16().ok()? != ENVELOPE_VERSION {
         return None;
@@ -237,12 +237,15 @@ fn decode_env_versioned(b: &[u8]) -> Option<(Env, bool)> {
             Ok(signer_core::tpm_attest::TpmAnchor { ak_pk: d.fixed()?, nv_name: d.fixed()?, expected: d.u64()? })
         })
         .ok()?;
-    let mut old_state = false;
+    let mut old_state = None;
     let state = d
         .option(|d| {
             let raw = d.bytes(limits::MAX_SEALED)?;
-            if raw.len() >= 2 && u16::from_le_bytes([raw[0], raw[1]]) != signer_core::state::STATE_VERSION_OPS {
-                old_state = true;
+            if raw.len() >= 2 {
+                let v = u16::from_le_bytes([raw[0], raw[1]]);
+                if v != signer_core::state::STATE_VERSION_WINDOW {
+                    old_state = Some(v);
+                }
             }
             State::decode(&raw)
         })
@@ -293,12 +296,14 @@ pub fn open_env(sealed: &[u8]) -> Option<Env> {
         return None;
     }
     let (env, old_state) = decode_env_versioned(&plain)?;
-    if old_state {
-        // REQ-r12 §2.6: a pre-R12 state re-seals as version 3 — the re-encoding is a different, canonical plaintext
-        // of the same envelope
+    if let Some(v) = old_state {
+        // REQ-r12 §2.6, REQ-r15 Q3: a pre-R15 state re-seals as version 4 — the re-encoding is a different, canonical
+        // plaintext of the same envelope; a pre-R12 one decodes with ops = 0
         let re = encode_env(&env);
-        assert_eq!(decode_env(&re).as_ref(), Some(&env), "F10: the v3 re-encoding of an old-state envelope differs");
-        assert!(env.state.as_ref().is_none_or(|s| s.ops == 0), "F10: an old-version state decoded with ops != 0");
+        assert_eq!(decode_env(&re).as_ref(), Some(&env), "F10: the v4 re-encoding of an old-state envelope differs");
+        if v != signer_core::state::STATE_VERSION_OPS {
+            assert!(env.state.as_ref().is_none_or(|s| s.ops == 0), "F10: a pre-R12 state decoded with ops != 0");
+        }
     } else {
         // C-R10-2 on the envelope: whatever the enclave accepts as its own blob re-encodes to the same plaintext
         assert_eq!(encode_env(&env), plain, "F10: an accepted envelope is not canonical (C-R10-2)");
@@ -877,10 +882,10 @@ impl H {
                     chain_frozen: st.chain.frozen,
                     best_height: st.chain.best.map(|b| b.height).unwrap_or(0),
                     best_hash: st.chain.best.map(|b| b.hash).unwrap_or([0; 32]),
-                    window_start: st.window.start_height,
-                    window_outflow: st.window.outflow,
-                    window_unlisted: st.window.unlisted,
-                    window_fees: st.window.fees,
+                    window_start: st.window.start_height(),
+                    window_outflow: st.window.outflow_sum().unwrap_or(u64::MAX),
+                    window_unlisted: st.window.unlisted_sum().unwrap_or(u64::MAX),
+                    window_fees: st.window.fees_sum().unwrap_or(u64::MAX),
                     mandate_hash: st.mandate.hash(),
                     pending: st.pending.as_ref().map(|p| (p.mandate.hash(), p.activation_height)),
                     pending_owner: st.pending_owner.as_ref().map(|p| p.activation_height),

@@ -151,6 +151,14 @@ case_ "R14: the card does not name the genesis anchor" \
   enclave/rcore/src/ops.rs 's/^        genesis: genesis\.as_ref\(\)\.map\(card_genesis\),/        genesis: None,/' '        genesis: None,'
 case_ "R14 C-R14-1: the envelope/state identity re-check dropped" \
   enclave/rcore/src/ops.rs 's/^        Some\(t\) if t\.identity_digest\(\) == g\.identity_digest\(\) => Ok\(\(\)\),/        Some(_) | None => Ok(()),/' 'Some(_) | None => Ok(()),'
+case_ "R15: the ring holds N buckets, not N + 1 (REQ-r14 part C's mistake: 2 x cap within W blocks)" \
+  core/src/state.rs 's/\.saturating_add\(1\)\.min\(MAX_BUCKETS\);/.min(MAX_BUCKETS);/' 'unwrap_or(MAX_BUCKETS.saturating_sub(1)).min(MAX_BUCKETS);'
+case_ "R15: the buckets the head passes over are not zeroed (a spend never leaves the window)" \
+  core/src/state.rs 's/^            self\.outflow\[slot\] = 0;$/            let _ = slot;/' '            let _ = slot;'
+case_ "R15: a window-length change does not collapse the ring (old buckets read with the new length)" \
+  core/src/state.rs 's/^        if self\.window\.bucket != bucket \|\| self\.window\.ring_len\(\) != ring \{$/        if false \&\& (self.window.bucket != bucket || self.window.ring_len() != ring) {/' 'if false && (self.window.bucket'
+case_ "R15: the judge sums only the head bucket, not the ring (the tumbling burst back)" \
+  core/src/judge.rs 's/let w_outflow = add\(w\.outflow_sum\(\)\.ok_or_else\(overflow\)\?, net_outflow\)/let w_outflow = add(w.outflow[w.head_slot()], net_outflow)/' 'let w_outflow = add(w.outflow[w.head_slot()], net_outflow)'
 
 
 echo "== core/ and enclave/rcore/src/ restored: $([ -z "$(git status --porcelain core/ enclave/rcore/src/)" ] && echo clean || echo 'DIRTY — check git status')"

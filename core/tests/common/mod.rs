@@ -306,3 +306,11 @@ pub fn build_psbt(w: &Wallet, ins: &[In], outs: &[Out], version: i32, rbf: bool)
 pub fn foreign_spk(index: u32) -> ScriptBuf {
     wallet(0x77).spk(0, index)
 }
+
+/// REQ-r15: usage already spent in the current (head) bucket of the window.
+pub fn spend_in_head(s: &mut State, outflow: u64, unlisted: u64, fees: u64) {
+    let h = s.window.head_slot();
+    s.window.outflow[h] = outflow;
+    s.window.unlisted[h] = unlisted;
+    s.window.fees[h] = fees;
+}
