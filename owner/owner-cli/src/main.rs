@@ -869,8 +869,11 @@ fn to_mandate(j: &MandateJson) -> Result<Mandate> {
 /// Human view of a canonical mandate, for `policy show` / `diff`.
 fn describe(m: &Mandate) -> Vec<(String, String)> {
     let mut v = vec![
+        // issue #23: the format version and the script types are shown too — what the owner signs is what they see
+        ("version".into(), m.version.to_string()),
         ("network".into(), format!("{:?}", m.network)),
         ("wallet.fingerprint".into(), hex::encode(m.wallet.fingerprint)),
+        ("wallet.scriptTypes".into(), format!("{:?}", m.wallet.script_types)),
         (
             "wallet.account".into(),
             format!("{}'/{}'/{}'", m.wallet.account.purpose, m.wallet.account.coin, m.wallet.account.account),
@@ -3661,6 +3664,14 @@ mod scan_cost_tests {
         );
         let j: MandateJson = serde_json::from_str(&json).expect("test json");
         to_mandate(&j).expect("test mandate")
+    }
+
+    /// issue #23: the owner sees the format version and the script types of the mandate they sign.
+    #[test]
+    fn describe_shows_the_version_and_the_script_types() {
+        let d = describe(&mandate_with(""));
+        assert!(d.iter().any(|(k, v)| k == "version" && v == "1"), "{d:?}");
+        assert!(d.iter().any(|(k, v)| k == "wallet.scriptTypes" && v.contains("P2wpkh")), "{d:?}");
     }
 
     #[test]

@@ -829,8 +829,10 @@ pub fn pass(sd: &Signerd, cfg: &Cfg) -> Result<i32> {
         hwm.seq = hwm.seq.max(max_seq);
         hwm.session_id = last_session.clone();
     }
+    // issue #23: a set beside the list for membership (the list keeps its display order and its JSON shape)
+    let mut known: std::collections::HashSet<String> = hwm.txids.iter().cloned().collect();
     for r in &receipts {
-        if !hwm.txids.contains(&r.txid) {
+        if known.insert(r.txid.clone()) {
             hwm.txids.push(r.txid.clone());
         }
     }
