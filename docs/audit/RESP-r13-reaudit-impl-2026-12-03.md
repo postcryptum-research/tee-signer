@@ -77,3 +77,11 @@ e2e-tss-local (реальный TPM): НЕ мой — у меня нет TPM-ж�
   R9 drill YES at 12:21:43Z) with no refusal of any kind. THREAT-MODEL §5: the five rows DEPLOYED. The follow-up PR #35
   (the bootstrap packages re-pinned to the snapshot; the auditor's criterion (i) and the box's (ii) both met) merged
   after the migration.
+- **The re-audit's informational items, for completeness (2026-12-03).** The auditor's report lists five informational
+  findings, I-01…I-05. I-01 and I-02 (the attestation-chain conformance checks in `piv_attest`: the inner and outer
+  signature algorithm compared; `pathLenConstraint` and an RSA key-size floor enforced) were taken into R13 and are
+  closed by it. I-03 (ECDSA low-s malleability; confirmed by the auditor not to break authorisation), I-04 (the monitor's
+  `acknowledge` suppresses only `SPEND_WITHOUT_RECEIPT`, not a `SEQ_REGRESSION` raised by a receipt that has gone — a
+  fail-safe direction: the regression still alarms) and I-05 (coverage and routing notes for review visibility) are
+  acknowledged and not actioned in R13; none is a tracked obligation, so none has a CONDITIONS row. Recorded so that
+  the public record carries all five, the count the paper cites.
