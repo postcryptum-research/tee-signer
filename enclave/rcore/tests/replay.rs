@@ -1915,6 +1915,60 @@ fn finding_2026_12_02_02_keys_only_reinstall_is_refused_after_the_anchor() {
     assert!(!r.ok && r.reasons == vec!["NOT_ARMED"], "no signature leaves the reinstalled lineage: {:?}", r.reasons);
 }
 
+/// R14 reproducer (C-R13-4; `REQ-r14-genesis-anchor-design-2026-12-03.md` §1.5), committed BEFORE the fix and
+/// asserting today's behaviour: the INIT blob is sealed with no TPM binding, so a fresh process re-opens and INSTALLs it
+/// with no counter proof at all, however far the real lineage has moved on, and the state it births is unanchored. (The
+/// anchored-lineage variant of the same residual is the tail of `finding_2026_12_02_02_…`.) R14 inverts this: an INIT
+/// that names a TPM pins the genesis anchor in the envelope, and the INSTALL of that blob needs a live proof equal to the
+/// genesis expectation — `TPM_REQUIRED` without one, `STATE_STALE` once the lineage has written.
+#[test]
+fn finding_r14_keys_only_install_in_a_fresh_process_needs_no_proof() {
+    let _guard = SESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let owner = p256_key(0xc1);
+    let recovery = p256_key(0xd2);
+    let entropy = [0x47u8; 32];
+    call(op::TEST_RESET_SESSION, &[]);
+    let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: recovery.pk };
+    let treq = proto::TestInitRequest { init, seed: entropy, identity_sk: [0x66; 32], state: vec![] };
+    let r = call(op::TEST_INIT, &treq.encode());
+    assert!(r.ok, "{:?}", r.reasons);
+    let ir = proto::InitResponse::decode(&r.payload).unwrap();
+    let keys_only = ir.sealed.clone();
+    let enclave_id = signer_core::sha256(&ir.identity_pk);
+    let genesis = Header {
+        version: bitcoin::block::Version::TWO,
+        prev_blockhash: bitcoin::BlockHash::all_zeros(),
+        merkle_root: bitcoin::TxMerkleNode::all_zeros(),
+        time: 1_000_000,
+        bits: CompactTarget::from_consensus(0x207f_ffff),
+        nonce: 0,
+    };
+    let cp = mine(&genesis, 1_000_000, 1);
+    let mandate = regtest_mandate(ir.fingerprint, &cp);
+    let mut m = Message::PolicyUpdate { enclave_id, nonce: 0, mandate: mandate.encode(), sig: [0; 64] };
+    owner.sign(&mut m);
+    let install = || {
+        call(
+            op::INSTALL,
+            &proto::SealedWith { sealed: keys_only.clone(), data: mandate.encode(), extra: Some(m.sig().to_vec()) }
+                .encode(),
+        )
+    };
+    // the real lineage: installed and moved on (a TPM, had there been one, would have counted every write)
+    let r = install();
+    assert!(r.ok, "install: {:?}", r.reasons);
+    let lineage = proto::SealedResponse::decode(&r.payload).unwrap().sealed;
+    let r = call(op::FREEZE, &lineage);
+    assert!(r.ok, "freeze: {:?}", r.reasons);
+
+    // a restart; the host presents the retained INIT blob — no TPM_NONCE, no TPM_PROOF
+    call(op::TEST_RESET_SESSION, &[]);
+    let r = install();
+    assert!(r.ok, "TODAY: the INIT blob installs in a fresh process with no proof — {:?}", r.reasons);
+    let st = status_of(&proto::SealedResponse::decode(&r.payload).unwrap().sealed);
+    assert!(!st.tpm_bound, "TODAY: the state it births is unanchored — {st:?}");
+}
+
 /// F-2026-12-02-01 (Critical): before R13 the attested identity card did not bind the recovery key — two INITs with
 /// the same seed and identity key but different `recovery_pk` produced byte-identical cards and card signatures, so
 /// a host that substituted the recovery key left nothing in the attested material for the owner to compare. INVERTED
