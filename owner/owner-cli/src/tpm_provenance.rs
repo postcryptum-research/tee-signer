@@ -359,6 +359,45 @@ pub fn read_certs(bytes: &[u8]) -> Result<Vec<Vec<u8>>> {
 }
 
 #[cfg(test)]
+mod real_azure_chain {
+    //! Microsoft's PUBLIC certificates, as published (2026-12-03): the root "Azure Virtual TPM Root Certificate Authority
+    //! 2023" (`microsoft.com/pkiops/certs/…2023.crt` and the Trusted Launch FAQ's PEM — the same bytes, SHA-256
+    //! E6C596B1…EFB00E95) and the intermediate "Global Virtual TPM CA - 03" from the FAQ. No node was read: this proves our
+    //! chain code accepts the real algorithms (RSA-4096 root, RSA-2048 CA, sha384WithRSA, pathLen 0) before C-R14-3.
+    use super::*;
+
+    const ROOT: &[u8] = include_bytes!("../tests/data/azure-vtpm-root-2023.pem");
+    const ICA03: &[u8] = include_bytes!("../tests/data/azure-vtpm-global-ca-03.pem");
+    const NOW: u64 = 1_764_806_400; // 2025-12-04, inside the CA's validity (2025-04-24 … 2027-04-24)
+
+    fn cert(b: &[u8]) -> Certificate {
+        let der = read_certs(b).unwrap();
+        assert_eq!(der.len(), 1);
+        Certificate::from_der(&der[0]).unwrap()
+    }
+
+    #[test]
+    fn the_published_azure_root_and_ca_03_verify_under_our_chain_code() {
+        let (root, ica) = (cert(ROOT), cert(ICA03));
+        let fp = hex::encode(<Sha256 as sha2::Digest>::digest(root.to_der().unwrap()));
+        assert_eq!(fp, "e6c596b17f8ffefba5c300f714cfb1260c6028704ecf7becc4ab5018efb00e95");
+        let names = build_chain(&ica, &[], &root, NOW).unwrap();
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert!(
+            names[0].contains("Global Virtual TPM CA - 03") && names[1].contains("Azure Virtual TPM Root"),
+            "{names:?}"
+        );
+        // the real root refuses outside the CA's validity and a tampered CA
+        assert!(build_chain(&ica, &[], &root, 1_900_000_000).unwrap_err().to_string().starts_with("AK_CERT_CHAIN"));
+        let mut der = ica.to_der().unwrap();
+        let i = der.len().checked_sub(10).unwrap();
+        der[i] ^= 1;
+        let bad = Certificate::from_der(&der).unwrap();
+        assert!(build_chain(&bad, &[], &root, NOW).unwrap_err().to_string().contains("does not verify"));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     //! Throwaway material built here (never an Azure key): a root → intermediate → platform-AK certificate chain from
     //! keys generated at run time, a software `TPMT_PUBLIC` for each key and a software certify attest signed with the
