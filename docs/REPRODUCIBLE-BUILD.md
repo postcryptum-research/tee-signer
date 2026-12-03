@@ -128,8 +128,16 @@ measurement, a wrong signer and an unbound quote — those refusals are part of 
   re-audit); the measurements above were built under `ubuntu:22.04` by tag, and the agreement on record for each holds
   for it as measured. The snapshot service is Canonical's: if it is unavailable the image build **fails** rather than
   falling back to the live archive (the CA bundle alone is installed from the live archive first — the snapshot service
-  is https-only — and decides no byte of the enclave). The `MANIFEST` names the base digest, the snapshot instant, the
-  installer's sha256 and the versions of `gcc`, `binutils`, `libc6` and `make`.
+  is https-only — and decides no byte of the enclave). **On the builds on record up to `cd19586d…`** that bootstrap left
+  `ca-certificates`, `openssl` and `libssl3` at the live archive's versions of the build day, so two verifiers can see
+  different versions of those three in their `MANIFEST`s and a different image digest — observed 2026-12-02/03:
+  `openssl 3.0.2-0ubuntu1.30` on the project's box, `.31` on the auditor's machine, `enclave.so` byte-identical. That is
+  **not** a build difference: the claim is `MRENCLAVE` and the SIGSTRUCT fields (`compare-builds.sh`) and, in practice,
+  `enclave.so`; compare those. From the recipe after `2a4a875` (the L-02 follow-up of 2026-12-03) the three are re-pinned
+  to the snapshot — an apt origin pin above priority 1000 and one allowed downgrade right after the switch — so the whole
+  image is the snapshot's whatever the day, and the `MANIFEST` lists them. The `MANIFEST` names the base digest, the
+  snapshot instant, the installer's sha256 and the versions of `gcc`, `binutils`, `libc6`, `make`, `openssl`, `libssl3`
+  and `ca-certificates`.
 - Intel's apt repository and SDK installer are fetched by version at image-build time, the installer checked against
   its recorded sha256. If Intel removes or re-publishes a version, the build **fails** (nothing is silently substituted); the pinned versions are in
   `docker/Dockerfile.enclave-build` and in every `MANIFEST`.
