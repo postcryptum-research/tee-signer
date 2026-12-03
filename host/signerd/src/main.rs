@@ -1342,9 +1342,32 @@ async fn h_receipts(AxState(s): AxState<Shared>, headers: HeaderMap) -> axum::re
     if !authorized(&headers, &d.token) {
         return err(StatusCode::UNAUTHORIZED, "token", vec![]);
     }
-    let text = std::fs::read_to_string(d.receipts_path()).unwrap_or_default();
-    let lines: Vec<serde_json::Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-    Json(lines).into_response()
+    // issue #23: the file is read OUTSIDE the daemon mutex (a long log no longer stalls signing), and a line that does not
+    // parse is counted, logged and reported in `X-Receipts-Unparsed` instead of vanishing silently. The whole log is still
+    // returned: the owner's monitor compares every txid it has seen, so a truncated answer would read as vanished receipts.
+    let path = d.receipts_path();
+    drop(d);
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let (lines, unparsed) = parse_receipt_lines(&text);
+    if unparsed > 0 {
+        warn!("receipts.jsonl: {unparsed} line(s) do not parse; reported in X-Receipts-Unparsed");
+    }
+    let mut resp = Json(lines).into_response();
+    resp.headers_mut().insert("x-receipts-unparsed", axum::http::HeaderValue::from(unparsed));
+    resp
+}
+
+/// The receipt log's lines that parse, and the count of those that do not (blank lines are neither).
+fn parse_receipt_lines(text: &str) -> (Vec<serde_json::Value>, u64) {
+    let mut out = Vec::new();
+    let mut unparsed: u64 = 0;
+    for l in text.lines().filter(|l| !l.trim().is_empty()) {
+        match serde_json::from_str(l) {
+            Ok(v) => out.push(v),
+            Err(_) => unparsed = unparsed.saturating_add(1),
+        }
+    }
+    (out, unparsed)
 }
 
 /// `GET /v1/tpm/info`: the transport's view (unauthenticated read of the TPM; the owner anchors from `certify`).
@@ -1567,6 +1590,15 @@ async fn main() -> Result<()> {
 mod rule9_tests {
     //! The SafeMath helpers (rule 9; #18): a height that does not fit is refused by name, never truncated.
     use super::*;
+
+    /// issue #23: an unparseable receipt line is counted, not dropped silently; blank lines are neither.
+    #[test]
+    fn receipt_lines_count_what_does_not_parse() {
+        let (v, bad) = parse_receipt_lines("{\"seq\":1}\n\nnot json\n{\"seq\":2}\n{truncated");
+        assert_eq!(v.len(), 2);
+        assert_eq!(bad, 2);
+        assert_eq!(parse_receipt_lines(""), (vec![], 0));
+    }
 
     #[test]
     fn json_height_refuses_what_does_not_fit() {
