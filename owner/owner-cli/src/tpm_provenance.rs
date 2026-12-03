@@ -21,9 +21,12 @@ use rsa::signature::Verifier;
 use sha2::{Digest, Sha256, Sha384, Sha512};
 use x509_cert::Certificate;
 
-/// The SHA-256 of the DER of the Azure vTPM root the tool pins. `None` until the real chain is read once on the node at
-/// the IMPL review (C-R14-3); until then the owner names the root's fingerprint with `--accept-root`.
-pub const AZURE_VTPM_ROOT_SHA256: Option<&str> = None;
+/// The SHA-256 of the DER of the Azure vTPM root the tool pins: "Azure Virtual TPM Root Certificate Authority 2023"
+/// (RSA-4096, valid 2023-06-01 … 2048-06-01), as Microsoft publishes it (pkiops `.crt` and the Trusted Launch FAQ —
+/// the same bytes), verified independently by the auditor from their own download (C-R14-3, 2026-12-03).
+/// `--accept-root` still overrides it — the owner's explicit decision, printed.
+pub const AZURE_VTPM_ROOT_SHA256: Option<&str> =
+    Some("e6c596b17f8ffefba5c300f714cfb1260c6028704ecf7becc4ab5018efb00e95");
 
 const TPM_GENERATED: u32 = 0xff54_4347;
 const ST_ATTEST_CERTIFY: u16 = 0x8017;
@@ -381,6 +384,7 @@ mod real_azure_chain {
         let (root, ica) = (cert(ROOT), cert(ICA03));
         let fp = hex::encode(<Sha256 as sha2::Digest>::digest(root.to_der().unwrap()));
         assert_eq!(fp, "e6c596b17f8ffefba5c300f714cfb1260c6028704ecf7becc4ab5018efb00e95");
+        assert_eq!(AZURE_VTPM_ROOT_SHA256, Some(fp.as_str()), "the compiled-in pin is the published root");
         let names = build_chain(&ica, &[], &root, NOW).unwrap();
         assert_eq!(names.len(), 2, "{names:?}");
         assert!(
@@ -569,7 +573,7 @@ mod tests {
         let mut f = fixture();
         f.root_sha = "00".repeat(32);
         refused(&f, "AK_CERT_CHAIN");
-        // no root pinned and none accepted
+        // nothing accepted: the pinned root is Microsoft's, not this throwaway one
         let f = fixture();
         let e = verify(&f.ev, &f.our_pk, &[0x11; 32], &f.root, std::slice::from_ref(&f.inter), None, NOW).unwrap_err();
         assert!(e.to_string().starts_with("AK_CERT_CHAIN"), "{e}");

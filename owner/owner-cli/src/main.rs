@@ -2060,7 +2060,7 @@ enum Cmd {
         /// Intermediate certificates (PEM bundle or one DER each); repeatable.
         #[arg(long = "chain-file")]
         chain_files: Vec<PathBuf>,
-        /// The root's SHA-256 you accept when this build pins none (C-R14-3) or you override the pin — your decision.
+        /// Overrides the compiled-in pin of Microsoft's root with another SHA-256 — your decision, printed as a warning.
         #[arg(long)]
         accept_root: Option<String>,
         #[arg(long)]
@@ -2565,6 +2565,12 @@ fn main() -> Result<()> {
                 inter.extend(tpm_provenance::read_certs(&std::fs::read(f)?)?);
             }
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+            if let Some(a) = accept_root.as_deref() {
+                eprintln!(
+                    "WARNING: --accept-root {a} overrides the pinned Microsoft root {} — your explicit decision",
+                    tpm_provenance::AZURE_VTPM_ROOT_SHA256.unwrap_or("(none)")
+                );
+            }
             let verdict = tpm_provenance::verify(&ev, &ak, &nonce, root, &inter, accept_root.as_deref(), now)?;
             for (i, c) in verdict.chain.iter().enumerate() {
                 println!("  {i}: {c}");

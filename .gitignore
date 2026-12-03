@@ -35,3 +35,6 @@ fuzz/fuzz-*.log
 !owner/owner-cli/src/intel_sgx_root_ca.pem
 !owner/owner-cli/src/yubico-ca-1.pem
 !owner/owner-cli/src/yubico-intermediate.pem
+# Microsoft's public Azure vTPM root and intermediate (C-R14-3), test fixtures of owner-cli; not secrets
+!owner/owner-cli/tests/data/azure-vtpm-root-2023.pem
+!owner/owner-cli/tests/data/azure-vtpm-global-ca-03.pem

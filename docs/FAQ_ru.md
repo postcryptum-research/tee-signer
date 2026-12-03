@@ -639,12 +639,17 @@ docker exec tee-btcpay-tee-signer-1 signerd tpm-certify --state-dir /var/lib/sig
 # сервер (Azure vTPM): сертифицированный ключ платформы ручается за ВАШ ключ аттестации → перенесите ak-evidence.json обратно
 docker exec tee-btcpay-tee-signer-1 signerd tpm-certify-ak --ak-handle 0x81000200 --nv-index 0x01800200 --nonce-file /exchange/ak-nonce.txt --out /exchange/ak-evidence.json
 # ваша машина: проверьте это против корня Microsoft (скачанного у Microsoft, не с сервера)
-./owner-cli tpm-verify-ak --evidence-file ~/tee-owner/exchange/ak-evidence.json --nonce-file ~/tee-owner/exchange/ak-nonce.txt --tpm-info-file ~/tee-owner/exchange/tpm-info.json --root-file ~/tee-owner/azure-vtpm-root.crt --chain-file ~/tee-owner/azure-vtpm-intermediates.pem --out ~/tee-owner/exchange/ak-verdict.json
+./owner-cli tpm-verify-ak --evidence-file ~/tee-owner/exchange/ak-evidence.json --nonce-file ~/tee-owner/exchange/ak-nonce.txt --tpm-info-file ~/tee-owner/exchange/tpm-info.json --root-file ~/tee-owner/azure-vtpm-root.crt --chain-file owner/owner-cli/tests/data/azure-vtpm-global-ca-03.pem --out ~/tee-owner/exchange/ak-verdict.json
 ```
 
-(В `tpm-certify-ak` укажите свои хэндлы — те, что в `TEE_TPM_SPEC`. Пока релиз не закрепил отпечаток
-корня Microsoft, `tpm-verify-ak` просит вас самих назвать SHA-256 корня через `--accept-root <sha256>` —
-сверьте его с отпечатком, который публикует Microsoft, прежде чем вводить. На машине, у TPM которой нет
+(В `tpm-certify-ak` укажите свои хэндлы — те, что в `TEE_TPM_SPEC`. Корень — сертификат Microsoft «Azure
+Virtual TPM Root Certificate Authority 2023»: скачайте его сами с
+`https://www.microsoft.com/pkiops/certs/Azure%20Virtual%20TPM%20Root%20Certificate%20Authority%202023.crt` в
+`~/tee-owner/azure-vtpm-root.crt`. Его SHA-256 вшит в `owner-cli` (`e6c596b1…efb00e95`, аудитор проверил его
+независимо), поэтому другой файл будет отклонён — отпечаток вводить не нужно. Промежуточный сертификат «Global Virtual
+TPM CA - 03» Microsoft публикует только на странице Trusted Launch FAQ; в репозитории лежит эта публичная копия:
+`--chain-file owner/owner-cli/tests/data/azure-vtpm-global-ca-03.pem`. Если инструмент отвечает `no issuer given for …`,
+сертификат вашего узла выпущен другим промежуточным центром Microsoft — возьмите его с той же страницы. На машине, у TPM которой нет
 сертифицированного ключа платформы (ноутбук), заключения нет: ниже вы передаёте `--tpm-provenance none`,
 и запись кошелька это фиксирует.)
 
