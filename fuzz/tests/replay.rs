@@ -472,24 +472,32 @@ fn state_ops_seeds() -> Vec<Vec<u8>> {
         cat(&[r(5, 2, 1, 0)]),                          // recover signed by the owner: refused
         cat(&[r(6, 0, 0, 0)]),                          // arm
         cat(&[r(6, 1, 0, 0)]),                          // arm with another load's challenge
-        cat(&[r(6, 0, 9, 0)]),                          // arm claiming seq 9 the enclave never reached
-        cat(&[r(11, 0, 0, 0), r(6, 0, 0, 0)]),          // the owner's freeze persists through arm (C-R7-6)
-        cat(&[r(7, 0, 5, 6)]),                          // anchor counter 5, live 6
-        cat(&[r(7, 0, 9, 3)]),                          // anchor counter 9, live 3: behind
-        cat(&[r(7, 0, 5, 6), r(7, 0, 6, 8)]),           // re-anchor on the same objects
-        cat(&[r(7, 0, 5, 6), r(7, 8, 6, 8)]),           // re-anchor naming another AK: ANCHOR_TPM_MISMATCH
-        cat(&[r(7, 8, 5, 6)]),                          // first anchor under a foreign (valid) AK: accepted
-        cat(&[r(7, 16, 5, 0x33)]),                      // an AK that is not a point: refused
-        cat(&[r(7, 32, 0, 0)]),                         // a Cancel handed to apply_anchor: refused
-        cat(&[r(6, 32, 0, 0)]),                         // a Cancel handed to apply_arm: refused
-        cat(&[r(6, 2, 0, 0)]),                          // arm by a stranger: POLICY_SIG
-        cat(&[r(6, 4, 0, 0)]),                          // arm with the wrong nonce: POLICY_NONCE
-        cat(&[r(7, 4, 5, 6)]),                          // anchor with the wrong nonce: POLICY_NONCE
-        cat(&[r(8, 0, 1, 0)]),                          // an Arm through apply_message: refused
-        cat(&[r(8, 0, 2, 0)]),                          // an Anchor through apply_message: refused
-        cat(&[r(8, 0, 0, 0)]),                          // a witness token through apply_message: refused
-        cat(&[r(9, 0, 1, 0), r(0, 8, 0, 0)]),           // advance, then re-pin to the new best
+        cat(&[r(6, 0, 9, 0)]), // an honest arm (`a` is unused by Arm; seq_seen is byte 4 — see the C-R13-6 seeds)
+        cat(&[r(11, 0, 0, 0), r(6, 0, 0, 0)]), // the owner's freeze persists through arm (C-R7-6)
+        cat(&[r(7, 0, 5, 6)]), // anchor counter 5, live 6
+        cat(&[r(7, 0, 9, 3)]), // anchor counter 9, live 3: behind
+        cat(&[r(7, 0, 5, 6), r(7, 0, 6, 8)]), // re-anchor on the same objects
+        cat(&[r(7, 0, 5, 6), r(7, 8, 6, 8)]), // re-anchor naming another AK: ANCHOR_TPM_MISMATCH
+        cat(&[r(7, 8, 5, 6)]), // first anchor under a foreign (valid) AK: accepted
+        cat(&[r(7, 16, 5, 0x33)]), // an AK that is not a point: refused
+        cat(&[r(7, 32, 0, 0)]), // a Cancel handed to apply_anchor: refused
+        cat(&[r(6, 32, 0, 0)]), // a Cancel handed to apply_arm: refused
+        cat(&[r(6, 2, 0, 0)]), // arm by a stranger: POLICY_SIG
+        cat(&[r(6, 4, 0, 0)]), // arm with the wrong nonce: POLICY_NONCE
+        cat(&[r(7, 4, 5, 6)]), // anchor with the wrong nonce: POLICY_NONCE
+        cat(&[r(8, 0, 1, 0)]), // an Arm through apply_message: refused
+        cat(&[r(8, 0, 2, 0)]), // an Anchor through apply_message: refused
+        cat(&[r(8, 0, 0, 0)]), // a witness token through apply_message: refused
+        cat(&[r(9, 0, 1, 0), r(0, 8, 0, 0)]), // advance, then re-pin to the new best
         vec![],
+        // C-R13-6: behavioural vectors for the override bindings of R12 — appended so the earlier seed files keep their
+        // names. Byte 4 is `seq_seen | ops_seen << 4`; flag 64 is a policy digest the owner's record does not hold.
+        vec![6, 64, 0, 0, 0, 0, 0, 0],   // arm over another policy: ARM_POLICY_MISMATCH
+        vec![7, 64, 5, 6, 0, 0, 0, 0],   // anchor over another policy: ARM_POLICY_MISMATCH
+        vec![6, 0, 0, 0, 0xf0, 0, 0, 0], // arm claiming 15 operations the enclave never reached: ARM_OPS_BEHIND
+        vec![7, 0, 5, 6, 0xf0, 0, 0, 0], // anchor claiming 15 operations: ARM_OPS_BEHIND
+        vec![6, 0, 0, 0, 0x0f, 0, 0, 0], // arm claiming seq 15 the enclave never reached: ARM_SEQ_BEHIND
+        cat(&[r(0, 4, 0, 0), vec![6, 0, 0, 0, 0x10, 0, 0, 0]]), // a tightening raises ops by one; an arm that saw it is accepted
     ]
 }
 

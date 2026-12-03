@@ -104,6 +104,8 @@ case_ "C-R7-3: the mark no longer ratchets on an accepted owner message" \
 case_ "F10: INSTALL skips the wallet check (a mandate for another wallet installs)" \
   enclave/rcore/src/ops.rs 's/if mandate\.wallet != want \{/if false {/' 'if false {'
 
+# C-R13-6 (2026-12-03): the policy, ops and seq cases below are caught BEHAVIOURALLY by the state_ops seeds 49–53
+# (ARM_POLICY_MISMATCH, ARM_OPS_BEHIND, ARM_SEQ_BEHIND); before them the first two left only an unused-variable warning.
 # --- R12 (F-2026-12-01-01): the override bindings — the ops count advances in the one seal helper; the policy digest and
 # the counts are compared in the one shared check (C-R12-1); the dispatch model mirrors the count and predicts the
 # attested status, the structured oracle predicts the refusal order ---
@@ -113,6 +115,8 @@ case_ "R12: the policy check dropped (a reverted policy passes the override)" \
   core/src/state.rs 's/if \*expected_policy != self\.policy_digest\(\) \{/if false {/' 'if false {'
 case_ "R12: the ops comparison dropped (ARM_OPS_BEHIND never fires)" \
   core/src/state.rs 's/Self::behind\(ops_seen, self\.ops, Reason::ArmOpsBehind\)$/Self::behind(0, self.ops, Reason::ArmOpsBehind)/' 'Self::behind(0, self.ops, Reason::ArmOpsBehind)'
+case_ "C-R13-6: the seq comparison dropped (ARM_SEQ_BEHIND never fires)" \
+  core/src/state.rs 's/Self::behind\(seq_seen, self\.seq, Reason::ArmSeqBehind\)\?;/Self::behind(0, self.seq, Reason::ArmSeqBehind)?;/' 'Self::behind(0, self.seq, Reason::ArmSeqBehind)?;'
 case_ "R12 C-R12-4: the status attestation signs the wrong bytes (the digest domain collapsed onto the receipt's)" \
   core/src/proto.rs 's#pub const STATUS_ATTEST_DOMAIN: &str = "tee-signer/status-attest/v2";#pub const STATUS_ATTEST_DOMAIN: \&str = "tee-signer/receipt/v1";#' 'pub const STATUS_ATTEST_DOMAIN: &str = "tee-signer/receipt/v1";'
 
