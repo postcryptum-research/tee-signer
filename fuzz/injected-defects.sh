@@ -130,7 +130,7 @@ case_ "R13 rule 2 (F-2026-12-02-02 (d), L-01): the operation mark no longer refu
 case_ "R13 rule 2: the operation mark no longer rises at the seal (a FREEZE or a tightening leaves the mark behind)" \
   enclave/rcore/src/ops.rs 's/^(\s+)session::raise_ops\(s\.ops\);$/\1let _ = s.ops;/' 'let _ = s.ops;'
 case_ "R13 rule 3 (F-2026-12-02-02 (a)): INSTALL no longer refused in a load that worked on an anchored lineage" \
-  enclave/rcore/src/ops.rs 's/^    if session::anchored_seen\(\) \{$/    if session::anchored_seen() \&\& false {/' 'if session::anchored_seen() && false {'
+  enclave/rcore/src/ops.rs 's/^            if session::anchored_seen\(\) \{$/            if session::anchored_seen() \&\& false {/' 'if session::anchored_seen() && false {'
 case_ "R13 rule 3, the second kill: INSTALL's count-zero check against the mark dropped" \
   enclave/rcore/src/ops.rs 's/if !session::check_ops\(0\) \{/if !session::check_ops(0) \&\& false {/' 'if !session::check_ops(0) && false {'
 case_ "R13 rule 4 (F-2026-12-02-02 (b)): a tpm-less blob opens for free in a load that verified an anchored lineage" \
