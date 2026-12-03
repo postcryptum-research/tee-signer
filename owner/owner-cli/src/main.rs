@@ -1229,13 +1229,21 @@ fn note_status(path: &Path, st: &serde_json::Value) -> Result<()> {
 
 /// REQ-r12 §2.4: record an owner operation this tool just signed, so the attested status that shows its effect
 /// reconciles as the owner's act and not as a revert. No record given → nothing to authorize (the owner is told).
+/// The policy record this tool starts when it first authorizes a change (the install's mandate): a wallet born bound
+/// to a TPM at `init` (R14) is TPM-bound from its first state — the record says so, or its first status would read
+/// as a binding this record never made (found by `scripts/e2e-tss-local.sh` against a real TPM, 2026-12-03).
+fn new_policy_record(born_bound: bool) -> PolicyRecord {
+    PolicyRecord { tpm_bound: born_bound, ..PolicyRecord::default() }
+}
+
 fn authorize(cli: &Cli, f: impl FnOnce(&mut PolicyRecord)) -> Result<()> {
     let Some(path) = cli.wallet_record.as_ref() else {
         eprintln!("note: no --wallet-record given — this operation is not recorded as yours; the next arm/anchor will show it as a policy difference to accept");
         return Ok(());
     };
     let mut w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(path)?)?;
-    let p = w.policy.get_or_insert_with(PolicyRecord::default);
+    let born_bound = w.genesis.is_some();
+    let p = w.policy.get_or_insert_with(|| new_policy_record(born_bound));
     f(p);
     std::fs::write(path, serde_json::to_string_pretty(&w)?)?;
     Ok(())
@@ -4324,6 +4332,31 @@ mod reaudit_r13 {
         assert!(w.policy.is_none(), "a revert is never adopted");
         let mut w = record(None);
         assert!(!reconcile_policy(&mut w, &status("aa", false, None, true, "d1")).is_empty());
+    }
+
+    /// R14, the real-TPM e2e: the install's mandate is authorized before the first status, so the record's policy is
+    /// started by `authorize` — for a born-bound wallet it must start TPM-bound, else the first status reads as a
+    /// binding this record never made; an unbound wallet's record still starts unbound.
+    #[test]
+    fn a_born_bound_wallets_install_record_starts_tpm_bound() {
+        use crate::reconcile_tests::{record, status};
+        let mut w = record(None);
+        w.genesis = Some(GenesisRecord {
+            ak_pk: "04".into(),
+            nv_name: "000b".into(),
+            counter_at_init: 2000,
+            owner_read: 2000,
+            provenance: "none".into(),
+        });
+        let mut p = new_policy_record(w.genesis.is_some());
+        p.authorized_mandates.push("aa".into());
+        w.policy = Some(p);
+        let d = reconcile_policy(&mut w, &status("aa", false, None, true, "d1"));
+        assert!(!d.iter().any(|x| x.contains("tpm_bound")), "{d:?}");
+        assert!(w.policy.as_ref().unwrap().tpm_bound);
+        let d = reconcile_policy(&mut w, &status("aa", false, None, false, "d1"));
+        assert!(d.iter().any(|x| x.contains("REVERT")), "an unbound status after it is a revert: {d:?}");
+        assert!(!new_policy_record(false).tpm_bound);
     }
 
     /// §1: the attested keys are compared with the ones this tool holds and sent; a substituted recovery key seen

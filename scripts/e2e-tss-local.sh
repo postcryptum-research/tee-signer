@@ -148,4 +148,47 @@ python3 -c "import json;d=json.load(open('$S/anchor2.result.json'));assert d['ok
 "${OCW[@]}" status | python3 -c "
 import json,sys;d=json.load(sys.stdin); assert d['boot_armed'] is True and d['tpm_bound'] is True, d; print('  re-anchored (file exchange):', {k:d[k] for k in ['boot_armed','tpm_expected']})"
 "$OC" freeze >/dev/null; "${OCW[@]}" unfreeze --key "$S/owner.key" >/dev/null
-echo "e2e-tss-local: OK (REQ-r9 against a real TPM, REQ-r12 the override over a count regression; proofs: $S)"
+
+echo "=== R14: a second wallet BORN BOUND to the same TPM (genesis anchor; no separate anchor step) ==="
+kill "$SDPID"; wait "$SDPID" 2>/dev/null || true; SDPID=
+G=$S/genesis; mkdir -p "$G/state"
+"$SD" run --state-dir "$G/state" --listen 127.0.0.1:7393 > "$G/signerd.log" 2>&1 &
+SDPID=$!; sleep 1.5
+export SIGNERD_TOKEN_FILE=$G/state/token
+OCG=("$OC" --wallet-record "$G/wallet.json")
+"$SD" tpm-info --state-dir "$G/state" --url http://127.0.0.1:7393 --out "$G/tpm-info.json"
+openssl rand -hex 32 > "$G/tpm-nonce.txt"
+"$SD" tpm-certify --state-dir "$G/state" --url http://127.0.0.1:7393 --nonce-file "$G/tpm-nonce.txt" --out "$G/tpm-proof.json"
+GA=(--tpm-info-file "$G/tpm-info.json" --tpm-proof-file "$G/tpm-proof.json" --tpm-proof-nonce-file "$G/tpm-nonce.txt")
+# part B is fail-closed: a TPM without a provenance statement is refused before anything is sent
+if out=$("$OC" init --network regtest --owner "$S/owner.key" --recovery-pk "$RPK" --out "$G/wallet.json" "${GA[@]}" 2>&1); then echo "UNEXPECTED: init with a TPM but no --tpm-provenance accepted: $out"; exit 1; fi
+case "$out" in *"--tpm-provenance"*) echo "  no provenance statement → refused ✓";; *) echo "UNEXPECTED: $out"; exit 1;; esac
+[ ! -e "$G/wallet.json" ] || { echo "UNEXPECTED: a record was written by a refused init"; exit 1; }
+# the laptop's PTT has no certified platform key: the owner states `none`, and the record says so
+"$OC" init --network regtest --owner "$S/owner.key" --recovery-pk "$RPK" --out "$G/wallet.json" "${GA[@]}" --tpm-provenance none 2>&1 | grep -E "tier|fingerprint|genesis|provenance|WARNING" || true
+python3 -c "
+import json;r=json.load(open('$G/wallet.json'));g=r['genesis'];i=json.load(open('$G/tpm-info.json'))['response']
+assert g['ak_pk']==i['ak_pk_hex'] and g['nv_name']==i['nv_name_hex'], (g,i)
+assert g['counter_at_init']>=g['owner_read'] and g['provenance']=='none', g
+print('  born bound: birth counter', g['counter_at_init'], '>= the owner\'s attested read', g['owner_read'], '; provenance', g['provenance'], '✓')"
+"${OCG[@]}" status | python3 -c "
+import json,sys;d=json.load(sys.stdin); assert d['tpm_bound'] is True and d['installed'] is False, d
+print('  keys-only, already bound:', {k:d[k] for k in ['installed','tpm_bound','tpm_expected']})"
+FPG=$(python3 -c "import json;print(json.load(open('$G/wallet.json'))['fingerprint'])")
+sed "s/$FP/$FPG/" "$S/mandate.json" > "$G/mandate.json"
+"${OCG[@]}" policy-sign --json "$G/mandate.json" --key "$S/owner.key" | tail -1
+if "${OCG[@]}" status 2>&1 | grep -q "POLICY DIFFERS"; then echo "UNEXPECTED: the born-bound record reads the enclave's binding as a difference"; exit 1; fi
+"${OCG[@]}" status | python3 -c "
+import json,sys;d=json.load(sys.stdin); assert d['installed'] is True and d['tpm_bound'] is True and d['boot_armed'] is True, d
+print('  installed born bound, no anchor step:', {k:d[k] for k in ['installed','tpm_bound','tpm_expected','boot_armed']})"
+echo "--- unattended restart: the first fresh call arms the born-bound load, no owner, no anchor ---"
+kill "$SDPID"; wait "$SDPID" 2>/dev/null || true
+"$SD" run --state-dir "$G/state" --listen 127.0.0.1:7393 >> "$G/signerd.log" 2>&1 &
+SDPID=$!; sleep 1.5
+"${OCG[@]}" status | python3 -c "import json,sys;d=json.load(sys.stdin); assert d['boot_armed'] is False; print('  after restart: boot_armed', d['boot_armed'])"
+"$OC" freeze >/dev/null
+"${OCG[@]}" status | python3 -c "
+import json,sys;d=json.load(sys.stdin); assert d['boot_armed'] is True and d['tpm_last_fresh'] is True and d['tpm_bound'] is True, d
+print('  after one fresh call:', {k:d[k] for k in ['boot_armed','tpm_last_fresh','tpm_expected']})"
+"${OCG[@]}" unfreeze --key "$S/owner.key" >/dev/null
+echo "e2e-tss-local: OK (REQ-r9 against a real TPM, REQ-r12 the override over a count regression, R14 a wallet born bound; proofs: $S)"
