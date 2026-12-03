@@ -1,6 +1,9 @@
 # REQ-r14 — the genesis anchor (C-R13-4) and the TPM's provenance (the TOFU remedy) — DESIGN — 2026-12-03
 
-**Status:** sent to the auditor 2026-12-03 for a DESIGN-PASS. No `core/` or `enclave/` code is written before it. The
+**Status:** sent to the auditor 2026-12-03 for a DESIGN-PASS. **Partial rulings 2026-12-03:** Q3 acceptable (re-`init`, no owner message on
+keys-only blobs); Q4 part C split out as **R15** (independent; its semantics the owner's decision); Q6 agreed (the INSTALL
+proof rule on every build, the `AUTO_ARM` label unchanged); Q1 acceptable under the binding condition in §1.2; Q2 and Q5 held
+for the auditor's firsthand read. No `core/`/`enclave/` code until the full DESIGN-PASS. No `core/` or `enclave/` code is written before it. The
 reproducers (the keys-only INSTALL in a fresh process succeeding today) and the test-only conditions C-R13-5 and C-R13-6 go
 on the branch `r14-genesis-anchor` first, asserting today's behaviour, so the fixes invert them.
 
@@ -43,7 +46,10 @@ process needs a live `TPM2_NV_Certify` equal to its expectation, which the count
   fresh process, after the lineage has moved the counter on), `TPM_REQUIRED` without a proof, the `TPM_*` reasons for a
   bad one. The state is **born bound**: `State::new_at_init` takes `tpm: Option<TpmAnchor>` and copies the genesis anchor
   with its current expectation; from then on the state's anchor is the one `seal_or` bumps and every `Fresh` op verifies, as
-  today, and `Envelope.genesis` is frozen as the birth record (identity and the counter at birth). R13 rules 1–4 stand
+  today, and `Envelope.genesis` is frozen as the birth record (identity and the counter at birth). **Binding condition (the auditor's Q1 ruling,
+  2026-12-03):** the two copies are re-checked on every load, not only copied at birth — every `open_full_fresh` and every
+  `INSTALL` requires `Envelope.genesis.identity_digest() == state.tpm.identity_digest()` when both exist and refuses
+  `ANCHOR_TPM_MISMATCH` otherwise (a host presenting envelope X with state Y), with an injected-defect case for it. R13 rules 1–4 stand
   unchanged beside this; rule 4 extends to envelopes: in a load that has verified any proof (`anchored_seen`), an envelope
   **without** a genesis anchor is refused `TPM_REQUIRED` by `INSTALL`, like a tpm-less state blob.
 - **`IdentityCard` v3** adds `genesis: Option<(ak_pk, nv_name, counter_at_init)>` (`IDENTITY_DOMAIN` → `tee-signer/identity/v3`;
