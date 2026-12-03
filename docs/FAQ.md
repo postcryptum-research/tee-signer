@@ -614,6 +614,46 @@ itself when the counter agrees — no `arm` at night. When it does not agree (th
 state was restored from a backup, someone replaced the TPM) the signer pauses with `STATE_STALE` and
 the plugin page tells you; you repeat the four anchor steps — the pause is the protection working.
 
+**From the R14 build on: the wallet is born bound to the TPM.** With the R14 enclave the TPM steps come
+*before* `init`, and there is no separate anchor for a new wallet: the enclave proves the TPM at `init`
+and the very first state is bound to it, so a copy of the just-initialised state can never be installed
+unbound in a restarted process. Set up the TPM objects and start the stack with the TPM overlay as above,
+then, before `init`:
+
+```sh
+# server: the key and the counter index                         → carry tpm-info.json to your machine
+docker exec tee-btcpay-tee-signer-1 signerd tpm-info --state-dir /var/lib/signerd --out /exchange/tpm-info.json
+# your machine: two nonces only you know                         → carry both to the server
+openssl rand -hex 32 > ~/tee-owner/exchange/tpm-nonce.txt
+openssl rand -hex 32 > ~/tee-owner/exchange/ak-nonce.txt
+# server: the counter certified over YOUR nonce                  → carry anchor-proof.json back
+docker exec tee-btcpay-tee-signer-1 signerd tpm-certify --state-dir /var/lib/signerd --nonce-file /exchange/tpm-nonce.txt --out /exchange/anchor-proof.json
+# server (Azure vTPM): the platform's certified key vouches for YOUR attestation key → carry ak-evidence.json back
+docker exec tee-btcpay-tee-signer-1 signerd tpm-certify-ak --ak-handle 0x81000200 --nv-index 0x01800200 --nonce-file /exchange/ak-nonce.txt --out /exchange/ak-evidence.json
+# your machine: verify that evidence against Microsoft's root (downloaded from Microsoft, not from the server)
+./owner-cli tpm-verify-ak --evidence-file ~/tee-owner/exchange/ak-evidence.json --nonce-file ~/tee-owner/exchange/ak-nonce.txt --tpm-info-file ~/tee-owner/exchange/tpm-info.json --root-file ~/tee-owner/azure-vtpm-root.crt --chain-file ~/tee-owner/azure-vtpm-intermediates.pem --out ~/tee-owner/exchange/ak-verdict.json
+```
+
+(Use your own handles in `tpm-certify-ak`, the ones of `TEE_TPM_SPEC`. Until the release that pins
+Microsoft's root fingerprint, `tpm-verify-ak` asks you to name the root's SHA-256 yourself with
+`--accept-root <sha256>` — compare it with the fingerprint Microsoft publishes before you type it. On a
+machine whose TPM has no certified platform key — a laptop — there is no verdict: you pass
+`--tpm-provenance none` below and the record says so.)
+
+Then `init` names the TPM — on the server with the identity, on your machine with your proof and verdict:
+
+```sh
+docker exec tee-btcpay-tee-signer-1 signerd init --state-dir /var/lib/signerd --network signet --owner-pk-file /exchange/owner.pub --recovery-pk-file /exchange/recovery.pub --tpm-info-file /exchange/tpm-info.json --out /exchange/init.json
+./owner-cli init --network signet --owner piv:9a --recovery-pk-file ~/tee-owner/recovery.pub --out ~/tee-owner/wallet.json --response ~/tee-owner/exchange/init.json --expect-mrenclave <the release's MRENCLAVE> --quote ~/tee-owner/exchange/quote.json --nonce-file ~/tee-owner/exchange/nonce.txt --tpm-info-file ~/tee-owner/exchange/tpm-info.json --tpm-proof-file ~/tee-owner/exchange/anchor-proof.json --tpm-proof-nonce-file ~/tee-owner/exchange/tpm-nonce.txt --tpm-provenance ~/tee-owner/exchange/ak-verdict.json
+```
+
+`owner-cli init` refuses — and writes no record — when the attested identity card names another TPM than
+the one you sent, or none (`CARD_ANCHOR_MISMATCH`: the server stripped or swapped it), or a counter lower
+than your own reading (`GENESIS_COUNTER_BEHIND`: another TPM answered). Then install as usual; the
+signerd daemon proves the counter at `install` by itself. If `init` stopped between the enclave's answer
+and the counter step (a crash, a power cut), do not repair it: wipe the daemon's state directory and run
+`init` again — nothing exists yet but keys you have not funded.
+
 ### The signer said `STATE_STALE` seconds after my anchor. Did the TPM betray me?
 
 No — the counter moved while your anchor was in flight. Every state the daemon writes advances the

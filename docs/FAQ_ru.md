@@ -622,6 +622,46 @@ docker exec tee-btcpay-tee-signer-1 signerd submit --state-dir /var/lib/signerd 
 паузу с `STATE_STALE`, страница плагина это показывает; вы повторяете четыре шага якорения — пауза и
 есть работающая защита.
 
+**Начиная со сборки R14: кошелёк рождается привязанным к TPM.** С анклавом R14 шаги TPM идут *до*
+`init`, и отдельного якорения для нового кошелька нет: анклав проверяет TPM на `init`, и самое первое
+состояние уже к нему привязано, поэтому копию только что созданного состояния нельзя установить без
+привязки в перезапущенном процессе. Создайте объекты TPM и поднимите стек с TPM-оверлеем, как выше, затем
+до `init`:
+
+```sh
+# сервер: ключ и индекс счётчика                                → перенесите tpm-info.json на свою машину
+docker exec tee-btcpay-tee-signer-1 signerd tpm-info --state-dir /var/lib/signerd --out /exchange/tpm-info.json
+# ваша машина: два nonce, известных только вам                   → перенесите оба на сервер
+openssl rand -hex 32 > ~/tee-owner/exchange/tpm-nonce.txt
+openssl rand -hex 32 > ~/tee-owner/exchange/ak-nonce.txt
+# сервер: счётчик, заверенный над ВАШИМ nonce                    → перенесите anchor-proof.json обратно
+docker exec tee-btcpay-tee-signer-1 signerd tpm-certify --state-dir /var/lib/signerd --nonce-file /exchange/tpm-nonce.txt --out /exchange/anchor-proof.json
+# сервер (Azure vTPM): сертифицированный ключ платформы ручается за ВАШ ключ аттестации → перенесите ak-evidence.json обратно
+docker exec tee-btcpay-tee-signer-1 signerd tpm-certify-ak --ak-handle 0x81000200 --nv-index 0x01800200 --nonce-file /exchange/ak-nonce.txt --out /exchange/ak-evidence.json
+# ваша машина: проверьте это против корня Microsoft (скачанного у Microsoft, не с сервера)
+./owner-cli tpm-verify-ak --evidence-file ~/tee-owner/exchange/ak-evidence.json --nonce-file ~/tee-owner/exchange/ak-nonce.txt --tpm-info-file ~/tee-owner/exchange/tpm-info.json --root-file ~/tee-owner/azure-vtpm-root.crt --chain-file ~/tee-owner/azure-vtpm-intermediates.pem --out ~/tee-owner/exchange/ak-verdict.json
+```
+
+(В `tpm-certify-ak` укажите свои хэндлы — те, что в `TEE_TPM_SPEC`. Пока релиз не закрепил отпечаток
+корня Microsoft, `tpm-verify-ak` просит вас самих назвать SHA-256 корня через `--accept-root <sha256>` —
+сверьте его с отпечатком, который публикует Microsoft, прежде чем вводить. На машине, у TPM которой нет
+сертифицированного ключа платформы (ноутбук), заключения нет: ниже вы передаёте `--tpm-provenance none`,
+и запись кошелька это фиксирует.)
+
+Затем `init` называет TPM — на сервере идентичностью, на вашей машине вашим доказательством и заключением:
+
+```sh
+docker exec tee-btcpay-tee-signer-1 signerd init --state-dir /var/lib/signerd --network signet --owner-pk-file /exchange/owner.pub --recovery-pk-file /exchange/recovery.pub --tpm-info-file /exchange/tpm-info.json --out /exchange/init.json
+./owner-cli init --network signet --owner piv:9a --recovery-pk-file ~/tee-owner/recovery.pub --out ~/tee-owner/wallet.json --response ~/tee-owner/exchange/init.json --expect-mrenclave <the release's MRENCLAVE> --quote ~/tee-owner/exchange/quote.json --nonce-file ~/tee-owner/exchange/nonce.txt --tpm-info-file ~/tee-owner/exchange/tpm-info.json --tpm-proof-file ~/tee-owner/exchange/anchor-proof.json --tpm-proof-nonce-file ~/tee-owner/exchange/tpm-nonce.txt --tpm-provenance ~/tee-owner/exchange/ak-verdict.json
+```
+
+`owner-cli init` отказывает — и не пишет запись, — когда заверенная карточка идентичности называет не тот
+TPM, что вы отправили, или никакой (`CARD_ANCHOR_MISMATCH`: сервер убрал или подменил его), или счётчик
+ниже вашего собственного чтения (`GENESIS_COUNTER_BEHIND`: ответил другой TPM). Дальше установка как
+обычно; демон signerd сам доказывает счётчик на `install`. Если `init` оборвался между ответом анклава и
+шагом счётчика (сбой, отключение питания), не чините его: очистите каталог состояния демона и запустите
+`init` заново — ещё нет ничего, кроме ключей, на которые вы не переводили средства.
+
 ### Подписант ответил `STATE_STALE` через секунды после моего якоря. TPM меня подвёл?
 
 Нет — счётчик сдвинулся, пока ваш якорь был в пути. Каждое состояние, которое записывает демон,
