@@ -69,3 +69,11 @@ e2e-tss-local (реальный TPM): НЕ мой — у меня нет TPM-ж�
   the T2 migration as a **new wallet** (the v2 card does not match the `0e3949aa` record; it is unfunded and retires);
   then the deploy row, THREAT-MODEL §5 → DEPLOYED, the REPRODUCIBLE-BUILD table. The IMPL-PASS entry in the audits
   repository is the auditor's, on the owner's word.
+- **Done 2026-12-03** (the records in `deploy/README.md` and `REPRODUCIBLE-BUILD.md`): PR #34 merged (`2a4a875`, 22:44Z 12-02); three
+  `NO_CACHE=1` builds → `cd19586d…`, REPRODUCIBLE, `enclave.so` byte-identical; the auditor's reproduction MATCH (00:05Z);
+  the owner's ceremony signature (~10:59Z), catsig with every gate (11:00Z, `MRSIGNER 56b25ccb…`); the T2 image shipped
+  and loaded on the owner's direct go (11:42Z, `13b707e5c3bd`); the owner's migration as a new wallet `b61cc144`
+  (11:57–12:21Z: card v2 keys compared, recovery key attested, mandate at nonce 0, R7 arm drill, anchor 2121 = 2121,
+  R9 drill YES at 12:21:43Z) with no refusal of any kind. THREAT-MODEL §5: the five rows DEPLOYED. The follow-up PR #35
+  (the bootstrap packages re-pinned to the snapshot; the auditor's criterion (i) and the box's (ii) both met) merged
+  after the migration.
