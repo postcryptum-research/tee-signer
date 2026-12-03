@@ -1157,7 +1157,11 @@ impl Signerd {
     }
     /// The nonce the next owner message must carry: the daemon's `+ 1`, refused at the end of the range.
     fn next_nonce(&self) -> Result<u64> {
-        next_nonce(self.nonce()?)
+        let n = next_nonce(self.nonce()?)?;
+        // issue #23: the daemon's count is untrusted; the owner sees the nonce the message will carry (the enclave
+        // refuses any other, so a lying daemon can only make the message fail, never move a different one)
+        eprintln!("owner message nonce {n} (the daemon's current {} + 1)", n.saturating_sub(1));
+        Ok(n)
     }
 }
 
