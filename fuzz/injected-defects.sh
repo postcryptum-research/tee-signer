@@ -138,6 +138,21 @@ case_ "R13 rule 4 (F-2026-12-02-02 (b)): a tpm-less blob opens for free in a loa
 case_ "R13 F-2026-12-02-04: the status attestation signs a subset again (the frozen flag left out of the body)" \
   core/src/proto.rs 's/^(\s+)\.bool\(self\.frozen\)$/\1.bool(false)/' '.bool(false)'
 
+# --- R14 (C-R13-4, the genesis anchor): INIT proves the named TPM, INSTALL of a born-bound blob proves birth + 1, the
+# state is born bound, the card names the genesis, and the envelope/state identity is re-checked on every open and seal
+# (C-R14-1). The dispatch seeds S23–S25 reach each ---
+case_ "R14: INIT takes the genesis counter without verifying the proof" \
+  enclave/rcore/src/ops.rs 's/    let born = verify_deposited\(deposited, &g\.ak_pk, &g\.nv_name, None\)\?;/    let _ = deposited; let born = 0;/' 'let _ = deposited; let born = 0;'
+case_ "R14: INSTALL of a born-bound blob ignores the expectation (the retained INIT blob installs after the lineage wrote)" \
+  enclave/rcore/src/ops.rs 's/verify_deposited\(deposited, &g\.ak_pk, &g\.nv_name, Some\(want\)\)/verify_deposited(deposited, \&g.ak_pk, \&g.nv_name, None)/' 'verify_deposited(deposited, &g.ak_pk, &g.nv_name, None)'
+case_ "R14: the state is not born bound (INSTALL drops the genesis anchor)" \
+  enclave/rcore/src/ops.rs 's/^        state\.tpm = Some\(signer_core::tpm_attest::TpmAnchor \{ expected: want, \.\.g\.clone\(\) \}\);/        let _ = want;/' '        let _ = want;'
+case_ "R14: the card does not name the genesis anchor" \
+  enclave/rcore/src/ops.rs 's/^        genesis: genesis\.as_ref\(\)\.map\(card_genesis\),/        genesis: None,/' '        genesis: None,'
+case_ "R14 C-R14-1: the envelope/state identity re-check dropped" \
+  enclave/rcore/src/ops.rs 's/^        Some\(t\) if t\.identity_digest\(\) == g\.identity_digest\(\) => Ok\(\(\)\),/        Some(_) | None => Ok(()),/' 'Some(_) | None => Ok(()),'
+
+
 echo "== core/ and enclave/rcore/src/ restored: $([ -z "$(git status --porcelain core/ enclave/rcore/src/)" ] && echo clean || echo 'DIRTY — check git status')"
 [ "$rc" = 0 ] && echo "== every injected defect was caught" || echo "== rc=$rc (1 = a defect was NOT caught; 3 = an edit did not apply)"
 exit "$rc"

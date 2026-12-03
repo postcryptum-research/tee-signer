@@ -139,19 +139,39 @@ pub struct InitRequest {
     pub owner_pk: [u8; 65],
     /// Recovery key.
     pub recovery_pk: [u8; 65],
+    /// R14 (C-R13-4): the TPM the wallet is born bound to — the attestation key and the counter index Name the owner
+    /// verified on their own machine. `None` on a deployment without a TPM. Host-relayed: the owner's tool checks
+    /// the card's copy against what it sent (`CARD_ANCHOR_MISMATCH`).
+    pub genesis: Option<GenesisId>,
+}
+
+/// R14: the identity of a TPM anchor without a counter value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GenesisId {
+    /// The TPM's attestation key, SEC1 uncompressed P-256.
+    pub ak_pk: [u8; 65],
+    /// The counter index Name (SHA-256 Name).
+    pub nv_name: [u8; crate::tpm_attest::NV_NAME_LEN],
 }
 
 impl InitRequest {
     /// Canonical bytes.
     pub fn encode(&self) -> Vec<u8> {
         let mut e = Enc::new();
-        e.u8(self.network).fixed(&self.owner_pk).fixed(&self.recovery_pk);
+        e.u8(self.network).fixed(&self.owner_pk).fixed(&self.recovery_pk).option(self.genesis.as_ref(), |e, g| {
+            e.fixed(&g.ak_pk).fixed(&g.nv_name);
+        });
         e.finish()
     }
     /// Strict decode.
     pub fn decode(b: &[u8]) -> Result<Self, DecodeError> {
         let mut d = Dec::new(b);
-        let r = InitRequest { network: d.u8()?, owner_pk: d.fixed()?, recovery_pk: d.fixed()? };
+        let r = InitRequest {
+            network: d.u8()?,
+            owner_pk: d.fixed()?,
+            recovery_pk: d.fixed()?,
+            genesis: d.option(|d| Ok(GenesisId { ak_pk: d.fixed()?, nv_name: d.fixed()? }))?,
+        };
         d.finish()?;
         Ok(r)
     }
@@ -282,15 +302,19 @@ pub struct IdentityCard {
     /// R13 (F-2026-12-02-01): the recovery key the enclave encrypted the recovery blob to. The owner's tool
     /// compares it with the key IT sent; a host that substituted its own key at `INIT` is seen here.
     pub recovery_pk: [u8; 65],
+    /// R14 (C-R13-4): the TPM anchor the wallet was born bound to and the counter value the enclave certified at
+    /// `INIT` (`None` without a TPM). The owner's tool compares the identity with the one IT sent and the counter with
+    /// its own attested read taken before (`CARD_ANCHOR_MISMATCH`, `GENESIS_COUNTER_BEHIND`).
+    pub genesis: Option<(GenesisId, u64)>,
 }
 
-/// The most an encoded identity card may be: the fixed fields (32+1+78+4+33+65+65) and the tier string with its
-/// length prefix — generous, so a v2 card (R13: two keys more) always fits.
+/// The most an encoded identity card may be: the fixed fields (32+1+78+4+33+65+65), the tier string with its length
+/// prefix, and the genesis option (1+65+34+8) — generous, so a v3 card always fits.
 pub const MAX_CARD_BYTES: usize = 512;
 
-/// Signature domain of the identity card. `v2` (R13): the card names both keys; a `v1` card (before R13) does
-/// not decode under this version — a new measurement is a new wallet, there is no v1 wallet to keep.
-pub const IDENTITY_DOMAIN: &str = "tee-signer/identity/v2";
+/// Signature domain of the identity card. `v3` (R14): the card names the genesis anchor; a `v2` card (R13) does not
+/// decode under this version — a new measurement is a new wallet, there is no v2 wallet to keep.
+pub const IDENTITY_DOMAIN: &str = "tee-signer/identity/v3";
 
 impl IdentityCard {
     /// Canonical bytes.
@@ -303,7 +327,10 @@ impl IdentityCard {
             .fixed(&self.identity_pk)
             .str(&self.tier)
             .fixed(&self.owner_pk)
-            .fixed(&self.recovery_pk);
+            .fixed(&self.recovery_pk)
+            .option(self.genesis.as_ref(), |e, (g, c)| {
+                e.fixed(&g.ak_pk).fixed(&g.nv_name).u64(*c);
+            });
         e.finish()
     }
     /// Strict decode.
@@ -318,6 +345,7 @@ impl IdentityCard {
             tier: d.str(32)?,
             owner_pk: d.fixed()?,
             recovery_pk: d.fixed()?,
+            genesis: d.option(|d| Ok((GenesisId { ak_pk: d.fixed()?, nv_name: d.fixed()? }, d.u64()?)))?,
         };
         d.finish()?;
         Ok(c)

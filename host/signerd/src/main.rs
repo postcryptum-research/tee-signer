@@ -97,6 +97,35 @@ enum Cmd {
         recovery_pk: Option<String>,
         #[arg(long)]
         recovery_pk_file: Option<PathBuf>,
+        /// R14: the `tpm-info` file of the TPM the wallet is born bound to (the owner verified it; the enclave proves
+        /// it against the live TPM at INIT). Without it the wallet is born unbound (T1).
+        #[arg(long)]
+        tpm_info_file: Option<PathBuf>,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// R14 part B: the platform's certified attestation key (Azure vTPM: the AK at 0x81000003, its certificate in NV
+    /// 0x01C101D0) certifies OUR attestation key over the owner's nonce; writes the evidence `owner-cli tpm-verify-ak`
+    /// checks. Read-only on the TPM apart from the signature it asks for. `SIGNERD_TPM_AUTH` authorizes our key.
+    #[cfg(feature = "tss")]
+    TpmCertifyAk {
+        #[arg(long, default_value = tpm_tss::DEFAULT_TCTI)]
+        tcti: String,
+        /// Our attestation key's persistent handle (the daemon's `ak=`).
+        #[arg(long, value_parser = parse_tpm_handle)]
+        ak_handle: u32,
+        /// Our counter index (the daemon's `nv=`; recorded in the spec, not read here).
+        #[arg(long, value_parser = parse_tpm_handle)]
+        nv_index: u32,
+        #[arg(long, value_parser = parse_tpm_handle, default_value = "0x81000003")]
+        platform_ak: u32,
+        #[arg(long, value_parser = parse_tpm_handle, default_value = "0x01C101D0")]
+        platform_ak_cert_nv: u32,
+        /// The owner's 32-byte hex nonce, or a file holding it.
+        #[arg(long, conflicts_with = "nonce_file")]
+        nonce: Option<String>,
+        #[arg(long)]
+        nonce_file: Option<PathBuf>,
         #[arg(long)]
         out: PathBuf,
     },
@@ -620,7 +649,7 @@ fn err(status: StatusCode, msg: impl Into<String>, reasons: Vec<String>) -> axum
 enum OwnerStep {
     Status,
     Submit(PathBuf),
-    Init { network: String, owner_pk: String, recovery_pk: String },
+    Init { network: String, owner_pk: String, recovery_pk: String, genesis: Option<(String, String)> },
     Quote(String),
     Freeze,
     Policy,
@@ -662,7 +691,7 @@ async fn owner_step(state_dir: &Path, url: &str, out: &Path, step: OwnerStep) ->
         OwnerStep::TpmCertify(nonce) => {
             http.get(format!("{base}/v1/tpm/certify")).query(&[("nonce", nonce)]).bearer_auth(&token).send().await?
         }
-        OwnerStep::Init { network, owner_pk, recovery_pk } => {
+        OwnerStep::Init { network, owner_pk, recovery_pk, genesis } => {
             let net: u8 = match network.as_str() {
                 "mainnet" => 0,
                 "testnet4" => 1,
@@ -672,7 +701,15 @@ async fn owner_step(state_dir: &Path, url: &str, out: &Path, step: OwnerStep) ->
             };
             http.post(format!("{base}/v1/init"))
                 .bearer_auth(&token)
-                .json(&serde_json::json!({"network": net, "owner_pk_hex": owner_pk, "recovery_pk_hex": recovery_pk}))
+                .json(&{
+                    let mut b =
+                        serde_json::json!({"network": net, "owner_pk_hex": owner_pk, "recovery_pk_hex": recovery_pk});
+                    if let Some((ak, nv)) = genesis {
+                        b["genesis_ak_pk_hex"] = ak.into();
+                        b["genesis_nv_name_hex"] = nv.into();
+                    }
+                    b
+                })
                 .send()
                 .await?
         }
@@ -852,6 +889,12 @@ struct InitJson {
     network: u8,
     owner_pk_hex: String,
     recovery_pk_hex: String,
+    /// R14: the TPM the wallet is born bound to — the attestation key and the counter index Name the owner verified
+    /// (from `tpm-info`). Both or neither; relayed to the enclave, which proves them against the live TPM.
+    #[serde(default)]
+    genesis_ak_pk_hex: Option<String>,
+    #[serde(default)]
+    genesis_nv_name_hex: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -885,7 +928,26 @@ async fn h_init(
         (Ok(a), Ok(b)) => (a, b),
         _ => return err(StatusCode::BAD_REQUEST, "keys must be 65-byte SEC1 hex", vec![]),
     };
-    let r = match d.call(op::INIT, &proto::InitRequest { network: req.network, owner_pk, recovery_pk }.encode()) {
+    let genesis = match (&req.genesis_ak_pk_hex, &req.genesis_nv_name_hex) {
+        (None, None) => None,
+        (Some(a), Some(n)) => match (fixed::<65>(a), fixed::<34>(n)) {
+            (Ok(ak_pk), Ok(nv_name)) => Some(proto::GenesisId { ak_pk, nv_name }),
+            _ => return err(StatusCode::BAD_REQUEST, "genesis: a 65-byte AK and a 34-byte Name, hex", vec![]),
+        },
+        _ => return err(StatusCode::BAD_REQUEST, "genesis: both the AK and the Name, or neither", vec![]),
+    };
+    if genesis.is_some() && d.tpm.is_none() {
+        return err(StatusCode::BAD_REQUEST, "genesis anchor given but no TPM transport (SIGNERD_TPM unset)", vec![]);
+    }
+    // R14: INIT with a genesis anchor is proven like every Fresh op (nonce → certify → deposit → call); without one
+    // the call is plain. Persisting the keys-only blob increments the counter as for every write.
+    let init_req = proto::InitRequest { network: req.network, owner_pk, recovery_pk, genesis: genesis.clone() };
+    let r = if genesis.is_some() {
+        d.call_fresh(op::INIT, &init_req.encode())
+    } else {
+        d.call(op::INIT, &init_req.encode())
+    };
+    let r = match r {
         Ok(r) => r,
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string(), vec![]),
     };
@@ -1437,14 +1499,32 @@ async fn main() -> Result<()> {
         Cmd::Submit { state_dir, url, file, out } => {
             return owner_step(state_dir, url, out, OwnerStep::Submit(file.clone())).await
         }
-        Cmd::Init { state_dir, url, network, owner_pk, owner_pk_file, recovery_pk, recovery_pk_file, out } => {
+        Cmd::Init {
+            state_dir,
+            url,
+            network,
+            owner_pk,
+            owner_pk_file,
+            recovery_pk,
+            recovery_pk_file,
+            tpm_info_file,
+            out,
+        } => {
             let owner_pk = value_or_file(owner_pk, owner_pk_file, "--owner-pk or --owner-pk-file")?;
             let recovery_pk = value_or_file(recovery_pk, recovery_pk_file, "--recovery-pk or --recovery-pk-file")?;
+            let genesis = match tpm_info_file {
+                Some(f) => {
+                    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(f)?)?;
+                    let get = |k: &str| v[k].as_str().map(str::to_string).ok_or_else(|| anyhow!("tpm-info file: {k}"));
+                    Some((get("ak_pk_hex")?, get("nv_name_hex")?))
+                }
+                None => None,
+            };
             return owner_step(
                 state_dir,
                 url,
                 out,
-                OwnerStep::Init { network: network.clone(), owner_pk, recovery_pk },
+                OwnerStep::Init { network: network.clone(), owner_pk, recovery_pk, genesis },
             )
             .await;
         }
@@ -1459,6 +1539,17 @@ async fn main() -> Result<()> {
             return owner_step(state_dir, url, out, OwnerStep::TpmCertify(nonce)).await;
         }
         Cmd::Policy { state_dir, url, out } => return owner_step(state_dir, url, out, OwnerStep::Policy).await,
+        #[cfg(feature = "tss")]
+        Cmd::TpmCertifyAk { tcti, ak_handle, nv_index, platform_ak, platform_ak_cert_nv, nonce, nonce_file, out } => {
+            let n = value_or_file(nonce, nonce_file, "--nonce or --nonce-file")?;
+            let n = <[u8; 32]>::try_from(hex::decode(&n)?.as_slice()).map_err(|_| anyhow!("nonce: 32 bytes hex"))?;
+            let spec = tpm_tss::TssSpec { tcti: tcti.clone(), ak: *ak_handle, nv: *nv_index };
+            spec.check_ranges()?;
+            let ev = tpm_tss::certify_ak(&spec, *platform_ak, *platform_ak_cert_nv, &n)?;
+            std::fs::write(out, serde_json::to_string_pretty(&ev)?)?;
+            eprintln!("written {}: carry it to your machine for `owner-cli tpm-verify-ak`", out.display());
+            return Ok(());
+        }
         #[cfg(feature = "tss")]
         Cmd::TpmSetup { tcti, ak_handle, nv_index, no_orderly, out } => {
             let spec = tpm_tss::TssSpec { tcti: tcti.clone(), ak: *ak_handle, nv: *nv_index };

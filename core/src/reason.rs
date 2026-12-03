@@ -119,6 +119,15 @@ pub enum Reason {
     /// R13 (F-2026-12-02-01, owner's machine): the attested identity card names an owner or recovery key other
     /// than the one the owner's tool holds or sent — the host substituted a key at `INIT`.
     CardKeysMismatch,
+    /// R14 (C-R13-4): an `INIT` naming a genesis anchor whose attestation key is not a P-256 point or whose index Name
+    /// is not a SHA-256 Name.
+    InitAnchorInvalid,
+    /// R14 (owner's machine): the attested identity card's genesis anchor is absent or names another TPM key or
+    /// counter index than the one the owner's tool sent — the host stripped or substituted the anchor at `INIT`.
+    CardAnchorMismatch,
+    /// R14 (owner's machine): the counter the enclave certified at `INIT` is below the owner's own attested read taken
+    /// before it — a counter that went backwards is not a counter.
+    GenesisCounterBehind,
     /// R13 (F-2026-12-02-04, owner's machine): the policy digest recomputed from the attested status fields is
     /// not the attested digest — an enclave or a relay that does not add up; nothing is recorded.
     StatusDigestMismatch,
@@ -210,6 +219,9 @@ impl Reason {
             Reason::InstallAfterAnchor => "INSTALL_AFTER_ANCHOR",
             Reason::TrustedIndex => "TRUSTED_INDEX",
             Reason::CardKeysMismatch => "CARD_KEYS_MISMATCH",
+            Reason::InitAnchorInvalid => "INIT_ANCHOR_INVALID",
+            Reason::CardAnchorMismatch => "CARD_ANCHOR_MISMATCH",
+            Reason::GenesisCounterBehind => "GENESIS_COUNTER_BEHIND",
             Reason::StatusDigestMismatch => "STATUS_DIGEST_MISMATCH",
             Reason::TpmRequired => "TPM_REQUIRED",
             Reason::TpmParse => "TPM_PARSE",
@@ -295,6 +307,18 @@ pub fn hint_for_code(code: &str) -> Option<&'static str> {
         "TRUSTED_INDEX" => {
             "the classified trusted destination is not in the judged mandate's list — impossible in a correct enclave \
              (one mandate classifies and judges); treat as STATE_INVALID and tell the auditor"
+        }
+        "INIT_ANCHOR_INVALID" => {
+            "the TPM named at initialisation is not well formed (the key is not a P-256 point or the counter's Name \
+             is not a SHA-256 Name) — check the tpm-info file you carried; nothing was created"
+        }
+        "CARD_ANCHOR_MISMATCH" => {
+            "the enclave's attested identity card does not name the TPM key and counter your tool sent at \
+             initialisation — the host stripped or substituted the anchor; do not fund or install this wallet"
+        }
+        "GENESIS_COUNTER_BEHIND" => {
+            "the counter the enclave certified at initialisation is lower than your own attested read taken just \
+             before — a counter does not go backwards; another TPM answered; do not fund or install this wallet"
         }
         "CARD_KEYS_MISMATCH" => {
             "the enclave's attested identity card names an owner or recovery key other than the one your tool sent — \

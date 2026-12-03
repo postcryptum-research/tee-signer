@@ -58,8 +58,9 @@ use signer_core::headers::apply_headers;
 use signer_core::judge::{judge, Verdict};
 use signer_core::mandate::{AccountPath, Freshness, Mandate, Matcher, Network};
 use signer_core::proto::{
-    limits, op, quote, HeadersResponse, IdentityCard, InitRequest, InitResponse, JudgeResponse, PolicyResponse,
-    ReportResponse, Response, SealedResponse, SealedWith, SignResponse, StatusResponse, TestInitRequest, TpmProof,
+    limits, op, quote, GenesisId, HeadersResponse, IdentityCard, InitRequest, InitResponse, JudgeResponse,
+    PolicyResponse, ReportResponse, Response, SealedResponse, SealedWith, SignResponse, StatusResponse,
+    TestInitRequest, TpmProof,
 };
 use signer_core::reason::{Reason, Refusal};
 use signer_core::receipt::Receipt;
@@ -80,7 +81,7 @@ const OUT_CAP: usize = 1024 * 1024;
 
 const TAG: &[u8] = b"NOSGX-SEAL-V1";
 const AAD: &[u8] = b"tee-signer/envelope/v1";
-const ENVELOPE_VERSION: u16 = 1;
+const ENVELOPE_VERSION: u16 = 2; // R14: the genesis anchor
 /// `session::TPM_PROOF_MAX` (R13 L-06): the largest proof the decoder accepts — 4 + `MAX_ATTEST_LEN` + 64 = 580
 /// bytes (73 words; 576 before R13) — a longer deposit is refused at the deposit (`TPM_NONCE`).
 const PROOF_STORE: usize = 580;
@@ -189,6 +190,8 @@ pub struct Env {
     pub identity_sk: [u8; 32],
     pub owner_pk: [u8; 65],
     pub recovery_pk: [u8; 65],
+    /// R14: the genesis anchor (the seeds name no TPM at INIT, so it stays `None` in every modelled lineage).
+    pub genesis: Option<signer_core::tpm_attest::TpmAnchor>,
     pub state: Option<State>,
     pub last_judged: Option<Lj>,
 }
@@ -201,6 +204,9 @@ fn encode_env(e: &Env) -> Vec<u8> {
         .fixed(&e.identity_sk)
         .fixed(&e.owner_pk)
         .fixed(&e.recovery_pk)
+        .option(e.genesis.as_ref(), |enc, g| {
+            enc.fixed(&g.ak_pk).fixed(&g.nv_name).u64(g.expected);
+        })
         .option(e.state.as_ref(), |enc, s| {
             enc.bytes(&s.encode());
         })
@@ -226,6 +232,11 @@ fn decode_env_versioned(b: &[u8]) -> Option<(Env, bool)> {
     let identity_sk = d.fixed().ok()?;
     let owner_pk = d.fixed().ok()?;
     let recovery_pk = d.fixed().ok()?;
+    let genesis = d
+        .option(|d| {
+            Ok(signer_core::tpm_attest::TpmAnchor { ak_pk: d.fixed()?, nv_name: d.fixed()?, expected: d.u64()? })
+        })
+        .ok()?;
     let mut old_state = false;
     let state = d
         .option(|d| {
@@ -242,7 +253,7 @@ fn decode_env_versioned(b: &[u8]) -> Option<(Env, bool)> {
         })
         .ok()?;
     d.finish().ok()?;
-    Some((Env { network, seed, identity_sk, owner_pk, recovery_pk, state, last_judged }, old_state))
+    Some((Env { network, seed, identity_sk, owner_pk, recovery_pk, genesis, state, last_judged }, old_state))
 }
 
 /// `sgx::unseal`, nosgx arm: `(aad, plain)` or `None`.
@@ -535,7 +546,7 @@ impl H {
     /// increment (unless the input told the host to forget it — then the next `Fresh` op is `STATE_STALE`).
     fn adopt(&mut self, sealed: Vec<u8>) {
         let env = open_env(&sealed).expect("F10: the enclave returned a blob it would not open itself");
-        if env.state.as_ref().and_then(|s| s.tpm.as_ref()).is_some() && self.increment {
+        if (env.state.as_ref().and_then(|s| s.tpm.as_ref()).is_some() || env.genesis.is_some()) && self.increment {
             self.tpm.counter += 1;
         }
         // R13 rule 2: the enclave's one seal helper raises the operation mark to every blob it seals
@@ -566,7 +577,59 @@ impl H {
             return Err(one(Reason::StateInvalid));
         }
         let s = env.state.clone().ok_or_else(|| one(Reason::StateUnsealable))?;
+        // R14 C-R14-1 (`genesis_matches`): a born-bound state names its genesis identity on every open
+        if let Some(g) = env.genesis.as_ref() {
+            if s.tpm.as_ref().map(|t| t.identity_digest()) != Some(g.identity_digest()) {
+                return Err(one(Reason::AnchorTpmMismatch));
+            }
+        }
         Ok((env, s))
+    }
+
+    /// R14: the live nonce and the deposited proof, taken at the entry of INIT / TEST_INIT / INSTALL whatever follows.
+    fn take_deposited(&mut self) -> Option<([u8; 32], Vec<u8>)> {
+        let (n, p) = (self.shell.nonce.take(), self.shell.proof.take());
+        Some((n?, p?))
+    }
+
+    /// R14 `verify_deposited`: the proof against an identity, with or without an expected counter.
+    fn verify_deposited(
+        &mut self,
+        dep: Option<([u8; 32], Vec<u8>)>,
+        ak_pk: &[u8; 65],
+        nv_name: &[u8; NV_NAME_LEN],
+        expected: Option<u64>,
+    ) -> Result<u64, Reason> {
+        let r = (|| {
+            let (nonce, bytes) = dep.ok_or(Reason::TpmRequired)?;
+            let proof = TpmProof::decode(&bytes).map_err(|_| Reason::TpmParse)?;
+            let live = certified_counter(&proof.attest, &proof.sig, ak_pk, nv_name, &nonce)?;
+            match expected {
+                Some(e) if e != live => Err(Reason::StateStale),
+                _ => Ok(live),
+            }
+        })();
+        self.shell.last_fresh = r.is_ok();
+        if r.is_ok() {
+            self.shell.anchored_seen = true;
+        }
+        r
+    }
+
+    /// R14 `genesis_at_init`.
+    fn genesis_at_init(
+        &mut self,
+        g: Option<&signer_core::proto::GenesisId>,
+        dep: Option<([u8; 32], Vec<u8>)>,
+    ) -> Result<Option<TpmAnchor>, Reason> {
+        let Some(g) = g else { return Ok(None) };
+        let anchor = TpmAnchor { ak_pk: g.ak_pk, nv_name: g.nv_name, expected: 0 };
+        if !anchor.well_formed() {
+            self.shell.last_fresh = false;
+            return Err(Reason::InitAnchorInvalid);
+        }
+        let born = self.verify_deposited(dep, &g.ak_pk, &g.nv_name, None)?;
+        Ok(Some(TpmAnchor { expected: born, ..anchor }))
     }
 
     /// `open_full_fresh`: the TPM gate when the state is bound; nonce and proof consumed whatever the verdict;
@@ -781,11 +844,11 @@ impl H {
                 pending: None,
                 pending_owner: None,
                 clock_label: clock_label(net).to_string(),
-                boot_armed: self.armed_for(0, &[0; 32]),
+                boot_armed: self.armed_for(0, &env.genesis.as_ref().map(|g| g.identity_digest()).unwrap_or([0; 32])),
                 boot_challenge: challenge,
                 auto_arm: false,
-                tpm_bound: false,
-                tpm_expected: 0,
+                tpm_bound: env.genesis.is_some(),
+                tpm_expected: env.genesis.as_ref().map(|g| g.expected.saturating_add(1)).unwrap_or(0),
                 tpm_last_fresh: self.shell.last_fresh,
                 ops: 0,
                 policy_digest: [0; 32],
@@ -890,6 +953,7 @@ impl H {
             tier: tier(),
             owner_pk: env.owner_pk,
             recovery_pk: env.recovery_pk,
+            genesis: env.genesis.as_ref().map(|g| (GenesisId { ak_pk: g.ak_pk, nv_name: g.nv_name }, g.expected)),
         };
         let mut nonce = [0u8; quote::NONCE_LEN];
         nonce.copy_from_slice(&req.data[quote::TARGET_INFO_LEN..quote::INPUT_LEN]);
@@ -1119,6 +1183,7 @@ impl H {
     }
 
     fn check_install(&mut self, input: &[u8], r: &Response) {
+        let dep = self.take_deposited();
         let pi = || one(Reason::PolicyInvalid);
         let Ok(req) = SealedWith::decode(input, MAX_MANDATE_BYTES) else { return refused(r, &pi(), "INSTALL") };
         let Some(mut env) = open_env(&req.sealed) else { return refused(r, &one(Reason::StateUnsealable), "INSTALL") };
@@ -1128,10 +1193,23 @@ impl H {
         if env.state.is_some() {
             return refused(r, &one(Reason::PolicyPending), "INSTALL");
         }
-        // R13 rule 3: no second lineage in a load that has worked on an anchored one; a keys-only blob (count 0)
-        // behind the operation mark is an older blob like any other
-        if self.shell.anchored_seen {
-            return refused(r, &one(Reason::InstallAfterAnchor), "INSTALL");
+        // R14: a born-bound keys-only blob installs on a live proof at birth + 1 (which arms it); R13 rule 3 for the
+        // others; then a keys-only blob (count 0) behind the operation mark is an older blob like any other
+        match env.genesis.clone() {
+            Some(g) => {
+                let Some(want) = g.expected.checked_add(1) else {
+                    return refused(r, &one(Reason::Overflow), "INSTALL");
+                };
+                if let Err(e) = self.verify_deposited(dep, &g.ak_pk, &g.nv_name, Some(want)) {
+                    return refused(r, &one(e), "INSTALL");
+                }
+                self.shell.armed_at = Some((0, g.identity_digest()));
+            }
+            None => {
+                if self.shell.anchored_seen {
+                    return refused(r, &one(Reason::InstallAfterAnchor), "INSTALL");
+                }
+            }
         }
         if 0 < self.shell.hwm_ops {
             return refused(r, &one(Reason::StateRollback), "INSTALL");
@@ -1165,9 +1243,13 @@ impl H {
         if mandate.wallet != want_wallet {
             return refused(r, &one(Reason::PolicyWallet), "INSTALL");
         }
-        let Ok(state) = State::new_at_init(enclave_id, env.owner_pk, env.recovery_pk, mandate, sig) else {
+        let Ok(mut state) = State::new_at_init(enclave_id, env.owner_pk, env.recovery_pk, mandate, sig) else {
             return refused(r, &pi(), "INSTALL");
         };
+        if let Some(g) = env.genesis.as_ref() {
+            let Some(want) = g.expected.checked_add(1) else { return refused(r, &one(Reason::Overflow), "INSTALL") };
+            state.tpm = Some(TpmAnchor { expected: want, ..g.clone() });
+        }
         env.state = Some(state);
         let sealed = seal_env(&env, true);
         accepted(r, &SealedResponse { sealed: sealed.clone() }.encode(), "INSTALL");
@@ -1206,6 +1288,7 @@ impl H {
         network: u8,
         owner_pk: [u8; 65],
         recovery_pk: [u8; 65],
+        genesis: Option<TpmAnchor>,
         what: &str,
     ) {
         assert!(r.ok && r.reasons.is_empty(), "F10 {what}: refused {:?}", r.reasons);
@@ -1219,6 +1302,7 @@ impl H {
             "F10 {what}: the blob's keys/network"
         );
         assert!(env.last_judged.is_none(), "F10 {what}: a fresh blob carries a sign record");
+        assert_eq!(env.genesis, genesis, "F10 {what}: the envelope's genesis anchor");
         let net = network_from(network).expect("checked by the reading");
         let k = derive(&self.secp, net, &env.seed).expect("a 32-byte seed always derives");
         let idpk = identity_pk(&self.secp, &env.identity_sk).expect("the reading refused an invalid identity key");
@@ -1237,6 +1321,7 @@ impl H {
             tier: tier(),
             owner_pk,
             recovery_pk,
+            genesis: genesis.as_ref().map(|g| (GenesisId { ak_pk: g.ak_pk, nv_name: g.nv_name }, g.expected)),
         };
         assert_eq!(card, want_card, "F10 {what}: the identity card");
         let id_sk = SecretKey::from_slice(&env.identity_sk).expect("valid: the reading refused otherwise");
@@ -1273,7 +1358,7 @@ impl H {
         }
         // an init is an attended owner operation: the process it runs in is armed — for the keys-only blob and
         // what follows it (R13 rule 1)
-        self.shell.armed_at = Some((0, [0; 32]));
+        self.shell.armed_at = Some((0, genesis.as_ref().map(|g| g.identity_digest()).unwrap_or([0; 32])));
         self.adopt(ir.sealed);
     }
 
@@ -1294,6 +1379,7 @@ impl H {
     }
 
     fn check_init(&mut self, input: &[u8], r: &Response) {
+        let dep = self.take_deposited();
         let Ok(req) = InitRequest::decode(input) else { return refused(r, &one(Reason::PolicyInvalid), "INIT") };
         let Some(_) = network_from(req.network) else { return refused(r, &one(Reason::PolicyNetwork), "INIT") };
         if signer_core::update::parse_p256_pubkey(&req.owner_pk).is_none()
@@ -1302,10 +1388,15 @@ impl H {
         {
             return refused(r, &one(Reason::PolicyInvalid), "INIT");
         }
-        self.check_init_response(r, req.network, req.owner_pk, req.recovery_pk, "INIT");
+        let genesis = match self.genesis_at_init(req.genesis.as_ref(), dep) {
+            Ok(g) => g,
+            Err(e) => return refused(r, &one(e), "INIT"),
+        };
+        self.check_init_response(r, req.network, req.owner_pk, req.recovery_pk, genesis, "INIT");
     }
 
     fn check_test_init(&mut self, input: &[u8], r: &Response) {
+        let dep = self.take_deposited();
         let Ok(req) = TestInitRequest::decode(input) else {
             return refused(r, &one(Reason::PolicyInvalid), "TEST_INIT");
         };
@@ -1320,6 +1411,10 @@ impl H {
                 Err(_) => return refused(r, &one(Reason::StateUnsealable), "TEST_INIT"),
             }
         };
+        let genesis = match self.genesis_at_init(req.init.genesis.as_ref(), dep) {
+            Ok(g) => g,
+            Err(e) => return refused(r, &one(e), "TEST_INIT"),
+        };
         // build_init: derive, identity, recovery blob (test-init skips init's public-key checks: a recovery key
         // that is not a point fails at the blob, an owner key that is not a point is stored as given)
         if derive(&self.secp, net, &req.seed).is_none() || identity_pk(&self.secp, &req.identity_sk).is_none() {
@@ -1328,7 +1423,13 @@ impl H {
         if p256::PublicKey::from_sec1_bytes(&req.init.recovery_pk).is_err() {
             return refused(r, &["RECOVERY_BLOB".to_string()], "TEST_INIT");
         }
-        self.check_init_response(r, req.init.network, req.init.owner_pk, req.init.recovery_pk, "TEST_INIT");
+        // R14 C-R14-1 at the write site (`seal_or`): an injected state beside a genesis anchor must name it
+        if let (Some(g), Some(st)) = (genesis.as_ref(), state.as_ref()) {
+            if st.tpm.as_ref().map(|t| t.identity_digest()) != Some(g.identity_digest()) {
+                return refused(r, &one(Reason::AnchorTpmMismatch), "TEST_INIT");
+            }
+        }
+        self.check_init_response(r, req.init.network, req.init.owner_pk, req.init.recovery_pk, genesis, "TEST_INIT");
         // the injected state is sealed as given (bumped if TPM-bound)
         let env = open_env(&self.blob).expect("adopted");
         let want = state.map(|mut s| {
@@ -1598,7 +1699,14 @@ impl H {
             (3u8, regtest().0.encode())
         };
         TestInitRequest {
-            init: InitRequest { network, owner_pk: self.keys.owner.pk, recovery_pk: self.keys.recovery.pk },
+            init: InitRequest {
+                network,
+                owner_pk: self.keys.owner.pk,
+                recovery_pk: self.keys.recovery.pk,
+                // R14: bit 128 names the harness TPM as the genesis anchor (beside a keys-only blob: a born-bound wallet;
+                // beside an injected state that names no or another TPM: C-R14-1's ANCHOR_TPM_MISMATCH at the seal)
+                genesis: (flags & 128 != 0).then_some(GenesisId { ak_pk: self.tpm.ak.pk, nv_name: self.tpm.name }),
+            },
             seed,
             identity_sk,
             state,
@@ -1695,6 +1803,15 @@ impl H {
             }
             11 => {
                 let op_code = if a >= 14 { u32::from_le_bytes([c, d, e, f]) } else { OPS[usize::from(a)] };
+                // R14: `e & 1` names the harness TPM as the genesis anchor (`e & 2`: an AK that is not a point) and
+                // deposits a proof first (variant `f % 8`; 7 = none) — the INIT-with-genesis path
+                let genesis = (c % 4 == 2 && e & 1 != 0).then_some(GenesisId {
+                    ak_pk: if e & 2 != 0 { [0x04; 65] } else { self.tpm.ak.pk },
+                    nv_name: self.tpm.name,
+                });
+                if genesis.is_some() {
+                    self.deposit(f % 8, d);
+                }
                 let data = match c % 4 {
                     0 => Vec::new(),
                     1 => blob,
@@ -1702,6 +1819,7 @@ impl H {
                         network: 1 + d % 3,
                         owner_pk: self.keys.owner.pk,
                         recovery_pk: self.keys.recovery.pk,
+                        genesis,
                     }
                     .encode(),
                     _ => {
@@ -1722,6 +1840,15 @@ impl H {
                     _ => {}
                 }
                 let env = open_env(&self.blob);
+                // the mandate names the blob's own wallet (R14: an INIT'd blob has its own seed; for the TEST_INIT
+                // fixtures this is the fixture fingerprint, unchanged) — deviation 2 still names another
+                if a % 7 != 2 {
+                    let own =
+                        env.as_ref().and_then(|e| network_from(e.network).and_then(|n| derive(&self.secp, n, &e.seed)));
+                    if let Some(k) = own {
+                        m.wallet.fingerprint = k.fingerprint;
+                    }
+                }
                 let eid = env
                     .as_ref()
                     .and_then(|e| identity_pk(&self.secp, &e.identity_sk))
@@ -1735,9 +1862,16 @@ impl H {
                 }
                 let extra = if a % 7 == 4 { None } else { Some(msg.sig().to_vec()) };
                 let data = if a % 7 == 5 { vec![c, d, e] } else { m.encode() };
+                // R14: a born-bound keys-only blob installs on a fresh proof (variant `f % 8`; 7 = none)
+                if env.as_ref().is_some_and(|e| e.genesis.is_some()) {
+                    self.deposit(f % 8, e);
+                }
                 request = Some((op::INSTALL, self.sealed_with(blob, data, extra)));
             }
             _ => {
+                if a & 128 != 0 {
+                    self.deposit(f % 8, e); // R14: a genesis anchor is proven at TEST_INIT as at INIT
+                }
                 let req = self.test_init_request(a);
                 request = Some((op::TEST_INIT, req));
             }
@@ -1853,7 +1987,11 @@ pub fn honest_requests() -> Vec<(u32, Vec<u8>)> {
         (op::APPLY_MESSAGE, h.sealed_with(blob.clone(), arm, None)),
         (op::JUDGE, h.sealed_with(blob.clone(), payout.clone(), None)),
         (op::TPM_NONCE, Vec::new()),
-        (op::INIT, InitRequest { network: 3, owner_pk: h.keys.owner.pk, recovery_pk: h.keys.recovery.pk }.encode()),
+        (
+            op::INIT,
+            InitRequest { network: 3, owner_pk: h.keys.owner.pk, recovery_pk: h.keys.recovery.pk, genesis: None }
+                .encode(),
+        ),
     ];
     // a charged blob for SIGN
     h.perform(op::JUDGE, h.sealed_with(blob.clone(), payout.clone(), None));
@@ -1876,7 +2014,7 @@ pub fn honest_requests() -> Vec<(u32, Vec<u8>)> {
 ///   op code from the next four bytes when `sel ≥ 14`) with `bytes` as the request;
 /// - mode 1, scripted: `[1, flags] ‖ 8-byte steps` — a reload, `TEST_INIT` per `flags` (bit 1 keys-only, bit 2 the
 ///   signet fixture state, bit 4 the cold wallet's seed, bit 8 an invalid identity key, bit 16 the ABI and
-///   recovery-blob checks), then up to 16 steps `[kind, a, b, c, d, e, f, g]`: kind % 14 = STATUS, POLICY,
+///   recovery-blob checks; R14: bit 128 of a TEST_INIT step's `a` a genesis anchor with a deposit `f % 8`), then up to 16 steps `[kind, a, b, c, d, e, f, g]`: kind % 14 = STATUS, POLICY,
 ///   REPORT, FREEZE, HEADERS, APPLY_MESSAGE, JUDGE, SIGN, TPM_NONCE, TPM_PROOF, reload, a raw op, INSTALL,
 ///   TEST_INIT; `a` the variant, `b` the blob (0 current, 1–7 an older one, ≥ 8 a mutated copy placed by `c`/`d`),
 ///   `g & 0x80` a byte-level change of the final request, `g & 0x40` the host forgetting the counter increment.

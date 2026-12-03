@@ -27,7 +27,9 @@ use std::str::FromStr as _;
 use anyhow::{anyhow, bail, Context as _, Result};
 use signer_core::proto::TpmProof;
 use signer_core::tpm_attest::NV_NAME_LEN;
-use tss_esapi::constants::tss::{TPM2_ALG_ECC, TPM2_ALG_ECDSA, TPM2_ALG_NULL, TPM2_ALG_SHA256};
+use tss_esapi::constants::tss::{
+    TPM2_ALG_ECC, TPM2_ALG_ECDSA, TPM2_ALG_NULL, TPM2_ALG_RSAPSS, TPM2_ALG_RSASSA, TPM2_ALG_SHA256,
+};
 use tss_esapi::tss2_esys as sys;
 
 use crate::tpm::{TpmInfo, TpmTransport};
@@ -421,6 +423,227 @@ impl TpmTransport for TssTpm {
 }
 
 // ---------------------------------------------------------------------------------------------
+// R14 part B: the TPM's provenance — the platform's certified AK certifies ours (one-shot, never the daemon)
+
+/// Azure Trusted Launch: the platform attestation key is `0x81000003`, its certificate in NV `0x01C101D0` — the
+/// defaults of `signerd tpm-certify-ak` (`--platform-ak`, `--platform-ak-cert-nv`).
+/// The largest NV read asked for at once (below every TPM's MAX_NV_BUFFER_SIZE).
+const NV_CHUNK: u16 = 512;
+/// A certificate larger than this is not read.
+const MAX_CERT_NV: u16 = 8192;
+
+/// What `signerd tpm-certify-ak` writes for the owner's `tpm-verify-ak`.
+#[derive(serde::Serialize)]
+pub struct AkEvidence {
+    pub attest_hex: String,
+    pub sig_alg: u16,
+    pub sig_hex: String,
+    pub platform_ak_public_hex: String,
+    pub our_ak_public_hex: String,
+    pub ak_cert_der_hex: String,
+}
+
+impl Esys {
+    /// The marshalled `TPMT_PUBLIC` of a loaded object (the owner recomputes its Name from these bytes).
+    fn read_public_raw(&mut self, tr: sys::ESYS_TR) -> Result<Vec<u8>> {
+        let mut pubp: *mut sys::TPM2B_PUBLIC = null_mut();
+        let mut name: *mut sys::TPM2B_NAME = null_mut();
+        let mut qn: *mut sys::TPM2B_NAME = null_mut();
+        // SAFETY: valid context and out-params; ReadPublic takes no authorization.
+        let r = unsafe {
+            sys::Esys_ReadPublic(
+                self.ctx,
+                tr,
+                sys::ESYS_TR_NONE,
+                sys::ESYS_TR_NONE,
+                sys::ESYS_TR_NONE,
+                &mut pubp,
+                &mut name,
+                &mut qn,
+            )
+        };
+        rc(r, "ReadPublic")?;
+        let mut buf = vec![0u8; 1024];
+        let mut off: sys::size_t = 0;
+        // SAFETY: ESAPI returned an initialized TPM2B_PUBLIC; the marshaller writes at most `buf.len()` bytes and
+        // reports the length in `off`; the three allocations are freed once, after the copy.
+        let r = unsafe {
+            let m = sys::Tss2_MU_TPMT_PUBLIC_Marshal(
+                &(*pubp).publicArea,
+                buf.as_mut_ptr(),
+                buf.len() as sys::size_t,
+                &mut off,
+            );
+            sys::Esys_Free(pubp as *mut c_void);
+            sys::Esys_Free(name as *mut c_void);
+            sys::Esys_Free(qn as *mut c_void);
+            m
+        };
+        rc(r, "Tss2_MU_TPMT_PUBLIC_Marshal")?;
+        buf.truncate(usize::try_from(off).map_err(|_| anyhow!("marshalled length"))?);
+        Ok(buf)
+    }
+
+    /// The whole content of an NV index, read under the owner hierarchy's (empty) authorization in chunks.
+    fn nv_read_all_owner(&mut self, tr: sys::ESYS_TR) -> Result<Vec<u8>> {
+        let mut nvpub: *mut sys::TPM2B_NV_PUBLIC = null_mut();
+        let mut name: *mut sys::TPM2B_NAME = null_mut();
+        // SAFETY: valid context and out-params; NV_ReadPublic takes no authorization.
+        let r = unsafe {
+            sys::Esys_NV_ReadPublic(
+                self.ctx,
+                tr,
+                sys::ESYS_TR_NONE,
+                sys::ESYS_TR_NONE,
+                sys::ESYS_TR_NONE,
+                &mut nvpub,
+                &mut name,
+            )
+        };
+        rc(r, "NV_ReadPublic (certificate index)")?;
+        // SAFETY: initialized by ESAPI; read once, then freed.
+        let size = unsafe {
+            let n = (*nvpub).nvPublic.dataSize;
+            sys::Esys_Free(nvpub as *mut c_void);
+            sys::Esys_Free(name as *mut c_void);
+            n
+        };
+        if size == 0 || size > MAX_CERT_NV {
+            bail!("the certificate index holds {size} bytes");
+        }
+        let mut out = Vec::with_capacity(usize::from(size));
+        let mut offset: u16 = 0;
+        while offset < size {
+            let n = NV_CHUNK.min(size.saturating_sub(offset));
+            let mut data: *mut sys::TPM2B_MAX_NV_BUFFER = null_mut();
+            // SAFETY: valid context; the owner hierarchy authorizes through a password session (empty auth).
+            let r = unsafe {
+                sys::Esys_NV_Read(
+                    self.ctx,
+                    sys::ESYS_TR_RH_OWNER,
+                    tr,
+                    sys::ESYS_TR_PASSWORD,
+                    sys::ESYS_TR_NONE,
+                    sys::ESYS_TR_NONE,
+                    n,
+                    offset,
+                    &mut data,
+                )
+            };
+            rc(r, "NV_Read (certificate index, owner authorization)")?;
+            // SAFETY: as above.
+            let chunk = unsafe {
+                let d = &*data;
+                let res = crate::tpm::tpm2b_bytes(&d.buffer, d.size, "NV_Read data").map(|b| b.to_vec());
+                sys::Esys_Free(data as *mut c_void);
+                res
+            }?;
+            if chunk.len() != usize::from(n) {
+                bail!("NV_Read returned {} bytes, asked {n}", chunk.len());
+            }
+            out.extend_from_slice(&chunk);
+            offset = offset.checked_add(n).ok_or_else(|| anyhow!("NV offset overflow"))?;
+        }
+        // a DER certificate is followed by padding in some indices: keep the SEQUENCE's own length
+        der_prefix(&out)
+    }
+
+    /// `TPM2_Certify(object, sign)` over `nonce`: the raw attest, the signature scheme and the RSA signature bytes.
+    fn certify_rsa(
+        &mut self,
+        object: sys::ESYS_TR,
+        sign: sys::ESYS_TR,
+        nonce: &[u8; 32],
+    ) -> Result<(Vec<u8>, u16, Vec<u8>)> {
+        // SAFETY: zeroed TPM2Bs are valid (size 0); filled below.
+        let mut qd: sys::TPM2B_DATA = unsafe { std::mem::zeroed() };
+        qd.size = 32;
+        qd.buffer[..32].copy_from_slice(nonce);
+        // SAFETY: a zeroed scheme with `TPM2_ALG_NULL` = the signing key's own scheme.
+        let mut scheme: sys::TPMT_SIG_SCHEME = unsafe { std::mem::zeroed() };
+        scheme.scheme = TPM2_ALG_NULL;
+        let mut attest: *mut sys::TPM2B_ATTEST = null_mut();
+        let mut sig: *mut sys::TPMT_SIGNATURE = null_mut();
+        // SAFETY: valid context, resolved objects, live inputs, out-params. Session 1 authorizes the certified object
+        // (our AK, its authValue set), session 2 the signing key (the platform AK, empty auth).
+        let r = unsafe {
+            sys::Esys_Certify(
+                self.ctx,
+                object,
+                sign,
+                sys::ESYS_TR_PASSWORD,
+                sys::ESYS_TR_PASSWORD,
+                sys::ESYS_TR_NONE,
+                &qd,
+                &scheme,
+                &mut attest,
+                &mut sig,
+            )
+        };
+        rc(r, "Certify")?;
+        // SAFETY: initialized by ESAPI; the rsassa and rsapss members share one layout and are read only for those
+        // algorithms; copied out, then freed.
+        let out = unsafe {
+            let a = &*attest;
+            let s = &*sig;
+            let res = (|| {
+                let bytes = crate::tpm::tpm2b_bytes(&a.attestationData, a.size, "Certify attest")?.to_vec();
+                if s.sigAlg != TPM2_ALG_RSASSA && s.sigAlg != TPM2_ALG_RSAPSS {
+                    bail!("Certify returned signature alg 0x{:04x}; the platform AK is expected to be RSA", s.sigAlg);
+                }
+                let r = &s.signature.rsassa.sig;
+                let sig = crate::tpm::tpm2b_bytes(&r.buffer, r.size, "Certify signature")?.to_vec();
+                Ok((bytes, s.sigAlg, sig))
+            })();
+            sys::Esys_Free(attest as *mut c_void);
+            sys::Esys_Free(sig as *mut c_void);
+            res
+        }?;
+        Ok(out)
+    }
+}
+
+/// The DER SEQUENCE at the start of `b` (its own length), refusing anything that is not one.
+fn der_prefix(b: &[u8]) -> Result<Vec<u8>> {
+    let bad = || anyhow!("the certificate index does not hold a DER certificate");
+    if b.len() < 4 || b[0] != 0x30 {
+        return Err(bad());
+    }
+    let (len, hdr) = match b[1] {
+        n if n < 0x80 => (usize::from(n), 2usize),
+        0x81 => (usize::from(b[2]), 3),
+        0x82 => (usize::from(u16::from_be_bytes([b[2], b[3]])), 4),
+        _ => return Err(bad()),
+    };
+    let end = hdr.checked_add(len).ok_or_else(bad)?;
+    b.get(..end).map(|x| x.to_vec()).ok_or_else(bad)
+}
+
+/// `signerd tpm-certify-ak`: read the platform AK's certificate and public area, our AK's public area, and have the
+/// platform AK certify ours over the owner's nonce. Read-only on the TPM apart from the signature it asks for.
+pub fn certify_ak(spec: &TssSpec, platform_ak: u32, cert_nv: u32, nonce: &[u8; 32]) -> Result<AkEvidence> {
+    let mut esys = Esys::connect(&spec.tcti)?;
+    let ours = esys.tr_from_handle(spec.ak)?;
+    if let Some(a) = auth_value() {
+        esys.set_auth(ours, &a)?;
+    }
+    let platform = esys.tr_from_handle(platform_ak)?;
+    let cert_index = esys.tr_from_handle(cert_nv)?;
+    let ak_cert = esys.nv_read_all_owner(cert_index)?;
+    let platform_public = esys.read_public_raw(platform)?;
+    let our_public = esys.read_public_raw(ours)?;
+    let (attest, sig_alg, sig) = esys.certify_rsa(ours, platform, nonce)?;
+    Ok(AkEvidence {
+        attest_hex: hex::encode(attest),
+        sig_alg,
+        sig_hex: hex::encode(sig),
+        platform_ak_public_hex: hex::encode(platform_public),
+        our_ak_public_hex: hex::encode(our_public),
+        ak_cert_der_hex: hex::encode(ak_cert),
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
 // setup / teardown (safe tss-esapi API; one-shot commands, never run by the daemon)
 
 mod setup {
@@ -725,6 +948,15 @@ mod tests {
         assert!(TssSpec::parse("?ak=0x81000200&nv=0x81000200").is_err(), "nv must be an NV index");
         assert!(TssSpec::parse("?ak=81000200&nv=0x01800200").is_err(), "0x prefix required");
         assert!(TssSpec::parse("?ak=0x81000200&nv=0x01800200&x=1").is_err(), "unknown parameter");
+    }
+
+    #[test]
+    fn der_prefix_keeps_the_certificate_and_drops_padding() {
+        let mut b = vec![0x30, 0x82, 0x00, 0x03, 1, 2, 3];
+        b.extend_from_slice(&[0xff; 9]);
+        assert_eq!(der_prefix(&b).unwrap(), vec![0x30, 0x82, 0x00, 0x03, 1, 2, 3]);
+        assert!(der_prefix(&[0x30, 0x82, 0x00, 0x09, 1]).is_err(), "shorter than it says");
+        assert!(der_prefix(&[0x31, 0x01, 0x00, 0x00]).is_err(), "not a SEQUENCE");
     }
 
     #[test]

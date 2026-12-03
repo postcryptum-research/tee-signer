@@ -58,6 +58,7 @@ fn card(owner_pk: [u8; 65], recovery_pk: [u8; 65]) -> IdentityCard {
         tier: "T0-nosgx".into(),
         owner_pk,
         recovery_pk,
+        genesis: None,
     }
 }
 
@@ -73,12 +74,17 @@ fn the_identity_card_v2_binds_both_keys_and_a_v1_card_does_not_decode() {
     assert_ne!(c.digest(), other_recovery.digest(), "and so does the digest the enclave signs");
     assert_ne!(c.encode(), other_owner.encode(), "the bytes bind the owner key");
     assert_ne!(c.digest(), other_owner.digest());
-    assert_eq!(IDENTITY_DOMAIN, "tee-signer/identity/v2", "a v2 card never verifies under the v1 domain");
+    assert_eq!(
+        IDENTITY_DOMAIN, "tee-signer/identity/v3",
+        "R14: the card is v3; a v2 or v1 card never verifies under it"
+    );
     let bytes = c.encode();
     let back = IdentityCard::decode(&bytes).expect("decodes");
     assert_eq!(back, c, "roundtrip, keys included");
-    // a v1 card: the same fields up to the tier, no keys — 130 bytes shorter
-    let v1 = &bytes[..bytes.len().checked_sub(130).unwrap()];
+    // R14: a v2 card is the same fields without the genesis option byte; a v1 card has no keys either
+    let v2 = &bytes[..bytes.len().checked_sub(1).unwrap()];
+    assert!(IdentityCard::decode(v2).is_err(), "a v2 card does not decode as a v3 card");
+    let v1 = &bytes[..bytes.len().checked_sub(131).unwrap()];
     assert!(IdentityCard::decode(v1).is_err(), "a v1 card does not decode as a v2 card");
     // a card whose key is one byte short or long is not a card
     assert!(IdentityCard::decode(&bytes[..bytes.len().checked_sub(1).unwrap()]).is_err());
@@ -203,4 +209,39 @@ fn every_status_field_is_under_the_attestation() {
         !signer_core::sign::verify_digest_secp(&secp, &pk, &tampered.attest_digest(), &tampered.attest_sig),
         "the displayed mandate cannot be altered under the signature"
     );
+}
+
+/// R14 (C-R13-4): the card v3 binds the genesis anchor — its key, its index and the birth counter — so a host that
+/// strips or substitutes the anchor at `INIT`, or reports another birth counter, changes the bytes the enclave signs.
+#[test]
+fn the_identity_card_v3_binds_the_genesis_anchor() {
+    use signer_core::proto::GenesisId;
+    let k = keys();
+    let mut name = [0x5a; 34];
+    name[0] = 0x00;
+    name[1] = 0x0b;
+    let g = GenesisId { ak_pk: k.witness.pk, nv_name: name };
+    let mut c = card(k.owner.pk, k.recovery.pk);
+    let none = c.clone();
+    c.genesis = Some((g.clone(), 2000));
+    let mut other_key = c.clone();
+    other_key.genesis = Some((GenesisId { ak_pk: k.owner.pk, nv_name: name }, 2000));
+    let mut other_name = c.clone();
+    let mut n2 = name;
+    n2[33] ^= 1;
+    other_name.genesis = Some((GenesisId { ak_pk: k.witness.pk, nv_name: n2 }, 2000));
+    let mut other_counter = c.clone();
+    other_counter.genesis = Some((g, 1999));
+    for (what, o) in [
+        ("stripped", &none),
+        ("another key", &other_key),
+        ("another index", &other_name),
+        ("another counter", &other_counter),
+    ] {
+        assert_ne!(c.digest(), o.digest(), "the signed digest binds the genesis anchor: {what}");
+    }
+    let bytes = c.encode();
+    assert!(bytes.len() <= signer_core::proto::MAX_CARD_BYTES);
+    assert_eq!(IdentityCard::decode(&bytes).unwrap(), c, "roundtrip with the genesis");
+    assert!(IdentityCard::decode(&bytes[..bytes.len().checked_sub(1).unwrap()]).is_err(), "a truncated genesis");
 }

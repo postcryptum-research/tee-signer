@@ -8,7 +8,7 @@ use signer_core::state::State;
 use zeroize::Zeroize;
 
 /// Envelope version.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 /// Sealing AAD.
 pub const AAD: &[u8] = b"tee-signer/envelope/v1";
 
@@ -38,6 +38,11 @@ pub struct Envelope {
     pub owner_pk: [u8; 65],
     /// Recovery key bound at `INIT`.
     pub recovery_pk: [u8; 65],
+    /// R14 (C-R13-4): the TPM anchor the wallet was born bound to — the identity the owner named at `INIT` and, as
+    /// `expected`, the counter value the enclave CERTIFIED there (frozen: the birth record). The keys-only blob expects
+    /// `expected + 1` (the host increments after persisting it); `INSTALL` births the state bound to this identity, and
+    /// every later open re-checks that the state's anchor names the same identity (C-R14-1). `None` without a TPM.
+    pub genesis: Option<signer_core::tpm_attest::TpmAnchor>,
     /// Core state, once a mandate is installed.
     pub state: Option<State>,
     /// Two-phase sign record.
@@ -61,6 +66,9 @@ impl Envelope {
             .fixed(&self.identity_sk)
             .fixed(&self.owner_pk)
             .fixed(&self.recovery_pk)
+            .option(self.genesis.as_ref(), |e, g| {
+                e.fixed(&g.ak_pk).fixed(&g.nv_name).u64(g.expected);
+            })
             .option(self.state.as_ref(), |e, s| {
                 e.bytes(&s.encode());
             })
@@ -81,6 +89,9 @@ impl Envelope {
         let identity_sk = d.fixed()?;
         let owner_pk = d.fixed()?;
         let recovery_pk = d.fixed()?;
+        let genesis = d.option(|d| {
+            Ok(signer_core::tpm_attest::TpmAnchor { ak_pk: d.fixed()?, nv_name: d.fixed()?, expected: d.u64()? })
+        })?;
         let state = d.option(|d| State::decode(&d.bytes(signer_core::proto::limits::MAX_SEALED)?))?;
         let last_judged = d.option(|d| {
             Ok(LastJudged {
@@ -91,7 +102,7 @@ impl Envelope {
             })
         })?;
         d.finish()?;
-        Ok(Envelope { network, seed, identity_sk, owner_pk, recovery_pk, state, last_judged })
+        Ok(Envelope { network, seed, identity_sk, owner_pk, recovery_pk, genesis, state, last_judged })
     }
 
     /// Seal: canonical plaintext → sealed bytes. The plaintext copy is zeroized.

@@ -182,7 +182,7 @@ fn pair(a: &Mandate, b: &Mandate) -> Vec<u8> {
 fn proto_seeds() -> Vec<(u8, Vec<u8>)> {
     let h = honest();
     let sealed = vec![0xC0u8; 96];
-    let init = InitRequest { network: 2, owner_pk: h.keys.owner.pk, recovery_pk: h.keys.recovery.pk };
+    let init = InitRequest { network: 2, owner_pk: h.keys.owner.pk, recovery_pk: h.keys.recovery.pk, genesis: None };
     let card = h.card.encode();
     let status = StatusResponse {
         installed: true,
@@ -1034,6 +1034,62 @@ fn dispatch_seeds() -> Vec<Vec<u8>> {
             sign_last,                      // on j5
         ],
     ));
+    // R14 (C-R13-4), appended: the genesis anchor. RAW INIT = [RAW, 0 (INIT), b, 2, 2 (regtest), e (1 genesis, 3 a
+    // non-point AK), f (deposit variant: 0 honest, 1 counter+1, 3 another AK, 5 another nonce, 7 none), 0];
+    // INSTALL's f is its deposit variant on a born-bound blob.
+    let init_g = |e: u8, f: u8| [RAW, 0, 0, 2, 2, e, f, 0];
+    let install_g = |b: u8, f: u8| [INSTALL, 0, b, 0, 0, 0, f, 0];
+    // S23 (after a reload) INIT naming the TPM: no proof (TPM_REQUIRED), a non-point AK (INIT_ANCHOR_INVALID), another nonce (TPM_NONCE),
+    // then honest → g0 (keys-only, born bound); INSTALL without a proof, with another AK's, then honest → i1 (bound);
+    // FREEZE → f2; a reload; the retained g0 on INSTALL: STATE_STALE with a live proof, TPM_REQUIRED without one
+    v.push(script(
+        0,
+        &[
+            st(RELOAD, 0), // a fresh load: the starting TEST_INIT's state raised the operation mark
+            init_g(1, 7),
+            init_g(3, 0),
+            init_g(1, 5),
+            init_g(1, 0),
+            st(STATUS, 0),
+            st(REPORT, 0),
+            install_g(0, 7),
+            install_g(0, 3),
+            install_g(0, 0),
+            st(STATUS, 0),
+            st(FREEZE, 0),
+            st(RELOAD, 0),
+            install_g(2, 0),
+            install_g(2, 7),
+            st(STATUS, 0),
+        ],
+    ));
+    // S25 C-R14-1 at the write site: TEST_INIT with a genesis anchor beside an injected state that names no TPM is
+    // ANCHOR_TPM_MISMATCH (a mismatched pair is never sealed); beside a keys-only blob it is a born-bound wallet
+    v.push(script(
+        0,
+        &[
+            st(RELOAD, 0),
+            [TEST_INIT, 128, 0, 0, 0, 0, 0, 0],
+            st(RELOAD, 0),
+            [TEST_INIT, 129, 0, 0, 0, 0, 0, 0],
+            st(STATUS, 0),
+        ],
+    ));
+    // S24 a lying birth counter (counter + 1) is pinned — the owner's tool catches a counter BEHIND its own read, not
+    // one ahead — and then strands the wallet: the honest INSTALL is STATE_STALE (fail-closed); a fresh honest INIT works
+    v.push(script(
+        0,
+        &[
+            st(RELOAD, 0),
+            init_g(1, 1),
+            install_g(0, 0),
+            st(STATUS, 0),
+            st(RELOAD, 0),
+            init_g(1, 0),
+            install_g(0, 0),
+            st(STATUS, 0),
+        ],
+    ));
     v
 }
 
@@ -1247,7 +1303,7 @@ fn validate_on_open_refuses_a_mangled_state_and_keeps_the_proof() {
     assert!(bad.mandate.validate().is_err(), "the fixture must fail validate");
     // TPM-bound, so a Fresh op would take the proof — if it got that far
     bad.tpm = Some(TpmAnchor { ak_pk: h.keys.owner.pk, nv_name: [0x11; 34], expected: 7 });
-    let init = InitRequest { network: 2, owner_pk: h.keys.owner.pk, recovery_pk: h.keys.recovery.pk };
+    let init = InitRequest { network: 2, owner_pk: h.keys.owner.pk, recovery_pk: h.keys.recovery.pk, genesis: None };
     let treq = TestInitRequest { init, seed: [0x01; 32], identity_sk: [0x55; 32], state: bad.encode() };
     let r = raw(op::TEST_INIT, &treq.encode());
     assert!(r.ok, "TEST_INIT installs as given: {:?}", r.reasons);
@@ -1266,7 +1322,7 @@ fn validate_on_open_refuses_a_mangled_state_and_keeps_the_proof() {
     // the control: a valid bound state's Fresh op takes the proof — a second deposit is then refused (TPM_NONCE)
     let mut good = h.state.clone();
     good.tpm = Some(TpmAnchor { ak_pk: h.keys.owner.pk, nv_name: [0x11; 34], expected: 7 });
-    let init = InitRequest { network: 2, owner_pk: h.keys.owner.pk, recovery_pk: h.keys.recovery.pk };
+    let init = InitRequest { network: 2, owner_pk: h.keys.owner.pk, recovery_pk: h.keys.recovery.pk, genesis: None };
     let treq = TestInitRequest { init, seed: [0x01; 32], identity_sk: [0x55; 32], state: good.encode() };
     let good_sealed = InitResponse::decode(&raw(op::TEST_INIT, &treq.encode()).payload).unwrap().sealed;
     assert!(raw(op::TPM_NONCE, &[]).ok);

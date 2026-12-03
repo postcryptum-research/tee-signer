@@ -198,6 +198,8 @@ pub enum Freshness {
 /// The classification of every op (C-R9-C).
 #[allow(dead_code)]
 pub const FRESHNESS: &[(u32, Freshness)] = &[
+    // INIT reads no blob; with a genesis anchor (R14) it consumes a proof of the named TPM, verified without an
+    // expectation (there is none yet) — `genesis_at_init`
     (op::INIT, Freshness::NoBlob),
     (op::INSTALL, Freshness::Fresh),
     (op::STATUS, Freshness::Stale),
@@ -235,7 +237,73 @@ pub const OPS_ADVANCES: &[(u32, bool)] = &[
 fn open_full_stale(sealed: &[u8]) -> Result<(Envelope, State), Response> {
     let env = open(sealed)?;
     let state = env.state.clone().ok_or_else(|| refuse(Reason::StateUnsealable.into()))?;
+    genesis_matches(&env, &state)?;
     Ok((env, state))
+}
+
+/// R14, C-R14-1: a wallet born bound stays bound to the TPM it was born to. The envelope's genesis identity and the
+/// state's anchor are co-sealed under one MAC, so a host cannot pair them differently; this re-check on every open
+/// and every seal asserts the invariant against an internal drift (a copy bug at `INSTALL`, a later re-pin to
+/// another identity). A born-bound state without an anchor is the same drift. `ANCHOR_TPM_MISMATCH`.
+fn genesis_matches(env: &Envelope, state: &State) -> Result<(), Response> {
+    let Some(g) = env.genesis.as_ref() else { return Ok(()) };
+    match state.tpm.as_ref() {
+        Some(t) if t.identity_digest() == g.identity_digest() => Ok(()),
+        _ => Err(refuse(Reason::AnchorTpmMismatch.into())),
+    }
+}
+
+/// R14: what `INIT`, `TEST_INIT` and `INSTALL` take at entry — the live nonce and the proof deposited for it, consumed
+/// whatever follows (REQ-r9 Q5), so a refused call leaves nothing a second attempt could reuse.
+type Deposited = Option<([u8; 32], Vec<u8>)>;
+
+/// R14: verify the deposited proof against `ak_pk`/`nv_name`; with `expected`, the certified counter must equal it
+/// (`STATE_STALE` otherwise). `tpm_last_fresh` reports this call's verdict; a verified proof marks the load as
+/// working on an anchored lineage (R13 rules 3/4).
+fn verify_deposited(
+    deposited: Deposited,
+    ak_pk: &[u8; 65],
+    nv_name: &[u8; 34],
+    expected: Option<u64>,
+) -> Result<u64, Reason> {
+    let r = (|| {
+        let (nonce, bytes) = deposited.ok_or(Reason::TpmRequired)?;
+        let proof = proto::TpmProof::decode(&bytes).map_err(|_| Reason::TpmParse)?;
+        let live = signer_core::tpm_attest::certified_counter(&proof.attest, &proof.sig, ak_pk, nv_name, &nonce)?;
+        match expected {
+            Some(e) if e != live => Err(Reason::StateStale),
+            _ => Ok(live),
+        }
+    })();
+    session::tpm_set_last_fresh(r.is_ok());
+    if r.is_ok() {
+        session::note_anchored();
+    }
+    r
+}
+
+/// R14 (C-R13-4): the genesis anchor of an `INIT` (or `TEST_INIT`). Any deposited proof is consumed first, whatever
+/// follows. Without a named TPM: `None`, the T1 path. With one: the identity must be well formed
+/// (`INIT_ANCHOR_INVALID`), a proof must be there (`TPM_REQUIRED`) and verify over the live nonce; the counter it
+/// certifies is the birth counter — the only counter taken without a sealed expectation, checked by the owner's
+/// tool against its own attested read (`GENESIS_COUNTER_BEHIND`; RESP-r14 Q2: no floor in the host-relayed request).
+fn genesis_at_init(
+    g: Option<&proto::GenesisId>,
+    deposited: Deposited,
+) -> Result<Option<signer_core::tpm_attest::TpmAnchor>, Reason> {
+    let Some(g) = g else { return Ok(None) };
+    let anchor = signer_core::tpm_attest::TpmAnchor { ak_pk: g.ak_pk, nv_name: g.nv_name, expected: 0 };
+    if !anchor.well_formed() {
+        session::tpm_set_last_fresh(false);
+        return Err(Reason::InitAnchorInvalid);
+    }
+    let born = verify_deposited(deposited, &g.ak_pk, &g.nv_name, None)?;
+    Ok(Some(signer_core::tpm_attest::TpmAnchor { expected: born, ..anchor }))
+}
+
+/// R13 rule 1 / R14: the anchor identity a keys-only blob is armed under (zeros without a genesis anchor).
+fn genesis_id(env: &Envelope) -> [u8; 32] {
+    env.genesis.as_ref().map(|g| g.identity_digest()).unwrap_or([0; 32])
 }
 
 /// A full blob for an op that changes state or signs (REQ-r9 §2): when the state is TPM-bound the
@@ -334,6 +402,9 @@ fn anchor_live_counter(s: &State, msg: &Message) -> Result<u64, signer_core::rea
 /// saturated. **Any new sealing op must route through here and be added to `OPS_ADVANCES`** (RESP-r12 note b):
 /// the table and `ops_table_is_complete` are the record of the rule, the single call site is the guarantee.
 fn seal_or(env: &mut Envelope, advance_ops: bool) -> Result<Vec<u8>, Response> {
+    if let Some(s) = env.state.as_ref() {
+        genesis_matches(env, s)?; // C-R14-1 at the write site: a mismatched pair is never sealed
+    }
     if let Some(s) = env.state.as_mut() {
         if advance_ops && s.bump_ops().is_none() {
             return Err(refuse(Reason::Overflow.into()));
@@ -363,6 +434,7 @@ fn tpm_proof(input: &[u8]) -> Response {
 }
 
 fn init(input: &[u8]) -> Response {
+    let deposited = session::tpm_proof_take(); // R14: consumed whatever follows
     let req = match proto::InitRequest::decode(input) {
         Ok(r) => r,
         Err(_) => return refuse(Reason::PolicyInvalid.into()),
@@ -374,6 +446,10 @@ fn init(input: &[u8]) -> Response {
     {
         return refuse(Reason::PolicyInvalid.into());
     }
+    let genesis = match genesis_at_init(req.genesis.as_ref(), deposited) {
+        Ok(g) => g,
+        Err(r) => return refuse(r.into()),
+    };
     let secp = secp();
     let mut seed = [0u8; 32];
     sgx::read_rand(&mut seed);
@@ -384,11 +460,12 @@ fn init(input: &[u8]) -> Response {
             break;
         }
     }
-    let r = build_init(secp, network, seed, identity_sk, req.owner_pk, req.recovery_pk, None);
+    let arm_id = genesis.as_ref().map(|g| g.identity_digest()).unwrap_or([0; 32]);
+    let r = build_init(secp, network, seed, identity_sk, req.owner_pk, req.recovery_pk, genesis, None);
     if r.ok {
         // init is an attended owner operation on a fresh enclave: the process it runs in is armed — for the
-        // keys-only blob (count 0, no anchor) and what follows it (R13 rule 1)
-        session::arm_at(0, &[0; 32]);
+        // keys-only blob (count 0, its genesis anchor or none) and what follows it (R13 rule 1)
+        session::arm_at(0, &arm_id);
     }
     r
 }
@@ -401,6 +478,7 @@ fn build_init(
     mut identity_sk: [u8; 32],
     owner_pk: [u8; 65],
     recovery_pk: [u8; 65],
+    genesis: Option<signer_core::tpm_attest::TpmAnchor>,
     state: Option<State>,
 ) -> Response {
     let Some(keys) = derive_keys(&secp, network, &seed) else {
@@ -424,11 +502,20 @@ fn build_init(
         tier: tier_label(),
         owner_pk,
         recovery_pk,
+        genesis: genesis.as_ref().map(card_genesis),
     };
     let Ok(id_sk) = SecretKey::from_slice(&identity_sk) else { return refuse_code("KEY_DERIVATION") };
     let card_sig = sign_digest_secp(&secp, &id_sk, &card.digest());
-    let mut env =
-        Envelope { network: network as u8, seed, identity_sk, owner_pk, recovery_pk, state, last_judged: None };
+    let mut env = Envelope {
+        network: network as u8,
+        seed,
+        identity_sk,
+        owner_pk,
+        recovery_pk,
+        genesis,
+        state,
+        last_judged: None,
+    };
     let sealed = match seal_or(&mut env, false) {
         Ok(s) => s,
         Err(r) => return r,
@@ -446,6 +533,7 @@ fn build_init(
 }
 
 fn install(input: &[u8]) -> Response {
+    let deposited = session::tpm_proof_take(); // R14: consumed whatever follows
     let req = match proto::SealedWith::decode(input, signer_core::update::MAX_MANDATE_BYTES) {
         Ok(r) => r,
         Err(_) => return refuse(Reason::PolicyInvalid.into()),
@@ -457,11 +545,28 @@ fn install(input: &[u8]) -> Response {
     if env.state.is_some() {
         return refuse(Reason::PolicyPending.into()); // already installed: use APPLY_MESSAGE
     }
-    // R13 rule 3 (F-2026-12-02-02): a load that has worked on an anchored lineage installs no second one; and a
-    // keys-only blob (count 0) behind the operation mark is an older blob like any other
-    if session::anchored_seen() {
-        return refuse(Reason::InstallAfterAnchor.into());
+    match env.genesis.as_ref() {
+        // R14 (C-R13-4): a wallet born bound installs only on a live proof that the counter still stands where the
+        // keys-only blob expects it (birth + 1) — once the lineage has written, the retained INIT blob is
+        // STATE_STALE in any process; without a proof TPM_REQUIRED (on every build, RESP-r14 Q6). The verified proof
+        // arms this blob like any fresh proof (R13 rule 1). Rule 3 does not apply: the proof IS the lineage's.
+        Some(g) => {
+            let Some(want) = g.expected.checked_add(1) else { return refuse(Reason::Overflow.into()) };
+            if let Err(r) = verify_deposited(deposited, &g.ak_pk, &g.nv_name, Some(want)) {
+                return refuse(r.into());
+            }
+            session::arm_at(0, &g.identity_digest());
+        }
+        // R13 rule 3 (F-2026-12-02-02): a load that has worked on an anchored lineage installs no second, unanchored
+        // one (R14: this is the rule-4 extension to envelopes — a genesis-less keys-only blob in an anchored load)
+        None => {
+            if session::anchored_seen() {
+                return refuse(Reason::InstallAfterAnchor.into());
+            }
+        }
     }
+    // a keys-only blob (count 0) behind the operation mark is an older blob like any other
+
     if !session::check_ops(0) {
         return refuse(Reason::StateRollback.into());
     }
@@ -494,9 +599,15 @@ fn install(input: &[u8]) -> Response {
     }
     // RESP-r10-F01 C-F01-3: the state constructor validates the mandate itself (it already passed
     // above; this is the write-site invariant, not a second opinion)
-    let Ok(state) = State::new_at_init(enclave_id, env.owner_pk, env.recovery_pk, mandate, sig) else {
+    let Ok(mut state) = State::new_at_init(enclave_id, env.owner_pk, env.recovery_pk, mandate, sig) else {
         return refuse(Reason::PolicyInvalid.into());
     };
+    // R14: the state is born bound — the genesis identity, expecting the counter this INSTALL was proven at; the
+    // seal below moves it to +1 as for every write (seal → persist → increment)
+    if let Some(g) = env.genesis.as_ref() {
+        let Some(want) = g.expected.checked_add(1) else { return refuse(Reason::Overflow.into()) };
+        state.tpm = Some(signer_core::tpm_attest::TpmAnchor { expected: want, ..g.clone() });
+    }
     env.state = Some(state);
     match seal_or(&mut env, true) {
         Ok(sealed) => Response::ok(proto::SealedResponse { sealed }.encode()),
@@ -535,6 +646,7 @@ fn report(input: &[u8]) -> Response {
         tier: tier_label(),
         owner_pk: env.owner_pk,
         recovery_pk: env.recovery_pk,
+        genesis: env.genesis.as_ref().map(card_genesis),
     };
     let mut target = [0u8; quote::TARGET_INFO_LEN];
     target.copy_from_slice(&req.data[..quote::TARGET_INFO_LEN]);
@@ -581,11 +693,12 @@ fn status(input: &[u8]) -> Response {
             pending: None,
             pending_owner: None,
             clock_label: clock_label(network).to_string(),
-            boot_armed: session::armed_for(0, &[0; 32]),
+            boot_armed: session::armed_for(0, &genesis_id(&env)),
             boot_challenge: session::challenge(),
             auto_arm: cfg!(feature = "auto-arm"),
-            tpm_bound: false,
-            tpm_expected: 0,
+            // R14: a keys-only blob born bound expects birth + 1 (what INSTALL will be proven at)
+            tpm_bound: env.genesis.is_some(),
+            tpm_expected: env.genesis.as_ref().map(|g| g.expected.saturating_add(1)).unwrap_or(0),
             tpm_last_fresh: session::tpm_last_fresh(),
             ops: 0,
             policy_digest: [0; 32],
@@ -920,6 +1033,7 @@ fn sign_op(input: &[u8]) -> Response {
 
 #[cfg(feature = "test-init")]
 fn test_init(input: &[u8]) -> Response {
+    let deposited = session::tpm_proof_take(); // R14: consumed whatever follows, as at INIT
     let req = match proto::TestInitRequest::decode(input) {
         Ok(r) => r,
         Err(_) => return refuse(Reason::PolicyInvalid.into()),
@@ -933,11 +1047,23 @@ fn test_init(input: &[u8]) -> Response {
             Err(_) => return refuse(Reason::StateUnsealable.into()),
         }
     };
-    let r = build_init(secp(), network, req.seed, req.identity_sk, req.init.owner_pk, req.init.recovery_pk, state);
+    // R14: a genesis anchor in the test request is proven exactly as at INIT (the harness deposits a proof)
+    let genesis = match genesis_at_init(req.init.genesis.as_ref(), deposited) {
+        Ok(g) => g,
+        Err(r) => return refuse(r.into()),
+    };
+    let arm_id = genesis.as_ref().map(|g| g.identity_digest()).unwrap_or([0; 32]);
+    let r =
+        build_init(secp(), network, req.seed, req.identity_sk, req.init.owner_pk, req.init.recovery_pk, genesis, state);
     if r.ok {
-        session::arm_at(0, &[0; 32]);
+        session::arm_at(0, &arm_id);
     }
     r
+}
+
+/// R14: the card's copy of the genesis anchor — the identity and the birth counter.
+fn card_genesis(g: &signer_core::tpm_attest::TpmAnchor) -> (proto::GenesisId, u64) {
+    (proto::GenesisId { ak_pk: g.ak_pk, nv_name: g.nv_name }, g.expected)
 }
 
 #[allow(dead_code)]

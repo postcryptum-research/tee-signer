@@ -25,6 +25,7 @@ use zeroize::Zeroize;
 mod monitor;
 mod piv_attest;
 mod psbt;
+mod tpm_provenance;
 
 // ---------------------------------------------------------------- keys
 
@@ -1432,6 +1433,23 @@ struct WalletRecord {
     /// into the signed override (`ARM_POLICY_MISMATCH` in the enclave on any difference).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     policy: Option<PolicyRecord>,
+    /// R14 (C-R13-4): the TPM this wallet was born bound to at `init` — the identity this tool sent and the enclave's
+    /// card named, the counter the enclave certified, and the owner's own attested read before it. A born-bound
+    /// wallet is TPM-bound from its first status: `tpm_bound: false` is then a revert, never a first observation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    genesis: Option<GenesisRecord>,
+}
+
+/// R14: the genesis anchor as the owner's record holds it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+struct GenesisRecord {
+    ak_pk: String,
+    nv_name: String,
+    counter_at_init: u64,
+    owner_read: u64,
+    /// part B: `verified: root <sha256>, <time>` or `none`.
+    #[serde(default)]
+    provenance: String,
 }
 
 /// REQ-r12 §2.4: the owner's expected policy and the changes this tool has authorized but not yet observed.
@@ -1508,7 +1526,13 @@ fn reconcile_policy(w: &mut WalletRecord, st: &serde_json::Value) -> Vec<String>
         if !diffs.is_empty() {
             return diffs; // a substituted key is never adopted as the first observation
         }
-        if !obs_frozen && obs_pending.is_none() && obs_pending_owner.is_none() && !obs_tpm {
+        // R14: a born-bound wallet's first policy is TPM-bound; any other wallet's is not
+        let born_bound = w.genesis.is_some();
+        if born_bound && !obs_tpm {
+            diffs.push("tpm_bound: this wallet was born bound to a TPM at init, the enclave holds NO binding — a REVERT of the anti-rollback counter (R14)".to_string());
+            return diffs;
+        }
+        if !obs_frozen && obs_pending.is_none() && obs_pending_owner.is_none() && obs_tpm == born_bound {
             // a record from before R12, or a wallet whose install this tool did not record: adopt the enclave's first
             // policy only when nothing has happened yet that a revert could hide behind (no freeze, nothing pending, no
             // TPM binding) — from here on every change needs this tool's authorization or the owner's explicit accept
@@ -1806,6 +1830,60 @@ fn check_card_keys(card: &IdentityCard, sent_owner: &[u8; 65], sent_recovery_hex
     Ok(())
 }
 
+/// R14 (C-R13-4): the TPM identity the owner verified, read from the transport's `tpm-info` file.
+fn read_tpm_info(f: &Path) -> Result<([u8; 65], [u8; signer_core::tpm_attest::NV_NAME_LEN])> {
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(f)?)?;
+    let v = unwrap_server_file(v)?;
+    let ak = hex::decode(v["ak_pk_hex"].as_str().ok_or_else(|| anyhow!("tpm-info file: ak_pk_hex"))?)?;
+    let nm = hex::decode(v["nv_name_hex"].as_str().ok_or_else(|| anyhow!("tpm-info file: nv_name_hex"))?)?;
+    Ok((
+        <[u8; 65]>::try_from(ak.as_slice()).map_err(|_| anyhow!("ak_pk: 65 bytes"))?,
+        <[u8; 34]>::try_from(nm.as_slice()).map_err(|_| anyhow!("nv_name: 34 bytes"))?,
+    ))
+}
+
+/// R14 / C-R9-D: the counter read attested over the OWNER's own nonce by the named key for the named index — the
+/// certify file `signerd` wrote for `GET /v1/tpm/certify?nonce=…`, verified here; returns the certified counter.
+fn owner_attested_read(
+    ak_pk: &[u8; 65],
+    nv_name: &[u8; signer_core::tpm_attest::NV_NAME_LEN],
+    proof_file: &Path,
+    proof_nonce_file: &Path,
+) -> Result<u64> {
+    let nonce = <[u8; 32]>::try_from(hex::decode(std::fs::read_to_string(proof_nonce_file)?.trim())?.as_slice())
+        .map_err(|_| anyhow!("proof nonce: 32 bytes"))?;
+    let pv = unwrap_server_file(serde_json::from_str(&std::fs::read_to_string(proof_file)?)?)?;
+    let attest = hex::decode(pv["attest_hex"].as_str().ok_or_else(|| anyhow!("proof file: attest_hex"))?)?;
+    let sig_v = hex::decode(pv["sig_hex"].as_str().ok_or_else(|| anyhow!("proof file: sig_hex"))?)?;
+    let sig = <[u8; 64]>::try_from(sig_v.as_slice()).map_err(|_| anyhow!("proof sig: 64 bytes"))?;
+    signer_core::tpm_attest::certified_counter(&attest, &sig, ak_pk, nv_name, &nonce).map_err(|r| {
+        anyhow!("the certify proof is REFUSED ({}): not this key, not this index, or not your nonce — do not initialise against this TPM", r.code())
+    })
+}
+
+/// R14 (C-R13-4): the attested card must name the genesis anchor THIS tool sent — or none when it sent none — and the
+/// birth counter the enclave certified may not be below the owner's own attested read taken before `init`.
+fn check_card_genesis(
+    card: &IdentityCard,
+    sent: Option<&([u8; 65], [u8; signer_core::tpm_attest::NV_NAME_LEN])>,
+    owner_read: Option<u64>,
+) -> Result<()> {
+    let named = card.genesis.as_ref().map(|(g, _)| (g.ak_pk, g.nv_name));
+    if named.as_ref() != sent {
+        bail!(
+            "CARD_ANCHOR_MISMATCH: the enclave's attested identity card names {} but this tool sent {} — the server stripped or substituted the TPM anchor at init; do NOT fund or install this wallet; nothing was recorded; tell the auditor",
+            named.map(|(a, n)| format!("TPM key {}… index {}…", hex::encode(&a[1..7]), hex::encode(&n[..6]))).unwrap_or_else(|| "no TPM".into()),
+            sent.map(|(a, n)| format!("TPM key {}… index {}…", hex::encode(&a[1..7]), hex::encode(&n[..6]))).unwrap_or_else(|| "no TPM".into()),
+        );
+    }
+    if let (Some((_, born)), Some(read)) = (card.genesis.as_ref(), owner_read) {
+        if *born < read {
+            bail!("GENESIS_COUNTER_BEHIND: the enclave certified counter {born} at init, below your own attested read {read} taken before it — a counter does not go backwards; another TPM answered; do NOT fund or install this wallet; nothing was recorded; tell the auditor");
+        }
+    }
+    Ok(())
+}
+
 /// R13 (F-2026-12-02-01, the belt): the recovery key the owner holds must be the one the enclave attested at
 /// `INIT`. A recovery blob that decrypts under the owner's key proves nothing by itself — whoever held the
 /// substituted key could decrypt the enclave's blob and re-encrypt the same seed to the owner's real key; the
@@ -1940,6 +2018,45 @@ enum Cmd {
         nonce: Option<String>,
         #[arg(long)]
         nonce_file: Option<PathBuf>,
+        /// R14: bind the wallet to this TPM from birth — the `signerd tpm-info` file (the attestation key and the
+        /// counter index). Needs `--tpm-proof-file` and `--tpm-proof-nonce-file`: your own attested read of the
+        /// counter, taken just before (`GET /v1/tpm/certify?nonce=<your nonce>`). Without it the wallet is born
+        /// unbound (T1, the laptop).
+        #[arg(long, requires_all = ["tpm_proof_file", "tpm_proof_nonce_file"])]
+        tpm_info_file: Option<PathBuf>,
+        #[arg(long, requires = "tpm_info_file")]
+        tpm_proof_file: Option<PathBuf>,
+        #[arg(long, requires = "tpm_info_file")]
+        tpm_proof_nonce_file: Option<PathBuf>,
+        /// R14 part B: the verdict `tpm-verify-ak` wrote for this TPM (the platform's certified key vouches for your
+        /// attestation key), or `none` — a TPM without a certified platform key (the laptop), stated in the record.
+        #[arg(long, requires = "tpm_info_file")]
+        tpm_provenance: Option<String>,
+    },
+    /// R14 part B: verify, on this machine, that the platform's certified attestation key (Azure vTPM: the AK at
+    /// 0x81000003 with its Microsoft-issued certificate) certified YOUR attestation key over YOUR nonce; writes the
+    /// verdict `init --tpm-provenance` takes. Every refusal is named (AK_CERT_CHAIN, AK_CERT_KEY, AK_CERTIFY_*).
+    TpmVerifyAk {
+        /// The file `signerd tpm-certify-ak --nonce-file <your nonce> --out …` wrote on the server.
+        #[arg(long)]
+        evidence_file: PathBuf,
+        /// The 32-byte hex nonce you chose for it.
+        #[arg(long)]
+        nonce_file: PathBuf,
+        /// The `signerd tpm-info` file: the attestation key you pin.
+        #[arg(long)]
+        tpm_info_file: PathBuf,
+        /// The platform root certificate (PEM or DER), obtained from the provider, not from the server.
+        #[arg(long)]
+        root_file: PathBuf,
+        /// Intermediate certificates (PEM bundle or one DER each); repeatable.
+        #[arg(long = "chain-file")]
+        chain_files: Vec<PathBuf>,
+        /// The root's SHA-256 you accept when this build pins none (C-R14-3) or you override the pin — your decision.
+        #[arg(long)]
+        accept_root: Option<String>,
+        #[arg(long)]
+        out: PathBuf,
     },
     /// Fill a mandate JSON's chain.checkpoint from a node (read-only RPC) or an Esplora API, and print the canonical hex + hash.
     PolicyBuild {
@@ -2417,6 +2534,49 @@ fn main() -> Result<()> {
                 a.chain.join(" <- ")
             );
         }
+        Cmd::TpmVerifyAk { evidence_file, nonce_file, tpm_info_file, root_file, chain_files, accept_root, out } => {
+            let (ak, _) = read_tpm_info(tpm_info_file)?;
+            let nonce = <[u8; 32]>::try_from(hex::decode(std::fs::read_to_string(nonce_file)?.trim())?.as_slice())
+                .map_err(|_| anyhow!("nonce: 32 bytes"))?;
+            let v = unwrap_server_file(serde_json::from_str(&std::fs::read_to_string(evidence_file)?)?)?;
+            let hx = |k: &str| -> Result<Vec<u8>> {
+                Ok(hex::decode(v[k].as_str().ok_or_else(|| anyhow!("evidence file: {k}"))?)?)
+            };
+            let ev = tpm_provenance::Evidence {
+                attest: hx("attest_hex")?,
+                sig_alg: u16::try_from(v["sig_alg"].as_u64().ok_or_else(|| anyhow!("evidence file: sig_alg"))?)?,
+                sig: hx("sig_hex")?,
+                platform_ak_public: hx("platform_ak_public_hex")?,
+                our_ak_public: hx("our_ak_public_hex")?,
+                ak_cert_der: hx("ak_cert_der_hex")?,
+            };
+            let root = tpm_provenance::read_certs(&std::fs::read(root_file)?)?;
+            let [root] = root.as_slice() else { bail!("--root-file: exactly one certificate") };
+            let mut inter = Vec::new();
+            for f in chain_files {
+                inter.extend(tpm_provenance::read_certs(&std::fs::read(f)?)?);
+            }
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+            let verdict = tpm_provenance::verify(&ev, &ak, &nonce, root, &inter, accept_root.as_deref(), now)?;
+            for (i, c) in verdict.chain.iter().enumerate() {
+                println!("  {i}: {c}");
+            }
+            println!(
+                "VERIFIED: the platform's certified key vouches for your attestation key {}… (root {})",
+                hex::encode(&ak[1..7]),
+                verdict.root_sha256
+            );
+            std::fs::write(
+                out,
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "ak_pk_hex": hex::encode(ak),
+                    "root_sha256": verdict.root_sha256,
+                    "chain": verdict.chain,
+                    "verified_at": now_utc(),
+                }))?,
+            )?;
+            println!("verdict written to {}; next: init … --tpm-provenance {}", out.display(), out.display());
+        }
         Cmd::Init {
             network,
             owner,
@@ -2432,8 +2592,44 @@ fn main() -> Result<()> {
             quote,
             nonce,
             nonce_file,
+            tpm_info_file,
+            tpm_proof_file,
+            tpm_proof_nonce_file,
+            tpm_provenance,
         } => {
             let recovery_pk = &value_or_file(recovery_pk, recovery_pk_file, "--recovery-pk or --recovery-pk-file")?;
+            // R14: the TPM the wallet is born bound to, verified on THIS machine before anything is sent
+            let genesis = match (tpm_info_file, tpm_proof_file, tpm_proof_nonce_file) {
+                (Some(i), Some(p), Some(n)) => {
+                    let (ak, nv) = read_tpm_info(i)?;
+                    // part B first: who vouches for this TPM — fail-closed unless the owner states `none`
+                    let prov = match tpm_provenance.as_deref() {
+                        None => bail!("REFUSED: --tpm-info-file needs --tpm-provenance <the tpm-verify-ak verdict file | none> (R14 part B)"),
+                        Some("none") => {
+                            eprintln!("WARNING: TPM provenance NONE — no platform key vouches for this TPM; a software TPM root set up before init would be pinned as genuine (THREAT-MODEL, TOFU). Your explicit choice; recorded.");
+                            "none".to_string()
+                        }
+                        Some(f) => {
+                            let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(f)?)?;
+                            if v["ak_pk_hex"].as_str().map(|x| x.to_lowercase()) != Some(hex::encode(ak)) {
+                                bail!("REFUSED: the provenance verdict {f} is for another attestation key than the tpm-info file names");
+                            }
+                            let root = v["root_sha256"].as_str().unwrap_or("").to_string();
+                            println!("TPM provenance: verified under root {root}… ({})", v["verified_at"].as_str().unwrap_or(""));
+                            format!("verified: root {root}, {}", v["verified_at"].as_str().unwrap_or(""))
+                        }
+                    };
+                    let read = owner_attested_read(&ak, &nv, p, n)?;
+                    println!(
+                        "TPM (your attested read): counter {read}, index {}…, key {}…",
+                        hex::encode(&nv[..6]),
+                        hex::encode(&ak[1..7])
+                    );
+                    Some((ak, nv, read, prov))
+                }
+                _ => None,
+            };
+            let sent_genesis = genesis.as_ref().map(|(a, n, _, _)| (*a, *n));
             let nonce = &match (nonce, nonce_file) {
                 (None, Some(f)) => Some(std::fs::read_to_string(f)?.trim().to_string()),
                 (n, _) => n.clone(),
@@ -2460,14 +2656,18 @@ fn main() -> Result<()> {
                 Some(f) => unwrap_server_file(serde_json::from_str(
                     &std::fs::read_to_string(f).with_context(|| format!("reading {}", f.display()))?,
                 )?)?,
-                None => sd.post(
-                    "/v1/init",
-                    serde_json::json!({"network": net as u8, "owner_pk_hex": owner_pk, "recovery_pk_hex": recovery_pk}),
-                )?,
+                None => {
+                    let mut body = serde_json::json!({"network": net as u8, "owner_pk_hex": owner_pk, "recovery_pk_hex": recovery_pk});
+                    if let Some((a, n)) = sent_genesis.as_ref() {
+                        body["genesis_ak_pk_hex"] = hex::encode(a).into();
+                        body["genesis_nv_name_hex"] = hex::encode(n).into();
+                    }
+                    sd.post("/v1/init", body)?
+                }
             };
             let card_hex = r["card_hex"].as_str().unwrap_or("").to_string();
             let card = IdentityCard::decode(&hex::decode(&card_hex)?).map_err(|_| {
-                anyhow!("the identity card does not decode as a v2 card (R13: the card names both keys) — an enclave before R13 returned a v1 card; a new measurement is a new wallet: do not record this one")
+                anyhow!("the identity card does not decode as a v3 card (R14: the card names the genesis anchor) — an enclave before R14 returned an older card; a new measurement is a new wallet: do not record this one")
             })?;
             let identity_pk = hex::decode(r["identity_pk"].as_str().unwrap_or(""))?;
             let card_sig = <[u8; 64]>::try_from(hex::decode(r["card_sig_hex"].as_str().unwrap_or(""))?.as_slice())
@@ -2486,6 +2686,8 @@ fn main() -> Result<()> {
             // R13 (F-2026-12-02-01): the card names the keys the enclave bound; they must be the ones THIS tool
             // holds and sent — compared before anything is recorded or printed as a wallet
             check_card_keys(&card, &opk, recovery_pk)?;
+            // R14: and the genesis anchor this tool sent (or none), with a birth counter not below the owner's read
+            check_card_genesis(&card, sent_genesis.as_ref(), genesis.as_ref().map(|g| g.2))?;
             let mut rec = WalletRecord {
                 network: network.clone(),
                 xpub: r["xpub"].as_str().unwrap_or("").into(),
@@ -2512,6 +2714,13 @@ fn main() -> Result<()> {
                 last_seen_ops: Some(0),
                 last_seen_nonce: Some(0),
                 policy: None,
+                genesis: card.genesis.as_ref().map(|(g, born)| GenesisRecord {
+                    ak_pk: hex::encode(g.ak_pk),
+                    nv_name: hex::encode(g.nv_name),
+                    counter_at_init: *born,
+                    owner_read: genesis.as_ref().map(|x| x.2).unwrap_or(0),
+                    provenance: genesis.as_ref().map(|x| x.3.clone()).unwrap_or_default(),
+                }),
             };
             if is_auto_arm(&rec.tier) {
                 eprintln!("AUTO_ARM: this enclave was built with the pause after a restart compiled OUT (REQ-r7 §2.6). Rollback protection is OFF: the loss bound against root is the hot-wallet float. It has its own MRENCLAVE and is never ceremony-signed.");
@@ -3727,7 +3936,7 @@ mod scan_cost_tests {
 mod reconcile_tests {
     use super::*;
 
-    fn record(policy: Option<PolicyRecord>) -> WalletRecord {
+    pub(crate) fn record(policy: Option<PolicyRecord>) -> WalletRecord {
         let mut v = serde_json::json!({
             "network": "regtest", "xpub": "tpub", "fingerprint": "00000000", "identity_pk": "02aa", "enclave_id": "bb",
             "card_hex": "", "card_sig_hex": "", "mrenclave": "", "tier": "T0-nosgx", "recovery_blob_hex": "",
@@ -3739,7 +3948,7 @@ mod reconcile_tests {
         serde_json::from_value(v).unwrap()
     }
 
-    fn status(
+    pub(crate) fn status(
         mandate: &str,
         frozen: bool,
         pending: Option<(&str, u32)>,
@@ -4057,6 +4266,66 @@ mod reaudit_r13 {
         assert!(verify_status_attestation(&j, &pk_hex).unwrap_err().to_string().starts_with("STATUS_DIGEST_MISMATCH"));
     }
 
+    /// R14 (C-R13-4): the card's genesis anchor is compared with what this tool sent — stripped, substituted or
+    /// invented anchors are CARD_ANCHOR_MISMATCH; a birth counter below the owner's own read is GENESIS_COUNTER_BEHIND.
+    #[test]
+    fn card_genesis_mismatch_and_a_counter_behind_the_owners_read() {
+        let ak = [0x04; 65];
+        let mut nv = [0x5a; 34];
+        nv[0] = 0x00;
+        nv[1] = 0x0b;
+        let mut card = IdentityCard {
+            mrenclave: [0; 32],
+            network: 3,
+            xpub: [0; 78],
+            fingerprint: [1, 2, 3, 4],
+            identity_pk: [2; 33],
+            tier: "T2-release".into(),
+            owner_pk: OWNER,
+            recovery_pk: RECOVERY,
+            genesis: Some((signer_core::proto::GenesisId { ak_pk: ak, nv_name: nv }, 2000)),
+        };
+        assert!(check_card_genesis(&card, Some(&(ak, nv)), Some(2000)).is_ok(), "the same counter");
+        assert!(check_card_genesis(&card, Some(&(ak, nv)), Some(1990)).is_ok(), "moved forward: harmless");
+        let e = check_card_genesis(&card, Some(&(ak, nv)), Some(2001)).unwrap_err().to_string();
+        assert!(e.starts_with("GENESIS_COUNTER_BEHIND"), "{e}");
+        let mut other_nv = nv;
+        other_nv[33] ^= 1;
+        let e = check_card_genesis(&card, Some(&(ak, other_nv)), Some(2000)).unwrap_err().to_string();
+        assert!(e.starts_with("CARD_ANCHOR_MISMATCH"), "substituted index: {e}");
+        let e = check_card_genesis(&card, None, None).unwrap_err().to_string();
+        assert!(e.starts_with("CARD_ANCHOR_MISMATCH"), "an anchor the tool never sent: {e}");
+        card.genesis = None;
+        let e = check_card_genesis(&card, Some(&(ak, nv)), Some(2000)).unwrap_err().to_string();
+        assert!(e.starts_with("CARD_ANCHOR_MISMATCH"), "stripped: {e}");
+        assert!(check_card_genesis(&card, None, None).is_ok(), "no TPM sent, none named");
+    }
+
+    /// R14: a born-bound wallet's first status is TPM-bound and adopted as such; a first status WITHOUT the binding is
+    /// a revert, never adopted; an unbound wallet's first TPM-bound status is still not adopted silently.
+    #[test]
+    fn a_born_bound_record_adopts_a_bound_first_status_and_refuses_an_unbound_one() {
+        use crate::reconcile_tests::{record, status};
+        let g = GenesisRecord {
+            ak_pk: "04".into(),
+            nv_name: "000b".into(),
+            counter_at_init: 2000,
+            owner_read: 2000,
+            provenance: "none".into(),
+        };
+        let mut w = record(None);
+        w.genesis = Some(g.clone());
+        assert!(reconcile_policy(&mut w, &status("aa", false, None, true, "d1")).is_empty());
+        assert!(w.policy.as_ref().unwrap().tpm_bound);
+        let mut w = record(None);
+        w.genesis = Some(g);
+        let d = reconcile_policy(&mut w, &status("aa", false, None, false, "d1"));
+        assert!(d.iter().any(|x| x.contains("born bound")), "{d:?}");
+        assert!(w.policy.is_none(), "a revert is never adopted");
+        let mut w = record(None);
+        assert!(!reconcile_policy(&mut w, &status("aa", false, None, true, "d1")).is_empty());
+    }
+
     /// §1: the attested keys are compared with the ones this tool holds and sent; a substituted recovery key seen
     /// in the status is a difference the record never adopts.
     #[test]
@@ -4070,6 +4339,7 @@ mod reaudit_r13 {
             tier: "T0-nosgx".into(),
             owner_pk: OWNER,
             recovery_pk: RECOVERY,
+            genesis: None,
         };
         assert!(check_card_keys(&card, &OWNER, &hex::encode(RECOVERY)).is_ok());
         assert!(check_card_keys(&card, &OWNER, &hex::encode(RECOVERY).to_uppercase()).is_ok(), "case-insensitive hex");
