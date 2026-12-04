@@ -21,7 +21,11 @@ ENV DEBIAN_FRONTEND=noninteractive SOURCE_DATE_EPOCH=1700000000 LC_ALL=C.UTF-8
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 ARG UBUNTU_SNAPSHOT=20261201T000000Z
 RUN sed -i "s|http://archive.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}|g; s|http://security.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}|g" /etc/apt/sources.list && \
-    echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99snapshot
+    printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "10";\n' > /etc/apt/apt.conf.d/99snapshot
+# Acquire::Retries (2026-12-04): the snapshot service answered 500/502/503 on a share of requests for hours and two
+# build runs died in apt on the first failed fetch. A retry fetches the same file of the same pinned instant — apt
+# verifies every .deb against the signed index — so it decides no byte of the image's packages, only whether a flaky
+# day fails the build. A fetch that still fails after the retries fails the build, as before.
 # L-02 follow-up (the auditor's reproduction of cd19586d…, 2026-12-03): the bootstrap above left ca-certificates and its
 # openssl/libssl3 at the LIVE archive's versions of the build day, and apt never downgrades an installed package for a
 # source below priority 1000 — so the three drifted between builders (openssl 3.0.2-0ubuntu1.30 on 12-02, .31 on 12-03,
