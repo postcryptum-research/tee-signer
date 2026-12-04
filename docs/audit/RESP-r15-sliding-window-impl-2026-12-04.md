@@ -38,9 +38,9 @@ N + 1" yields a ring of `N` and the differential's 1 026 571 > 1 000 000 burst).
   the root, honours the CA flag and pathLen, verifies every link, checks validity; the real CA-03 → root verifies with the
   validity and tamper negatives.
 
-## Residuals (labelled, non-blocking)
+## Residuals (labelled, non-blocking; one remains — the clock)
 
 - `valid_at` uses the owner's clock for certificate validity — acceptable: the owner is the trust root on their own
   machine; the certify nonce gives freshness independent of the clock.
 - The whole-ring-zero path on a jump of `N + 1` buckets or more: raised as lacking an explicit vector; the dev pointed to
-  `core/tests/transitions.rs` `window_slides_by_buckets_and_never_moves_back` (a jump of 20 buckets, head 33, sum 0).
+  `core/tests/transitions.rs` `window_slides_by_buckets_and_never_moves_back` (a jump of 20 buckets, head 33, sum 0); **verified by the auditor at `0cff158` (lines 436–448, with the reorg behind the head), retracted — closed.**
