@@ -334,6 +334,213 @@ mod tests {
         assert!(err.contains("no pinned issuer"), "{err}");
     }
 
+    /// C-R13-5: throwaway certificate chains, built here from keys generated at test time (never written anywhere,
+    /// never a Yubico key), so each R13 guard of `build_chain` / `verify_signature` is shown refusing by name on a
+    /// chain whose every signature is otherwise genuine.
+    mod throwaway {
+        use super::super::*;
+        use rsa::pkcs8::EncodePublicKey;
+        use rsa::signature::{SignatureEncoding, Signer};
+        use std::sync::OnceLock;
+
+        const SHA256_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
+        const SHA384_RSA: &[u8] = &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0c];
+
+        fn tlv(tag: u8, body: &[u8]) -> Vec<u8> {
+            let mut out = vec![tag];
+            let n = body.len();
+            if n < 0x80 {
+                out.push(u8::try_from(n).unwrap());
+            } else {
+                let be = n.to_be_bytes();
+                let first = be.iter().position(|b| *b != 0).unwrap();
+                let len_bytes = &be[first..];
+                out.push(0x80 | u8::try_from(len_bytes.len()).unwrap());
+                out.extend_from_slice(len_bytes);
+            }
+            out.extend_from_slice(body);
+            out
+        }
+        fn seq(parts: &[&[u8]]) -> Vec<u8> {
+            tlv(0x30, &parts.concat())
+        }
+        fn alg(oid: &[u8]) -> Vec<u8> {
+            seq(&[&tlv(0x06, oid), &[0x05, 0x00]])
+        }
+        fn name(cn: &str) -> Vec<u8> {
+            let atv = seq(&[&tlv(0x06, &[0x55, 0x04, 0x03]), &tlv(0x0c, cn.as_bytes())]);
+            seq(&[&tlv(0x31, &atv)])
+        }
+        /// `ca`: `None` for a leaf (no extension), `Some(path_len)` for a CA (`Some(None)` unconstrained).
+        fn basic_constraints(ca: Option<Option<u8>>) -> Vec<u8> {
+            let Some(path_len) = ca else { return Vec::new() };
+            let mut inner = vec![0x01, 0x01, 0xff];
+            if let Some(p) = path_len {
+                inner.extend_from_slice(&tlv(0x02, &[p]));
+            }
+            let ext = seq(&[&tlv(0x06, &[0x55, 0x1d, 0x13]), &[0x01, 0x01, 0xff], &tlv(0x04, &seq(&[&inner]))]);
+            tlv(0xa3, &seq(&[&ext]))
+        }
+
+        struct Spec<'a> {
+            subject: &'a str,
+            issuer: &'a str,
+            key: &'a rsa::RsaPrivateKey,
+            signer: &'a rsa::RsaPrivateKey,
+            ca: Option<Option<u8>>,
+            inner_alg: &'a [u8],
+        }
+
+        fn cert(s: &Spec<'_>) -> Certificate {
+            let spki = s.key.to_public_key().to_public_key_der().unwrap();
+            let validity = seq(&[&tlv(0x17, b"250101000000Z"), &tlv(0x17, b"491231000000Z")]);
+            let tbs = seq(&[
+                &tlv(0xa0, &tlv(0x02, &[0x02])),
+                &tlv(0x02, &[0x01]),
+                &alg(s.inner_alg),
+                &name(s.issuer),
+                &validity,
+                &name(s.subject),
+                spki.as_bytes(),
+                &basic_constraints(s.ca),
+            ]);
+            let sk = rsa::pkcs1v15::SigningKey::<Sha256>::new(s.signer.clone());
+            let sig = sk.sign(&tbs).to_vec();
+            let mut bits = vec![0x00];
+            bits.extend_from_slice(&sig);
+            Certificate::from_der(&seq(&[&tbs, &alg(SHA256_RSA), &tlv(0x03, &bits)])).unwrap()
+        }
+
+        fn key(bits: usize) -> rsa::RsaPrivateKey {
+            rsa::RsaPrivateKey::new(&mut rand::rngs::OsRng, bits).unwrap()
+        }
+        /// Three 2048-bit keys and one 1024-bit key, generated once per test run.
+        fn keys() -> &'static [rsa::RsaPrivateKey; 4] {
+            static K: OnceLock<[rsa::RsaPrivateKey; 4]> = OnceLock::new();
+            K.get_or_init(|| [key(2048), key(2048), key(2048), key(1024)])
+        }
+
+        fn root() -> Certificate {
+            let k = keys();
+            cert(&Spec {
+                subject: "Throwaway Root",
+                issuer: "Throwaway Root",
+                key: &k[0],
+                signer: &k[0],
+                ca: Some(None),
+                inner_alg: SHA256_RSA,
+            })
+        }
+
+        #[test]
+        fn a_genuine_throwaway_chain_verifies() {
+            let k = keys();
+            let inter = cert(&Spec {
+                subject: "Throwaway CA",
+                issuer: "Throwaway Root",
+                key: &k[1],
+                signer: &k[0],
+                ca: Some(Some(0)),
+                inner_alg: SHA256_RSA,
+            });
+            let leaf = cert(&Spec {
+                subject: "Throwaway Leaf",
+                issuer: "Throwaway CA",
+                key: &k[2],
+                signer: &k[1],
+                ca: None,
+                inner_alg: SHA256_RSA,
+            });
+            let names = build_chain(&leaf, &[&inter], &root()).unwrap();
+            assert_eq!(names, ["CN=Throwaway Leaf", "CN=Throwaway CA", "CN=Throwaway Root"]);
+        }
+
+        /// I-01: the TBS names sha384WithRSA while the outer field says sha256WithRSA; the signature over the TBS is
+        /// genuine (SHA-256), so only the inner/outer comparison can refuse it.
+        #[test]
+        fn an_inner_algorithm_differing_from_the_outer_is_refused() {
+            let k = keys();
+            let leaf = cert(&Spec {
+                subject: "Throwaway Leaf",
+                issuer: "Throwaway Root",
+                key: &k[2],
+                signer: &k[0],
+                ca: None,
+                inner_alg: SHA384_RSA,
+            });
+            let err = build_chain(&leaf, &[], &root()).unwrap_err().to_string();
+            assert!(err.starts_with("REFUSED:") && err.contains("differs from the outer"), "{err}");
+        }
+
+        /// I-02: an intermediate with an RSA-1024 key, its own certificate genuinely signed by the root, signs the leaf.
+        #[test]
+        fn an_rsa_1024_issuer_is_refused() {
+            let k = keys();
+            let weak = cert(&Spec {
+                subject: "Throwaway Weak CA",
+                issuer: "Throwaway Root",
+                key: &k[3],
+                signer: &k[0],
+                ca: Some(None),
+                inner_alg: SHA256_RSA,
+            });
+            let leaf = cert(&Spec {
+                subject: "Throwaway Leaf",
+                issuer: "Throwaway Weak CA",
+                key: &k[2],
+                signer: &k[3],
+                ca: None,
+                inner_alg: SHA256_RSA,
+            });
+            let err = build_chain(&leaf, &[&weak], &root()).unwrap_err().to_string();
+            assert!(err.starts_with("REFUSED:") && err.contains("RSA-1024 issuer key"), "{err}");
+        }
+
+        /// I-02: an intermediate constrained to `pathLenConstraint 0` issues another CA; every signature is genuine.
+        /// The same chain with the constraint at 1 verifies, so the refusal is the constraint's.
+        #[test]
+        fn a_path_len_violation_is_refused() {
+            let k = keys();
+            for (path_len, ok) in [(0u8, false), (1u8, true)] {
+                let a = cert(&Spec {
+                    subject: "Throwaway CA A",
+                    issuer: "Throwaway Root",
+                    key: &k[1],
+                    signer: &k[0],
+                    ca: Some(Some(path_len)),
+                    inner_alg: SHA256_RSA,
+                });
+                let b = cert(&Spec {
+                    subject: "Throwaway CA B",
+                    issuer: "Throwaway CA A",
+                    key: &k[2],
+                    signer: &k[1],
+                    ca: Some(None),
+                    inner_alg: SHA256_RSA,
+                });
+                let leaf = cert(&Spec {
+                    subject: "Throwaway Leaf",
+                    issuer: "Throwaway CA B",
+                    key: &k[0],
+                    signer: &k[2],
+                    ca: None,
+                    inner_alg: SHA256_RSA,
+                });
+                let r = build_chain(&leaf, &[&a, &b], &root());
+                if ok {
+                    assert_eq!(r.unwrap().len(), 4);
+                } else {
+                    let err = r.unwrap_err().to_string();
+                    assert!(
+                        err.starts_with("REFUSED:")
+                            && err.contains("allows 0 CA certificate(s) below it, the chain has 1"),
+                        "{err}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn serial_extension_integer() {
         assert_eq!(der_integer_u32(&[0x02, 0x04, 0x02, 0x56, 0xf5, 0xc1]), Some(39253441));

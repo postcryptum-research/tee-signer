@@ -806,11 +806,19 @@ pub fn judge_target(data: &[u8]) {
     let best = s.chain.best.unwrap();
     // window fill: a fraction of each cap already spent this window
     let frac = |cap: u64| cap / 256 * u64::from(js.fill);
-    s.window.outflow = frac(m.limits.window_max_outflow);
-    s.window.unlisted = frac(m.destinations.unlisted.max_per_window);
-    s.window.fees = frac(m.limits.max_fee_per_window.unwrap_or(0));
-    s.window.start_height = best.height.saturating_sub(10); // inside the current window (no roll)
-                                                            // the witness token
+    // REQ-r15: the fill is split between the head bucket and the oldest counted slot, so the judge must sum the ring;
+    // the head is the bucket of `best` (no roll moves it)
+    s.window = signer_core::state::Window::new(best.height, m.limits.window_blocks);
+    let last = s.window.ring_len() - 1;
+    let split = |v: u64, r: &mut Vec<u64>| {
+        r[0] = v / 2;
+        r[last] = v - v / 2;
+    };
+    split(frac(m.limits.window_max_outflow), &mut s.window.outflow);
+    split(frac(m.destinations.unlisted.max_per_window), &mut s.window.unlisted);
+    split(frac(m.limits.max_fee_per_window.unwrap_or(0)), &mut s.window.fees);
+    window_expiry_oracle(&s);
+    // the witness token
     let token = |tip_height: u32, tip_hash: [u8; 32], last_seen_seq: u64, signer: &fixtures::P256Key, eid: [u8; 32]| {
         let mut t =
             Message::WitnessToken { enclave_id: eid, tip_hash, tip_height, last_seen_seq, issued: 1, sig: [0; 64] };
@@ -1000,9 +1008,9 @@ pub fn judge_target(data: &[u8]) {
         }
     }
     let w = &s.window;
-    let w_outflow = w.outflow.checked_add(net_outflow);
-    let w_unlisted = w.unlisted.checked_add(unlisted);
-    let w_fees = w.fees.checked_add(fee);
+    let w_outflow = w.outflow_sum().and_then(|x| x.checked_add(net_outflow));
+    let w_unlisted = w.unlisted_sum().and_then(|x| x.checked_add(unlisted));
+    let w_fees = w.fees_sum().and_then(|x| x.checked_add(fee));
     let (Some(w_outflow), Some(w_unlisted), Some(w_fees)) = (w_outflow, w_unlisted, w_fees) else {
         assert!(
             matches!(&v, Verdict::Refuse { refusal, .. } if code(refusal) == Reason::Overflow.code()),
@@ -1022,7 +1030,7 @@ pub fn judge_target(data: &[u8]) {
         }
     }
     for (label, v_) in &trusted {
-        let already = w.trusted.iter().find(|(l_, _)| l_ == label).map(|(_, a)| *a).unwrap_or(0);
+        let already = w.trusted_sum(label).unwrap_or(u64::MAX);
         if let Some(d) = m.destinations.trusted.iter().find(|d| &d.label == label) {
             if already + *v_ > d.max_per_window {
                 want.push("CAP_TRUSTED_WINDOW");
@@ -1043,12 +1051,15 @@ pub fn judge_target(data: &[u8]) {
                 "F8: ACCEPTED although the rules refuse: {want:?} (fee {fee}, net {net_outflow}, unlisted {unlisted})"
             );
             // the charge: exactly the amounts, never a decrease; seq + 1; the bound raised
-            assert_eq!(state.window.outflow, w_outflow, "F8: window outflow charge");
-            assert_eq!(state.window.unlisted, w_unlisted, "F8: window unlisted charge");
-            assert_eq!(state.window.fees, w_fees, "F8: window fee charge");
+            assert_eq!(state.window.outflow_sum(), Some(w_outflow), "F8: window outflow charge");
+            assert_eq!(state.window.unlisted_sum(), Some(w_unlisted), "F8: window unlisted charge");
+            assert_eq!(state.window.fees_sum(), Some(w_fees), "F8: window fee charge");
+            // REQ-r15: the charge lands in the head bucket only
+            let h = state.window.head_slot();
+            assert_eq!(state.window.outflow[h], w.outflow[h] + net_outflow, "F8: the charge is not in the head bucket");
             for (label, v_) in &trusted {
-                let before = w.trusted.iter().find(|(l_, _)| l_ == label).map(|(_, a)| *a).unwrap_or(0);
-                let after = state.window.trusted.iter().find(|(l_, _)| l_ == label).map(|(_, a)| *a).unwrap_or(0);
+                let before = w.trusted_sum(label).unwrap_or(0);
+                let after = state.window.trusted_sum(label).unwrap_or(0);
                 assert_eq!(after, before + *v_, "F8: trusted window charge for {label}");
             }
             assert_eq!(state.seq, s.seq + 1, "F8: seq did not advance by exactly one");
@@ -1077,10 +1088,52 @@ pub fn judge_target(data: &[u8]) {
             // judging the same transaction again from the charged state: the window has less room, never more
             if let Verdict::Accept { state: s2, .. } = judge(state, &c, witness.as_ref()) {
                 assert!(
-                    s2.window.outflow >= state.window.outflow && s2.seq == state.seq + 1,
+                    s2.window.outflow_sum() >= state.window.outflow_sum() && s2.seq == state.seq + 1,
                     "F8: the window charge went backwards"
                 );
             }
         }
+    }
+}
+
+/// F8-R15 (REQ-r15 §3, its DESIGN-PASS): the window's expiry, read from the REQ's own definition — not from the code's
+/// geometry. `b = ceil(W/12)`, `N = ceil(W/b)`; a charge in bucket `j` counts while the head is `≤ j + N`. The harness's
+/// state has the head at bucket 0 (origin = best) with fill in slot 0 (bucket 0) and in the last slot (bucket −1), so:
+/// both count up to `origin + N·b − 1`; bucket −1 leaves at `origin + N·b`; bucket 0 counts up to `origin + (N+1)·b − 1`
+/// and leaves at `origin + (N+1)·b`. A lengthened window collapses every charge into one bucket of the new length.
+fn window_expiry_oracle(s: &signer_core::state::State) {
+    let wb = s.mandate.limits.window_blocks;
+    if wb == 0 {
+        return;
+    }
+    let b = wb.div_ceil(12).max(1);
+    let n = wb.div_ceil(b);
+    let o = s.window.origin;
+    let (head_fill, prev_fill) = (s.window.outflow[0], s.window.outflow[s.window.outflow.len() - 1]);
+    let total = s.window.outflow_sum();
+    let at = |h: u32| {
+        let mut t = s.clone();
+        fixtures::set_best(&mut t, h);
+        t.roll_window();
+        t.window.outflow_sum()
+    };
+    assert_eq!(s.window.outflow.len() as u32, n + 1, "F8-R15: the ring is not N + 1 slots (W {wb}, b {b}, N {n})");
+    assert_eq!(at(o + n * b - 1), total, "F8-R15: a charge left before N buckets passed (W {wb})");
+    assert_eq!(at(o + n * b), Some(head_fill), "F8-R15: bucket −1 did not leave at origin + N·b (W {wb})");
+    assert_eq!(at(o + (n + 1) * b - 1), Some(head_fill), "F8-R15: bucket 0 left before N + 1 buckets (W {wb})");
+    assert_eq!(at(o + (n + 1) * b), Some(0), "F8-R15: bucket 0 still counts after N + 1 buckets (W {wb})");
+    let _ = prev_fill;
+    // a lengthened window: the new geometry, nothing dropped
+    let w2 = wb.saturating_mul(2).min(signer_core::mandate::bounds::MAX_WINDOW_BLOCKS);
+    if w2 != wb {
+        let mut t = s.clone();
+        t.mandate.limits.window_blocks = w2;
+        t.roll_window();
+        let b2 = w2.div_ceil(12).max(1);
+        assert_eq!(
+            (t.window.bucket, t.window.outflow.len() as u32, t.window.outflow_sum()),
+            (b2, w2.div_ceil(b2) + 1, total),
+            "F8-R15: a lengthened window (W {wb} → {w2}) did not collapse into the new geometry"
+        );
     }
 }

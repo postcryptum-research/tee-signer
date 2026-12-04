@@ -414,28 +414,38 @@ fn cancel_unfreeze_rearm_rotate_recover() {
 }
 
 #[test]
-fn window_rolls_forward_only_by_whole_windows() {
+fn window_slides_by_buckets_and_never_moves_back() {
+    // REQ-r15: W = 144 → buckets of b = 12, N = 12, a ring of 13; origin 250_000 (the checkpoint)
     let (w, cold, k) = fx();
-    let base = base_mandate(&w, &cold); // window 144 from checkpoint 250_000
+    let base = base_mandate(&w, &cold);
     let mut s = init_state(base, &k, 250_000);
-    s.window.outflow = 123;
-    set_best(&mut s, 250_143);
-    s.roll_window();
-    assert_eq!(s.window.start_height, 250_000);
-    assert_eq!(s.window.outflow, 123, "same window keeps usage");
+    assert_eq!((s.window.origin, s.window.head, s.window.bucket, s.window.ring_len()), (250_000, 0, 12, 13));
+    spend_in_head(&mut s, 123, 0, 0);
+    // the old fixed boundary (250_144) no longer resets anything: the spend counts until its bucket leaves the ring
     set_best(&mut s, 250_144);
     s.roll_window();
-    assert_eq!(s.window.start_height, 250_144);
-    assert_eq!(s.window.outflow, 0, "new window resets usage");
-    s.window.outflow = 7;
-    set_best(&mut s, 250_144 + 3 * 144 + 10);
+    assert_eq!(s.window.head, 12);
+    assert_eq!(s.window.outflow_sum(), Some(123), "W blocks later the spend still counts (the conservative tail)");
+    set_best(&mut s, 250_155);
     s.roll_window();
-    assert_eq!(s.window.start_height, 250_144 + 3 * 144);
-    assert_eq!(s.window.outflow, 0);
-    // chain view behind the window start never moves it back
+    assert_eq!(s.window.outflow_sum(), Some(123), "still inside N + 1 buckets");
+    set_best(&mut s, 250_156);
+    s.roll_window();
+    assert_eq!(s.window.head, 13);
+    assert_eq!(s.window.outflow_sum(), Some(0), "bucket 0 left the ring at W + b blocks");
+    spend_in_head(&mut s, 7, 0, 0);
+    // a jump of more than N + 1 buckets zeroes the whole ring
+    set_best(&mut s, 250_156 + 20 * 12);
+    s.roll_window();
+    assert_eq!(s.window.head, 33);
+    assert_eq!(s.window.outflow_sum(), Some(0));
+    // a chain view behind the head never moves it back; a charge then goes into the head
+    spend_in_head(&mut s, 9, 0, 0);
     set_best(&mut s, 250_000);
     s.roll_window();
-    assert_eq!(s.window.start_height, 250_144 + 3 * 144);
+    assert_eq!(s.window.head, 33);
+    assert_eq!(s.window.outflow_sum(), Some(9));
+    assert_eq!(s.window.start_height(), 250_000 + (33 - 12) * 12);
 }
 
 #[test]
@@ -459,7 +469,7 @@ fn judge_charges_before_signing_second_spend_hits_window() {
     let bytes = psbt.serialize();
     let c = classify(&secp, &bytes, &w.account, &s0.mandate, s0.own_index_bound).unwrap();
     let Verdict::Accept { state: s1, .. } = judge(&s0, &c, None) else { panic!("first accept") };
-    assert_eq!(s1.window.outflow, 902_000);
+    assert_eq!(s1.window.outflow_sum(), Some(902_000));
     assert_eq!(s1.own_index_bound, [6, 1]);
     // the same transaction again against the charged state: over the window
     let Verdict::Refuse { refusal, .. } = judge(&s1, &c, None) else { panic!("second must refuse") };
@@ -551,7 +561,7 @@ mod hollow {
         let c = classify(&secp, &psbt.serialize(), &w.account, &s0.mandate, s0.own_index_bound).unwrap();
         let g = Guards { commit_before_sign: false, ..Default::default() };
         let Verdict::Accept { state: s1, .. } = judge_with_guards(&s0, &c, None, g) else { panic!() };
-        assert_eq!(s1.window.outflow, 0, "guard off: nothing charged");
+        assert_eq!(s1.window.outflow_sum(), Some(0), "guard off: nothing charged");
         assert!(
             matches!(judge_with_guards(&s1, &c, None, g), Verdict::Accept { .. }),
             "guard off: signs again past the window"
@@ -562,7 +572,7 @@ mod hollow {
     fn window_caps_guard_is_load_bearing() {
         let (w, cold, k) = fx();
         let mut s = init_state(base_mandate(&w, &cold), &k, H);
-        s.window.outflow = 5 * BTC - 1_000;
+        spend_in_head(&mut s, 5 * BTC - 1_000, 0, 0);
         let secp = secp();
         let psbt = build_psbt(
             &w,

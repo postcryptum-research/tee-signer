@@ -21,6 +21,10 @@ pub const STATE_VERSION_TPM: u16 = 2;
 /// State encoding version 3 (REQ-r12): version 2's fields with the TPM anchor as an explicit option,
 /// followed by `ops`, the operation count. Versions 1 and 2 still decode (`ops = 0`) and re-seal as 3.
 pub const STATE_VERSION_OPS: u16 = 3;
+/// State encoding version 4 (REQ-r15, L-04): version 3 with the window as a ring of buckets (a sliding window).
+/// Versions 1–3 still decode: their tumbling sums are collapsed into the head bucket at the current best height (they
+/// count for a full window from now — never an under-count) and re-seal as 4.
+pub const STATE_VERSION_WINDOW: u16 = 4;
 /// REQ-r12 §2.8: the domain of the policy digest the attended override is bound to.
 pub const POLICY_DIGEST_DOMAIN: &str = "tee-signer/policy-digest/v1";
 
@@ -104,20 +108,154 @@ impl ChainState {
     }
 }
 
-/// Usage counters for the current window.
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+/// The window's precision: a window of `W` blocks is cut into about this many buckets (REQ-r15 Q2, fixed in code).
+pub const WINDOW_BUCKETS: u32 = 12;
+/// The most ring slots a window holds: `N + 1` with `N ≤ WINDOW_BUCKETS`.
+pub const MAX_BUCKETS: usize = 13;
+
+/// The usage of the per-window caps, as a sliding window (REQ-r15, L-04).
+///
+/// The window of `W` blocks is cut into buckets of `b = ceil(W / 12)` blocks; `N = ceil(W / b)`. Bucket `i` covers the
+/// heights `origin + i·b … origin + (i+1)·b − 1`. The rings hold the sums of the `N + 1` most recent buckets (slot
+/// `i mod (N + 1)`), the newest being `head`; a cap is judged against the sum of all `N + 1` slots plus the candidate,
+/// which counts every charge of any `W` consecutive blocks ending now: the cap holds over any `W` consecutive blocks,
+/// exactly, and a spend keeps counting for `W … W + b − 1` blocks (REQ-r15 §3, its DESIGN-PASS).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Window {
-    /// Window start height.
-    pub start_height: u32,
-    /// Σ net outflow (fee included).
-    pub outflow: u64,
-    /// Σ unlisted outputs.
-    pub unlisted: u64,
-    /// Σ fees.
-    pub fees: u64,
-    /// Σ per trusted label (index into the installed mandate's `trusted`, label copied so a
-    /// tightening that removes an entry does not misattribute usage).
-    pub trusted: Vec<(alloc::string::String, u64)>,
+    /// The height bucket 0 starts at.
+    pub origin: u32,
+    /// The newest bucket's index; never moves back.
+    pub head: u32,
+    /// The bucket length `b` the rings were built with (a mandate changing it collapses the rings).
+    pub bucket: u32,
+    /// Σ net outflow (fee included), per slot.
+    pub outflow: Vec<u64>,
+    /// Σ unlisted outputs, per slot.
+    pub unlisted: Vec<u64>,
+    /// Σ fees, per slot.
+    pub fees: Vec<u64>,
+    /// Σ per trusted label, per slot (label copied so a tightening that removes an entry does not misattribute usage).
+    pub trusted: Vec<(alloc::string::String, Vec<u64>)>,
+}
+
+/// `(b, N + 1)` for a window of `W` blocks: the bucket length and the ring length.
+pub fn window_geometry(window_blocks: u32) -> (u32, usize) {
+    let w = window_blocks.max(1);
+    let b = w.div_ceil(WINDOW_BUCKETS).max(1);
+    let n = w.div_ceil(b);
+    // N ≤ 12 by construction (b ≥ W/12), so the ring length fits MAX_BUCKETS
+    let ring = usize::try_from(n).unwrap_or(MAX_BUCKETS.saturating_sub(1)).saturating_add(1).min(MAX_BUCKETS);
+    (b, ring)
+}
+
+/// Σ of a ring, or `None` on overflow (refused as `Overflow` by the judge).
+pub fn ring_sum(ring: &[u64]) -> Option<u64> {
+    ring.iter().try_fold(0u64, |a, v| a.checked_add(*v))
+}
+
+impl Window {
+    /// An empty window whose bucket 0 starts at `origin`, for a window of `window_blocks`.
+    pub fn new(origin: u32, window_blocks: u32) -> Self {
+        let (bucket, ring) = window_geometry(window_blocks);
+        Window {
+            origin,
+            head: 0,
+            bucket,
+            outflow: alloc::vec![0; ring],
+            unlisted: alloc::vec![0; ring],
+            fees: alloc::vec![0; ring],
+            trusted: Vec::new(),
+        }
+    }
+
+    /// The ring length `N + 1`.
+    pub fn ring_len(&self) -> usize {
+        self.outflow.len()
+    }
+
+    /// The head bucket's slot.
+    pub fn head_slot(&self) -> usize {
+        let r = u32::try_from(self.ring_len().max(1)).unwrap_or(1);
+        usize::try_from(self.head.checked_rem(r).unwrap_or(0)).unwrap_or(0)
+    }
+
+    /// Σ net outflow over the counted window.
+    pub fn outflow_sum(&self) -> Option<u64> {
+        ring_sum(&self.outflow)
+    }
+    /// Σ unlisted over the counted window.
+    pub fn unlisted_sum(&self) -> Option<u64> {
+        ring_sum(&self.unlisted)
+    }
+    /// Σ fees over the counted window.
+    pub fn fees_sum(&self) -> Option<u64> {
+        ring_sum(&self.fees)
+    }
+    /// Σ for one trusted label over the counted window (0 for a label never charged).
+    pub fn trusted_sum(&self, label: &str) -> Option<u64> {
+        match self.trusted.iter().find(|(l, _)| l == label) {
+            Some((_, r)) => ring_sum(r),
+            None => Some(0),
+        }
+    }
+
+    /// The first height of the oldest counted bucket (status only).
+    pub fn start_height(&self) -> u32 {
+        let n = u32::try_from(self.ring_len().saturating_sub(1)).unwrap_or(0);
+        let oldest = self.head.saturating_sub(n);
+        self.origin.saturating_add(oldest.saturating_mul(self.bucket))
+    }
+
+    /// Every past charge into one bucket at `at`, with the geometry of `window_blocks` — a window-length change and the
+    /// v1–v3 → v4 migration (REQ-r15 Q3): saturating, since a larger usage is the stricter one.
+    fn collapsed(&self, at: u32, window_blocks: u32) -> Self {
+        let all = |r: &[u64]| r.iter().fold(0u64, |a, v| a.saturating_add(*v));
+        let mut w = Window::new(at, window_blocks);
+        w.outflow[0] = all(&self.outflow);
+        w.unlisted[0] = all(&self.unlisted);
+        w.fees[0] = all(&self.fees);
+        let ring = w.ring_len();
+        w.trusted = self
+            .trusted
+            .iter()
+            .map(|(l, r)| {
+                let mut v = alloc::vec![0; ring];
+                v[0] = all(r);
+                (l.clone(), v)
+            })
+            .collect();
+        w
+    }
+
+    /// Advance the head to the bucket of `best`, zeroing the slots passed over. A `best` below the head's range (a reorg)
+    /// moves nothing: the next charge goes into the head, counting longer (REQ-r15 Q4).
+    fn advance_to(&mut self, best: u32) {
+        let Some(off) = best.checked_sub(self.origin) else { return };
+        let idx = off.checked_div(self.bucket.max(1)).unwrap_or(0);
+        let Some(steps) = idx.checked_sub(self.head) else { return };
+        if steps == 0 {
+            return;
+        }
+        let ring = self.ring_len();
+        let clear = usize::try_from(steps).unwrap_or(ring).min(ring);
+        let r = u32::try_from(ring.max(1)).unwrap_or(1);
+        for k in 1..=clear {
+            let k = u32::try_from(k).unwrap_or(0);
+            let slot = self.head.checked_rem(r).unwrap_or(0).checked_add(k).and_then(|x| x.checked_rem(r)).unwrap_or(0);
+            let slot = usize::try_from(slot).unwrap_or(0);
+            self.outflow[slot] = 0;
+            self.unlisted[slot] = 0;
+            self.fees[slot] = 0;
+            for (_, t) in self.trusted.iter_mut() {
+                if let Some(v) = t.get_mut(slot) {
+                    *v = 0;
+                }
+            }
+        }
+        self.head = idx;
+        // labels whose usage has expired everywhere drop out (bounded list, canonical encoding)
+        self.trusted.retain(|(_, t)| t.iter().any(|v| *v != 0));
+    }
 }
 
 /// The sealed policy state.
@@ -204,6 +342,7 @@ impl State {
     ) -> Result<Self, mandate::Invalid> {
         mandate.validate()?;
         let start = mandate.checkpoint.height;
+        let mandate_window = mandate.limits.window_blocks;
         let chain = ChainState::from_checkpoint(&mandate.checkpoint);
         Ok(State {
             enclave_id,
@@ -219,7 +358,7 @@ impl State {
             frozen: false,
             armed: true,
             chain,
-            window: Window { start_height: start, ..Default::default() },
+            window: Window::new(start, mandate_window),
             own_index_bound: [0, 0],
             seq: 0,
             tpm: None,
@@ -266,7 +405,7 @@ impl State {
     /// Canonical bytes for sealing.
     pub fn encode(&self) -> Vec<u8> {
         let mut e = Enc::new();
-        e.u16(STATE_VERSION_OPS);
+        e.u16(STATE_VERSION_WINDOW);
         e.fixed(&self.enclave_id);
         e.u8(self.network as u8);
         // wallet is re-derived from the mandate's wallet at decode; it is sealed via the mandate
@@ -300,12 +439,20 @@ impl State {
         e.u32(self.chain.prev_period_start_time);
         e.u32(self.chain.period_bits);
         e.bool(self.chain.frozen);
-        e.u32(self.window.start_height);
-        e.u64(self.window.outflow);
-        e.u64(self.window.unlisted);
-        e.u64(self.window.fees);
+        let ring = |e: &mut Enc, r: &Vec<u64>| {
+            e.list(r, |e, v| {
+                e.u64(*v);
+            });
+        };
+        e.u32(self.window.origin);
+        e.u32(self.window.head);
+        e.u32(self.window.bucket);
+        ring(&mut e, &self.window.outflow);
+        ring(&mut e, &self.window.unlisted);
+        ring(&mut e, &self.window.fees);
         e.list(&self.window.trusted, |e, (l, v)| {
-            e.str(l).u64(*v);
+            e.str(l);
+            ring(e, v);
         });
         e.u32(self.own_index_bound[0]);
         e.u32(self.own_index_bound[1]);
@@ -321,7 +468,11 @@ impl State {
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut d = Dec::new(bytes);
         let version = d.u16()?;
-        if version != STATE_VERSION && version != STATE_VERSION_TPM && version != STATE_VERSION_OPS {
+        if version != STATE_VERSION
+            && version != STATE_VERSION_TPM
+            && version != STATE_VERSION_OPS
+            && version != STATE_VERSION_WINDOW
+        {
             return Err(DecodeError);
         }
         let enclave_id = d.fixed()?;
@@ -363,12 +514,46 @@ impl State {
         let prev_period_start_time = d.u32()?;
         let period_bits = d.u32()?;
         let chain_frozen = d.bool()?;
-        let window = Window {
-            start_height: d.u32()?,
-            outflow: d.u64()?,
-            unlisted: d.u64()?,
-            fees: d.u64()?,
-            trusted: d.list(MAX_TRUSTED_USAGE, |d| Ok((d.str(mandate::bounds::MAX_LABEL)?, d.u64()?)))?,
+        let window = if version == STATE_VERSION_WINDOW {
+            let origin = d.u32()?;
+            let head = d.u32()?;
+            let bucket = d.u32()?;
+            let ring = |d: &mut Dec| d.list(MAX_BUCKETS, |d| d.u64());
+            let outflow = ring(&mut d)?;
+            let unlisted = ring(&mut d)?;
+            let fees = ring(&mut d)?;
+            let trusted = d.list(MAX_TRUSTED_USAGE, |d| Ok((d.str(mandate::bounds::MAX_LABEL)?, ring(d)?)))?;
+            // strict shape: one ring length for every ring, the geometry of a real window, the head inside u32
+            let n = outflow.len();
+            if bucket == 0
+                || n < 2
+                || unlisted.len() != n
+                || fees.len() != n
+                || trusted.iter().any(|(_, r)| r.len() != n)
+            {
+                return Err(DecodeError);
+            }
+            Window { origin, head, bucket, outflow, unlisted, fees, trusted }
+        } else {
+            // v1–v3: one tumbling window; its sums are collapsed into the head bucket at the current best (REQ-r15 Q3)
+            let start = d.u32()?;
+            let (o, u, f) = (d.u64()?, d.u64()?, d.u64()?);
+            let trusted = d.list(MAX_TRUSTED_USAGE, |d| Ok((d.str(mandate::bounds::MAX_LABEL)?, d.u64()?)))?;
+            let at = best.map(|c: HeaderRec| c.height).unwrap_or(start).max(start);
+            let mut w = Window::new(at, mandate.limits.window_blocks);
+            w.outflow[0] = o;
+            w.unlisted[0] = u;
+            w.fees[0] = f;
+            let ring = w.ring_len();
+            w.trusted = trusted
+                .into_iter()
+                .map(|(l, v)| {
+                    let mut r = alloc::vec![0; ring];
+                    r[0] = v;
+                    (l, r)
+                })
+                .collect();
+            w
         };
         let own_index_bound = [d.u32()?, d.u32()?];
         let seq = d.u64()?;
@@ -377,7 +562,7 @@ impl State {
         };
         // versions 1 and 2 (before REQ-r12) carry no operation count: they decode with `ops = 0` and re-seal
         // as version 3 at their next seal; the owner's record seeds `last_seen_ops` from the first status
-        let (tpm, ops) = if version == STATE_VERSION_OPS {
+        let (tpm, ops) = if version == STATE_VERSION_OPS || version == STATE_VERSION_WINDOW {
             (d.option(anchor)?, d.u64()?)
         } else if version == STATE_VERSION_TPM {
             (Some(anchor(&mut d)?), 0)
@@ -442,24 +627,20 @@ impl State {
         }
     }
 
-    /// Roll the fixed window forward by whole window lengths until it contains `best`.
-    /// Usage resets only when the window actually moves. Never moves backwards.
+    /// Bring the window to `best` (REQ-r15): a mandate whose window length gives another bucket geometry collapses the
+    /// rings into one bucket at `best` (every past charge counts for a full new window — conservative); then the head
+    /// advances to `best`'s bucket, zeroing the slots that left the window. Never moves back.
     pub fn roll_window(&mut self) {
         let Some(best) = self.chain.best.map(|c| c.height) else { return };
         let len = self.mandate.limits.window_blocks;
         if len == 0 {
             return;
         }
-        if best < self.window.start_height {
-            return;
+        let (bucket, ring) = window_geometry(len);
+        if self.window.bucket != bucket || self.window.ring_len() != ring {
+            self.window = self.window.collapsed(best, len);
         }
-        let elapsed = best.saturating_sub(self.window.start_height);
-        if elapsed >= len {
-            let k = elapsed.checked_div(len).unwrap_or(0);
-            let advance = k.saturating_mul(len);
-            let new_start = self.window.start_height.saturating_add(advance);
-            self.window = Window { start_height: new_start, ..Default::default() };
-        }
+        self.window.advance_to(best);
     }
 
     /// Freeze (unauthenticated; fail-closed).

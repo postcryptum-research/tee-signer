@@ -245,7 +245,7 @@ pub fn smoke(e: &mut dyn Enclave) -> Result<()> {
     let entropy = [0x33u8; 32];
 
     e.call(op::TEST_RESET_SESSION, &[])?;
-    let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: recovery.pk };
+    let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: recovery.pk, genesis: None };
     let treq = proto::TestInitRequest { init: init.clone(), seed: entropy, identity_sk: [0x55; 32], state: vec![] };
     let r = e.call(op::TEST_INIT, &treq.encode())?;
     check(r.ok, &format!("test init {:?}", r.reasons))?;
@@ -492,7 +492,12 @@ pub fn replay_vectors(e: &mut dyn Enclave, dir: &Path) -> Result<String> {
         let state = State::decode(&state_bytes).map_err(|_| anyhow!("{}: state", v.name))?;
         e.call(op::TEST_RESET_SESSION, &[])?;
         let treq = proto::TestInitRequest {
-            init: proto::InitRequest { network: 2, owner_pk: state.owner_pk, recovery_pk: state.recovery_pk },
+            init: proto::InitRequest {
+                network: 2,
+                owner_pk: state.owner_pk,
+                recovery_pk: state.recovery_pk,
+                genesis: None,
+            },
             seed: [0x01; 32],
             identity_sk: [0x55; 32],
             state: state_bytes,

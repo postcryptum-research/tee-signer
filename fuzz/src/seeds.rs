@@ -247,6 +247,7 @@ fn build() -> Honest {
         tier: "T0-fuzz".into(),
         owner_pk: keys.owner.pk,
         recovery_pk: keys.recovery.pk,
+        genesis: None,
     };
     let card_sig = sign_digest_secp(&secp, &identity_sk, &card.digest());
 

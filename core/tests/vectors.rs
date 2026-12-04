@@ -244,12 +244,12 @@ fn vectors() -> Vec<Vector> {
     );
     {
         let mut s = state_with(&f, base.clone());
-        s.window.outflow = 5 * BTC - 1_000;
+        spend_in_head(&mut s, 5 * BTC - 1_000, 0, 0);
         push("refuse-cap-window", s, simple_payout(&f, 900_000, 2_000), None, refuse(&["CAP_WINDOW"]), false);
     }
     {
         let mut s = state_with(&f, base.clone());
-        s.window.unlisted = 4_999_000;
+        spend_in_head(&mut s, 0, 4_999_000, 0);
         push(
             "refuse-cap-unlisted-window",
             s,
@@ -261,7 +261,9 @@ fn vectors() -> Vec<Vector> {
     }
     {
         let mut s = state_with(&f, base.clone());
-        s.window.trusted = vec![("cold".into(), 5 * BTC - 1_000)];
+        let mut r = vec![0; s.window.ring_len()];
+        r[s.window.head_slot()] = 5 * BTC - 1_000;
+        s.window.trusted = vec![("cold".into(), r)];
         let psbt = build_psbt(
             &f.w,
             &[In::Own { branch: 0, index: 1, amount: 10_000, hint: true }],
@@ -295,7 +297,7 @@ fn vectors() -> Vec<Vector> {
         let mut m = base.clone();
         m.limits.max_fee_per_window = Some(10_000);
         let mut s = state_with(&f, m);
-        s.window.fees = 9_000;
+        spend_in_head(&mut s, 0, 0, 9_000);
         push("refuse-fee-window", s, simple_payout(&f, 900_000, 2_000), None, refuse(&["FEE_WINDOW"]), false);
     }
     {
@@ -304,7 +306,7 @@ fn vectors() -> Vec<Vector> {
         let mut m = base.clone();
         m.limits.max_fee_rate = 1_000;
         let mut s = state_with(&f, m);
-        s.window.outflow = 5 * BTC - 50_000;
+        spend_in_head(&mut s, 5 * BTC - 50_000, 0, 0);
         let psbt = build_psbt(
             &f.w,
             &[In::Own { branch: 0, index: 1, amount: 150_000, hint: true }],

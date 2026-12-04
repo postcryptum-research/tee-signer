@@ -6,7 +6,7 @@ mod common;
 use common::*;
 use signer_core::reason::Refusal;
 use signer_core::receipt::{Receipt, RECEIPT_VERSION_1};
-use signer_core::state::{State, STATE_VERSION, STATE_VERSION_OPS, STATE_VERSION_TPM};
+use signer_core::state::{State, STATE_VERSION, STATE_VERSION_OPS, STATE_VERSION_TPM, STATE_VERSION_WINDOW};
 use signer_core::update::Message;
 
 const H: u32 = 100_000;
@@ -136,46 +136,65 @@ fn policy_digest_moves_with_every_named_field_and_no_other() {
     // and the excluded fields do not move it: the chain view, the window, the counts, the TPM's expected value
     let mut t = s.clone();
     set_best(&mut t, H.checked_add(10).unwrap());
-    t.window.outflow = 1234;
+    spend_in_head(&mut t, 1234, 0, 0);
     t.seq = 9;
     t.ops = 9;
     t.own_index_bound = [3, 4];
     assert_eq!(t.policy_digest(), p, "chain, window, counts and the own-index bound are not policy");
 }
 
-/// §2.6: version 3 round-trips `ops` and the TPM anchor as an option; a version-1 or -2 blob decodes with `ops = 0`.
+/// §2.6 + REQ-r15: the current version (4) round-trips `ops`, the TPM anchor as an option and the window ring; a
+/// version-3, -2 or -1 blob decodes (`ops = 0` before 3; its tumbling window collapsed into the head) and re-seals as 4.
 #[test]
-fn state_encoding_v3_roundtrips_and_old_versions_decode_with_ops_zero() {
+fn state_encoding_roundtrips_and_old_versions_decode() {
     let (w, cold, k) = fx();
     let mut s = init_state(base_mandate(&w, &cold), &k, H);
     s.ops = 17;
     let bytes = s.encode();
-    assert_eq!(u16::from_le_bytes([bytes[0], bytes[1]]), STATE_VERSION_OPS);
+    assert_eq!(u16::from_le_bytes([bytes[0], bytes[1]]), STATE_VERSION_WINDOW);
     let back = State::decode(&bytes).unwrap();
     assert_eq!(back, s);
     let mut nv = [0u8; signer_core::tpm_attest::NV_NAME_LEN];
     nv[1] = 0x0B;
     s.tpm = Some(signer_core::tpm_attest::TpmAnchor { ak_pk: p256_key(0xd4).pk, nv_name: nv, expected: 3 });
-    assert_eq!(State::decode(&s.encode()).unwrap(), s, "v3 with the anchor present");
-    // a version-2 blob (REQ-r9 layout: the anchor's three fields inline, no ops) and a version-1 blob (no anchor):
-    // built from the v3 bytes by rewriting the tail, which is where the two layouts differ
-    let v3 = s.encode();
-    let tail_len =
-        1usize.checked_add(65).and_then(|x| x.checked_add(nv.len())).and_then(|x| x.checked_add(16)).unwrap(); // option tag ‖ ak ‖ nv ‖ expected ‖ ops
-    let head = &v3[2..v3.len().checked_sub(tail_len).unwrap()];
-    let mut v2 = STATE_VERSION_TPM.to_le_bytes().to_vec();
-    v2.extend_from_slice(head);
-    v2.extend_from_slice(&s.tpm.as_ref().unwrap().ak_pk);
-    v2.extend_from_slice(&nv);
-    v2.extend_from_slice(&3u64.to_le_bytes());
-    let d2 = State::decode(&v2).expect("a version-2 blob decodes");
+    spend_in_head(&mut s, 777, 0, 0);
+    assert_eq!(State::decode(&s.encode()).unwrap(), s, "v4 with the anchor present");
+    // older layouts, built from the v4 bytes: the window section (v4: origin, head, bucket, three rings, trusted
+    // rings; v1–v3: start, three sums, trusted sums) and the tail differ
+    let v4 = s.encode();
+    let anchor_len =
+        1usize.checked_add(65).and_then(|x| x.checked_add(nv.len())).and_then(|x| x.checked_add(8)).unwrap();
+    let tail_len = 16usize.checked_add(anchor_len).and_then(|x| x.checked_add(8)).unwrap(); // own_index_bound ‖ seq ‖ anchor ‖ ops
+    let ring_bytes = s.window.ring_len().checked_mul(8).and_then(|x| x.checked_add(4)).unwrap();
+    let window_len = 12usize.checked_add(ring_bytes.checked_mul(3).unwrap()).and_then(|x| x.checked_add(4)).unwrap();
+    let w_end = v4.len().checked_sub(tail_len).unwrap();
+    let w_start = w_end.checked_sub(window_len).unwrap();
+    let mut v3_window = s.window.origin.to_le_bytes().to_vec();
+    for sum in [777u64, 0, 0] {
+        v3_window.extend_from_slice(&sum.to_le_bytes());
+    }
+    v3_window.extend_from_slice(&0u32.to_le_bytes()); // no trusted usage
+    let body = |version: u16, tail: &[u8]| {
+        let mut b = version.to_le_bytes().to_vec();
+        b.extend_from_slice(&v4[2..w_start]);
+        b.extend_from_slice(&v3_window);
+        b.extend_from_slice(&v4[w_end..w_end.checked_add(16).unwrap()]);
+        b.extend_from_slice(tail);
+        b
+    };
+    let anchor_and_ops = &v4[w_end.checked_add(16).unwrap()..];
+    let d3 = State::decode(&body(STATE_VERSION_OPS, anchor_and_ops)).expect("a version-3 blob decodes");
+    assert_eq!((d3.ops, d3.tpm.clone()), (17, s.tpm.clone()));
+    assert_eq!(d3.window.outflow_sum(), Some(777), "the tumbling sum carried into the head");
+    let mut v2_tail = s.tpm.as_ref().unwrap().ak_pk.to_vec();
+    v2_tail.extend_from_slice(&nv);
+    v2_tail.extend_from_slice(&3u64.to_le_bytes());
+    let d2 = State::decode(&body(STATE_VERSION_TPM, &v2_tail)).expect("a version-2 blob decodes");
     assert_eq!(d2.ops, 0, "no operation count before REQ-r12");
     assert_eq!(d2.tpm, s.tpm);
-    let mut v1 = STATE_VERSION.to_le_bytes().to_vec();
-    v1.extend_from_slice(head);
-    let d1 = State::decode(&v1).expect("a version-1 blob decodes");
+    let d1 = State::decode(&body(STATE_VERSION, &[])).expect("a version-1 blob decodes");
     assert_eq!((d1.ops, d1.tpm.clone()), (0, None));
-    assert_eq!(u16::from_le_bytes([d1.encode()[0], d1.encode()[1]]), STATE_VERSION_OPS, "re-seals as version 3");
+    assert_eq!(u16::from_le_bytes([d1.encode()[0], d1.encode()[1]]), STATE_VERSION_WINDOW, "re-seals as version 4");
 }
 
 /// `bump_ops` is checked: the count never wraps or saturates — a seal at the limit is refused by the shell.

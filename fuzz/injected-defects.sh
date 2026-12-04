@@ -104,6 +104,8 @@ case_ "C-R7-3: the mark no longer ratchets on an accepted owner message" \
 case_ "F10: INSTALL skips the wallet check (a mandate for another wallet installs)" \
   enclave/rcore/src/ops.rs 's/if mandate\.wallet != want \{/if false {/' 'if false {'
 
+# C-R13-6 (2026-12-03): the policy, ops and seq cases below are caught BEHAVIOURALLY by the state_ops seeds 49–53
+# (ARM_POLICY_MISMATCH, ARM_OPS_BEHIND, ARM_SEQ_BEHIND); before them the first two left only an unused-variable warning.
 # --- R12 (F-2026-12-01-01): the override bindings — the ops count advances in the one seal helper; the policy digest and
 # the counts are compared in the one shared check (C-R12-1); the dispatch model mirrors the count and predicts the
 # attested status, the structured oracle predicts the refusal order ---
@@ -113,6 +115,8 @@ case_ "R12: the policy check dropped (a reverted policy passes the override)" \
   core/src/state.rs 's/if \*expected_policy != self\.policy_digest\(\) \{/if false {/' 'if false {'
 case_ "R12: the ops comparison dropped (ARM_OPS_BEHIND never fires)" \
   core/src/state.rs 's/Self::behind\(ops_seen, self\.ops, Reason::ArmOpsBehind\)$/Self::behind(0, self.ops, Reason::ArmOpsBehind)/' 'Self::behind(0, self.ops, Reason::ArmOpsBehind)'
+case_ "C-R13-6: the seq comparison dropped (ARM_SEQ_BEHIND never fires)" \
+  core/src/state.rs 's/Self::behind\(seq_seen, self\.seq, Reason::ArmSeqBehind\)\?;/Self::behind(0, self.seq, Reason::ArmSeqBehind)?;/' 'Self::behind(0, self.seq, Reason::ArmSeqBehind)?;'
 case_ "R12 C-R12-4: the status attestation signs the wrong bytes (the digest domain collapsed onto the receipt's)" \
   core/src/proto.rs 's#pub const STATUS_ATTEST_DOMAIN: &str = "tee-signer/status-attest/v2";#pub const STATUS_ATTEST_DOMAIN: \&str = "tee-signer/receipt/v1";#' 'pub const STATUS_ATTEST_DOMAIN: &str = "tee-signer/receipt/v1";'
 
@@ -126,13 +130,36 @@ case_ "R13 rule 2 (F-2026-12-02-02 (d), L-01): the operation mark no longer refu
 case_ "R13 rule 2: the operation mark no longer rises at the seal (a FREEZE or a tightening leaves the mark behind)" \
   enclave/rcore/src/ops.rs 's/^(\s+)session::raise_ops\(s\.ops\);$/\1let _ = s.ops;/' 'let _ = s.ops;'
 case_ "R13 rule 3 (F-2026-12-02-02 (a)): INSTALL no longer refused in a load that worked on an anchored lineage" \
-  enclave/rcore/src/ops.rs 's/^    if session::anchored_seen\(\) \{$/    if session::anchored_seen() \&\& false {/' 'if session::anchored_seen() && false {'
+  enclave/rcore/src/ops.rs 's/^            if session::anchored_seen\(\) \{$/            if session::anchored_seen() \&\& false {/' 'if session::anchored_seen() && false {'
 case_ "R13 rule 3, the second kill: INSTALL's count-zero check against the mark dropped" \
   enclave/rcore/src/ops.rs 's/if !session::check_ops\(0\) \{/if !session::check_ops(0) \&\& false {/' 'if !session::check_ops(0) && false {'
 case_ "R13 rule 4 (F-2026-12-02-02 (b)): a tpm-less blob opens for free in a load that verified an anchored lineage" \
   enclave/rcore/src/ops.rs 's/^        if session::anchored_seen\(\) \{$/        if false \&\& session::anchored_seen() {/' 'if false && session::anchored_seen() {'
 case_ "R13 F-2026-12-02-04: the status attestation signs a subset again (the frozen flag left out of the body)" \
   core/src/proto.rs 's/^(\s+)\.bool\(self\.frozen\)$/\1.bool(false)/' '.bool(false)'
+
+# --- R14 (C-R13-4, the genesis anchor): INIT proves the named TPM, INSTALL of a born-bound blob proves birth + 1, the
+# state is born bound, the card names the genesis, and the envelope/state identity is re-checked on every open and seal
+# (C-R14-1). The dispatch seeds S23–S25 reach each ---
+case_ "R14: INIT takes the genesis counter without verifying the proof" \
+  enclave/rcore/src/ops.rs 's/    let born = verify_deposited\(deposited, &g\.ak_pk, &g\.nv_name, None\)\?;/    let _ = deposited; let born = 0;/' 'let _ = deposited; let born = 0;'
+case_ "R14: INSTALL of a born-bound blob ignores the expectation (the retained INIT blob installs after the lineage wrote)" \
+  enclave/rcore/src/ops.rs 's/verify_deposited\(deposited, &g\.ak_pk, &g\.nv_name, Some\(want\)\)/verify_deposited(deposited, \&g.ak_pk, \&g.nv_name, None)/' 'verify_deposited(deposited, &g.ak_pk, &g.nv_name, None)'
+case_ "R14: the state is not born bound (INSTALL drops the genesis anchor)" \
+  enclave/rcore/src/ops.rs 's/^        state\.tpm = Some\(signer_core::tpm_attest::TpmAnchor \{ expected: want, \.\.g\.clone\(\) \}\);/        let _ = want;/' '        let _ = want;'
+case_ "R14: the card does not name the genesis anchor" \
+  enclave/rcore/src/ops.rs 's/^        genesis: genesis\.as_ref\(\)\.map\(card_genesis\),/        genesis: None,/' '        genesis: None,'
+case_ "R14 C-R14-1: the envelope/state identity re-check dropped" \
+  enclave/rcore/src/ops.rs 's/^        Some\(t\) if t\.identity_digest\(\) == g\.identity_digest\(\) => Ok\(\(\)\),/        Some(_) | None => Ok(()),/' 'Some(_) | None => Ok(()),'
+case_ "R15: the ring holds N buckets, not N + 1 (REQ-r14 part C's mistake: 2 x cap within W blocks)" \
+  core/src/state.rs 's/\.saturating_add\(1\)\.min\(MAX_BUCKETS\);/.min(MAX_BUCKETS);/' 'unwrap_or(MAX_BUCKETS.saturating_sub(1)).min(MAX_BUCKETS);'
+case_ "R15: the buckets the head passes over are not zeroed (a spend never leaves the window)" \
+  core/src/state.rs 's/^            self\.outflow\[slot\] = 0;$/            let _ = slot;/' '            let _ = slot;'
+case_ "R15: a window-length change does not collapse the ring (old buckets read with the new length)" \
+  core/src/state.rs 's/^        if self\.window\.bucket != bucket \|\| self\.window\.ring_len\(\) != ring \{$/        if false \&\& (self.window.bucket != bucket || self.window.ring_len() != ring) {/' 'if false && (self.window.bucket'
+case_ "R15: the judge sums only the head bucket, not the ring (the tumbling burst back)" \
+  core/src/judge.rs 's/let w_outflow = add\(w\.outflow_sum\(\)\.ok_or_else\(overflow\)\?, net_outflow\)/let w_outflow = add(w.outflow[w.head_slot()], net_outflow)/' 'let w_outflow = add(w.outflow[w.head_slot()], net_outflow)'
+
 
 echo "== core/ and enclave/rcore/src/ restored: $([ -z "$(git status --porcelain core/ enclave/rcore/src/)" ] && echo clean || echo 'DIRTY — check git status')"
 [ "$rc" = 0 ] && echo "== every injected defect was caught" || echo "== rc=$rc (1 = a defect was NOT caught; 3 = an edit did not apply)"

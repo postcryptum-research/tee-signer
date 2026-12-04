@@ -254,7 +254,7 @@ fn full_flow_init_install_headers_judge_sign_and_fork_refusal() {
 
     // --- INIT (test variant with a known seed; the real INIT draws it) ---
     call(op::TEST_RESET_SESSION, &[]);
-    let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: recovery.pk };
+    let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: recovery.pk, genesis: None };
     let treq = proto::TestInitRequest { init: init.clone(), seed: entropy, identity_sk: [0x55; 32], state: vec![] };
     let r = call(op::TEST_INIT, &treq.encode());
     assert!(r.ok, "{:?}", r.reasons);
@@ -572,7 +572,12 @@ fn replay_r1_vectors_through_the_dispatcher() {
         let state = State::decode(&state_bytes).unwrap();
         call(op::TEST_RESET_SESSION, &[]);
         let treq = proto::TestInitRequest {
-            init: proto::InitRequest { network: 2, owner_pk: state.owner_pk, recovery_pk: state.recovery_pk },
+            init: proto::InitRequest {
+                network: 2,
+                owner_pk: state.owner_pk,
+                recovery_pk: state.recovery_pk,
+                genesis: None,
+            },
             seed: [0x01; 32],
             identity_sk: [0x55; 32],
             state: state_bytes,
@@ -667,7 +672,7 @@ fn report_binds_card_and_nonce() {
     let recovery = p256_key(0xb2);
     let entropy = [0x33u8; 32];
     call(op::TEST_RESET_SESSION, &[]);
-    let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: recovery.pk };
+    let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: recovery.pk, genesis: None };
     let treq = proto::TestInitRequest { init, seed: entropy, identity_sk: [0x55; 32], state: vec![] };
     let r = call(op::TEST_INIT, &treq.encode());
     assert!(r.ok, "{:?}", r.reasons);
@@ -782,7 +787,7 @@ fn tpm_counter_freshness_r9() {
     let recovery = p256_key(0xd2);
     let entropy = [0x44u8; 32];
     call(op::TEST_RESET_SESSION, &[]);
-    let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: recovery.pk };
+    let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: recovery.pk, genesis: None };
     let treq = proto::TestInitRequest { init, seed: entropy, identity_sk: [0x66; 32], state: vec![] };
     let r = call(op::TEST_INIT, &treq.encode());
     assert!(r.ok, "{:?}", r.reasons);
@@ -1010,7 +1015,7 @@ fn anchor_pins_the_live_counter_r9a() {
     let owner = p256_key(0xc7);
     let recovery = p256_key(0xd8);
     call(op::TEST_RESET_SESSION, &[]);
-    let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: recovery.pk };
+    let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: recovery.pk, genesis: None };
     let treq = proto::TestInitRequest { init, seed: [0x45u8; 32], identity_sk: [0x67; 32], state: vec![] };
     let r = call(op::TEST_INIT, &treq.encode());
     assert!(r.ok, "{:?}", r.reasons);
@@ -1250,7 +1255,7 @@ fn validate_on_open_refuses_an_invalid_state_and_leaves_the_proof_unconsumed() {
     let recovery = p256_key(0xb2);
     call(op::TEST_RESET_SESSION, &[]);
     // the keys, to learn the enclave id and the fingerprint the mandate must name
-    let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: recovery.pk };
+    let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: recovery.pk, genesis: None };
     let treq = proto::TestInitRequest { init: init.clone(), seed: [0x31; 32], identity_sk: [0x71; 32], state: vec![] };
     let r = call(op::TEST_INIT, &treq.encode());
     assert!(r.ok, "{:?}", r.reasons);
@@ -1338,7 +1343,7 @@ fn override_sees_every_operation_r12() {
     let recovery = p256_key(0xd8);
     let entropy = [0x45u8; 32];
     call(op::TEST_RESET_SESSION, &[]);
-    let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: recovery.pk };
+    let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: recovery.pk, genesis: None };
     let treq = proto::TestInitRequest { init, seed: entropy, identity_sk: [0x67; 32], state: vec![] };
     let r = call(op::TEST_INIT, &treq.encode());
     assert!(r.ok, "{:?}", r.reasons);
@@ -1782,7 +1787,7 @@ fn finding_2026_12_02_02_keys_only_reinstall_is_refused_after_the_anchor() {
 
     // INIT: the enclave returns the one-time keys-only blob (state = None); the host keeps it
     call(op::TEST_RESET_SESSION, &[]);
-    let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: recovery.pk };
+    let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: recovery.pk, genesis: None };
     let treq = proto::TestInitRequest { init, seed: entropy, identity_sk: [0x66; 32], state: vec![] };
     let r = call(op::TEST_INIT, &treq.encode());
     assert!(r.ok, "{:?}", r.reasons);
@@ -1915,6 +1920,117 @@ fn finding_2026_12_02_02_keys_only_reinstall_is_refused_after_the_anchor() {
     assert!(!r.ok && r.reasons == vec!["NOT_ARMED"], "no signature leaves the reinstalled lineage: {:?}", r.reasons);
 }
 
+/// R14 (C-R13-4; `REQ-r14-genesis-anchor-design-2026-12-03.md` §1.5). Before R14 the INIT blob carried no TPM binding,
+/// so a fresh process INSTALLed it with no counter proof however far the real lineage had moved on (the reproducer at
+/// `9c64945` asserted that). INVERTED: an INIT naming a TPM proves it, pins the genesis anchor in the envelope and
+/// births the state bound; the retained INIT blob in a fresh process is `TPM_REQUIRED` without a proof and
+/// `STATE_STALE` with a live one once the lineage has written. The no-TPM path (genesis `None`) keeps today's T1
+/// behaviour — the second half pins it.
+#[test]
+fn finding_r14_keys_only_install_in_a_fresh_process_needs_no_proof() {
+    let _guard = SESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let owner = p256_key(0xc1);
+    let recovery = p256_key(0xd2);
+    let entropy = [0x47u8; 32];
+    let mut tpm = SoftTpm::new(0xe5, 0x5C, 2000);
+    let genesis_id = proto::GenesisId { ak_pk: tpm.ak.pk, nv_name: tpm.name };
+    let genesis_hdr = Header {
+        version: bitcoin::block::Version::TWO,
+        prev_blockhash: bitcoin::BlockHash::all_zeros(),
+        merkle_root: bitcoin::TxMerkleNode::all_zeros(),
+        time: 1_000_000,
+        bits: CompactTarget::from_consensus(0x207f_ffff),
+        nonce: 0,
+    };
+    let cp = mine(&genesis_hdr, 1_000_000, 1);
+
+    // INIT with a genesis anchor: the proof is required and verified; the card names the anchor and the birth counter
+    call(op::TEST_RESET_SESSION, &[]);
+    let init = proto::InitRequest {
+        network: 3,
+        owner_pk: owner.pk,
+        recovery_pk: recovery.pk,
+        genesis: Some(genesis_id.clone()),
+    };
+    let treq = proto::TestInitRequest { init, seed: entropy, identity_sk: [0x66; 32], state: vec![] };
+    let r = call(op::TEST_INIT, &treq.encode());
+    assert!(!r.ok && r.reasons == vec!["TPM_REQUIRED"], "INIT naming a TPM without a proof: {:?}", r.reasons);
+    let r = fresh_call(&tpm, op::TEST_INIT, &treq.encode());
+    assert!(r.ok, "{:?}", r.reasons);
+    let ir = proto::InitResponse::decode(&r.payload).unwrap();
+    let card = proto::IdentityCard::decode(&ir.card).unwrap();
+    assert_eq!(
+        card.genesis,
+        Some((genesis_id.clone(), 2000)),
+        "card v3 names the genesis anchor and the birth counter"
+    );
+    tpm.increment(); // the host persisted the keys-only blob: 2001
+    let keys_only = ir.sealed.clone();
+    let st = status_of(&keys_only);
+    assert!(st.tpm_bound && st.tpm_expected == 2001, "the keys-only blob is born bound: {st:?}");
+    let enclave_id = signer_core::sha256(&ir.identity_pk);
+    let mandate = regtest_mandate(ir.fingerprint, &cp);
+    let mut m = Message::PolicyUpdate { enclave_id, nonce: 0, mandate: mandate.encode(), sig: [0; 64] };
+    owner.sign(&mut m);
+    let install_in =
+        proto::SealedWith { sealed: keys_only.clone(), data: mandate.encode(), extra: Some(m.sig().to_vec()) }.encode();
+
+    // INSTALL is a Fresh op on a genesis envelope: no proof → TPM_REQUIRED; the live counter → born bound
+    let r = call(op::INSTALL, &install_in);
+    assert!(!r.ok && r.reasons == vec!["TPM_REQUIRED"], "INSTALL without a proof: {:?}", r.reasons);
+    let r = fresh_call(&tpm, op::INSTALL, &install_in);
+    assert!(r.ok, "install: {:?}", r.reasons);
+    tpm.increment(); // 2002
+    let lineage = proto::SealedResponse::decode(&r.payload).unwrap().sealed;
+    let st = status_of(&lineage);
+    assert!(st.tpm_bound && st.tpm_expected == 2002 && st.ops == 1, "born bound: {st:?}");
+    let r = fresh_call(&tpm, op::FREEZE, &lineage);
+    assert!(r.ok, "freeze: {:?}", r.reasons);
+    tpm.increment(); // 2003
+
+    // a restart; the host presents the retained INIT blob
+    call(op::TEST_RESET_SESSION, &[]);
+    let r = call(op::INSTALL, &install_in);
+    assert!(!r.ok && r.reasons == vec!["TPM_REQUIRED"], "the INIT blob without a proof: {:?}", r.reasons);
+    let r = fresh_call(&tpm, op::INSTALL, &install_in);
+    assert!(!r.ok && r.reasons == vec!["STATE_STALE"], "the INIT blob with a live proof: {:?}", r.reasons);
+    // and a proof from another TPM is no proof of this one
+    let other = SoftTpm::new(0xe6, 0x5D, 2001);
+    let r = fresh_call(&other, op::INSTALL, &install_in);
+    assert!(
+        !r.ok && r.reasons != vec!["STATE_STALE"] && r.reasons[0].starts_with("TPM_"),
+        "another TPM: {:?}",
+        r.reasons
+    );
+
+    // a malformed identity is refused at INIT, before anything is created
+    call(op::TEST_RESET_SESSION, &[]);
+    let bad = proto::InitRequest {
+        network: 3,
+        owner_pk: owner.pk,
+        recovery_pk: recovery.pk,
+        genesis: Some(proto::GenesisId { ak_pk: [0x04; 65], nv_name: tpm.name }),
+    };
+    let treq_bad = proto::TestInitRequest { init: bad, seed: entropy, identity_sk: [0x66; 32], state: vec![] };
+    let r = fresh_call(&tpm, op::TEST_INIT, &treq_bad.encode());
+    assert!(!r.ok && r.reasons == vec!["INIT_ANCHOR_INVALID"], "{:?}", r.reasons);
+
+    // the T1 path (no TPM named) is unchanged: the INIT blob installs in a fresh process, unanchored and unarmed
+    call(op::TEST_RESET_SESSION, &[]);
+    let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: recovery.pk, genesis: None };
+    let treq = proto::TestInitRequest { init, seed: entropy, identity_sk: [0x66; 32], state: vec![] };
+    let ir = proto::InitResponse::decode(&call(op::TEST_INIT, &treq.encode()).payload).unwrap();
+    assert_eq!(proto::IdentityCard::decode(&ir.card).unwrap().genesis, None);
+    call(op::TEST_RESET_SESSION, &[]);
+    let r = call(
+        op::INSTALL,
+        &proto::SealedWith { sealed: ir.sealed, data: mandate.encode(), extra: Some(m.sig().to_vec()) }.encode(),
+    );
+    assert!(r.ok, "T1: {:?}", r.reasons);
+    let st = status_of(&proto::SealedResponse::decode(&r.payload).unwrap().sealed);
+    assert!(!st.tpm_bound && !st.boot_armed, "T1: unanchored and unarmed — {st:?}");
+}
+
 /// F-2026-12-02-01 (Critical): before R13 the attested identity card did not bind the recovery key — two INITs with
 /// the same seed and identity key but different `recovery_pk` produced byte-identical cards and card signatures, so
 /// a host that substituted the recovery key left nothing in the attested material for the owner to compare. INVERTED
@@ -1929,7 +2045,7 @@ fn finding_2026_12_02_01_identity_card_binds_the_recovery_key() {
     let mut cards = Vec::new();
     for rec in [&recovery_real, &recovery_subst] {
         call(op::TEST_RESET_SESSION, &[]);
-        let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: rec.pk };
+        let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: rec.pk, genesis: None };
         let treq = proto::TestInitRequest { init, seed: entropy, identity_sk: [0x66; 32], state: vec![] };
         let r = call(op::TEST_INIT, &treq.encode());
         assert!(r.ok, "{:?}", r.reasons);
@@ -1958,7 +2074,7 @@ fn finding_2026_12_02_03_classified_against_the_activated_mandate() {
     let recovery = p256_key(0xd2);
     let entropy = [0x46u8; 32];
     call(op::TEST_RESET_SESSION, &[]);
-    let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: recovery.pk };
+    let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: recovery.pk, genesis: None };
     let treq = proto::TestInitRequest { init, seed: entropy, identity_sk: [0x66; 32], state: vec![] };
     let r = call(op::TEST_INIT, &treq.encode());
     assert!(r.ok, "{:?}", r.reasons);
