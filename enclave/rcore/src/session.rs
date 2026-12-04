@@ -268,7 +268,15 @@ pub fn reset() {
 mod arm_binding {
     use super::*;
 
+    /// One `#[test]`: both bodies mutate the session's process-wide statics (`reset`, the arm, the marks), so run in
+    /// parallel by the harness they race — one's `reset` drops the other's arm mid-assertion (a flake seen in CI on
+    /// PR #36). Sequential here, in one thread; the enclave code is unchanged.
     #[test]
+    fn the_session_statics_in_sequence() {
+        an_arm_covers_its_blob_and_later_ones_under_the_same_anchor_only();
+        the_operation_mark_ratchets_and_the_anchor_flag_is_sticky_until_reset();
+    }
+
     fn an_arm_covers_its_blob_and_later_ones_under_the_same_anchor_only() {
         reset();
         let a = [0x11u8; 32];
@@ -285,7 +293,6 @@ mod arm_binding {
         assert!(!armed_for(3, &[0; 32]), "a reset drops the arm");
     }
 
-    #[test]
     fn the_operation_mark_ratchets_and_the_anchor_flag_is_sticky_until_reset() {
         reset();
         assert!(check_ops(0) && check_ops(5));
