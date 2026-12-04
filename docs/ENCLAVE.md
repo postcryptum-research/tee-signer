@@ -26,13 +26,16 @@ and the receipt sequence are for; and the enclave can be restarted at will.
 ## 2. Seal envelope
 
 ```
-Envelope v1 (canonical encoding, then sgx_seal_data, MRENCLAVE policy on T1):
-  version        u16  = 1
+Envelope v2 since R14 (canonical encoding, then sgx_seal_data, MRENCLAVE policy on T1):
+  version        u16  = 2
   network        u8
   seed           [32]   BIP39 entropy (256 bits) from sgx_read_rand — the only copy
   identity_sk    [32]   secp256k1 secret for receipts and the identity card; from sgx_read_rand,
                         NEVER derived from the seed (C-R1-2)
-  state          bytes  signer_core::state::State::encode()
+  genesis        Option<TpmAnchor>  R14: the TPM the wallet was born bound to at `init` and the birth counter
+                        (frozen; a born-bound INSTALL is proven at birth + 1)
+  state          bytes  signer_core::state::State::encode() — state encoding v4 since R15 (the window as a
+                        ring of N + 1 bucket sums; v1–v3 states decode, their window collapsed, re-seal v4)
   last_judged    Option<{ txid[32], seq u64 }>   the record the two-phase sign checks (§4)
 AAD = "tee-signer/envelope/v1" ‖ MRENCLAVE-policy marker
 ```
@@ -46,7 +49,7 @@ before return; nothing derived from the seed is cached across ecalls.
 
 | ecall | in | out | effect |
 |---|---|---|---|
-| `init` | network, owner_pk, recovery_pk | keys-only sealed blob, xpub (78 B), fingerprint, identity_pk (33 B), identity card (**v2 since R13**: it carries the owner and recovery keys the enclave bound, `tee-signer/identity/v2`) + its signature, recovery blob | generates seed and identity key, binds owner and recovery keys; the recovery blob is produced here and **nowhere else** (I12). No mandate yet: the mandate names the fingerprint, which exists only now |
+| `init` | network, owner_pk, recovery_pk | keys-only sealed blob, xpub (78 B), fingerprint, identity_pk (33 B), identity card (**v3 since R14**: the owner and recovery keys the enclave bound, and the genesis TPM with its birth counter, `tee-signer/identity/v3`); with a genesis TPM identity in the request the enclave verifies the deposited proof and the wallet is born bound + its signature, recovery blob | generates seed and identity key, binds owner and recovery keys; the recovery blob is produced here and **nowhere else** (I12). No mandate yet: the mandate names the fingerprint, which exists only now |
 | `install` | keys-only sealed blob, mandate bytes, owner sig (as `PolicyUpdate` nonce 0 for this enclave id) | full sealed blob | verifies the signature against the **bound** owner, `validate`, network and wallet (fingerprint, `84'/coin'/0'`, P2WPKH) against the derived ones, `State::new_at_init`. A keys-only blob can only ever become a full one under a mandate the bound owner signed; **R13 (F-2026-12-02-02):** refused `INSTALL_AFTER_ANCHOR` in a load that has verified a counter proof of an anchored lineage, and `STATE_ROLLBACK` when the load's operation mark is above zero (§4a) — the kept keys-only INIT blob starts no second lineage inside a process that has worked on the wallet's |
 | `status` | sealed blob | public status (tier, measurement, network, xpub, nonce, seq, frozen, armed, best height, window usage, mandate hash, pending hash + activation, chain labels) | none; since R12 signed by the identity key, **since R13 over the WHOLE canonical response** (`status-attest/v2`, F-2026-12-02-04) and relayed by `signerd` as `attested_hex` — the owner's tool reads only those bytes (§4b) |
 | `policy` | sealed blob | installed mandate bytes + sig, pending mandate bytes + sig + activation | none |
@@ -228,7 +231,9 @@ the 24-word mnemonic's entropy (32 bytes). Output = ephemeral pubkey (65) ‖ ci
 ephemeral scalar and the seed copies are zeroized before return.
 
 **Identity card** = canonical `{MRENCLAVE[32], network, xpub[78], fingerprint[4], identity_pk[33],
-tier, owner_pk[65], recovery_pk[65]}` signed by the identity key over `domain_digest("tee-signer/identity/v2", card)`
+tier, owner_pk[65], recovery_pk[65], genesis Option<(ak_pk, nv_name, birth counter)>}` signed by the identity key over
+`domain_digest("tee-signer/identity/v3", card)` (**v3 since R14**: the genesis anchor; `CARD_ANCHOR_MISMATCH`,
+`GENESIS_COUNTER_BEHIND` in the owner's tool)
 (**v2 since R13**, F-2026-12-02-01: the keys the enclave bound at `init` are in the attested card, so the owner's tool
 compares them with the keys *it* sent before anything is recorded — `CARD_KEYS_MISMATCH` — and `recovery-verify` checks the
 blob against the attested recovery key, `RECOVERY_KEY_MISMATCH`; a v1 card does not decode, so a v1 wallet is a new
