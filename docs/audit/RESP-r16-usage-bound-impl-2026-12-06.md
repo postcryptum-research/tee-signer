@@ -33,3 +33,15 @@ public area; the marshalling order is the TPM's, shown on a real TPM. **One oper
 `anchor` alternative that takes the owner's own `--ak-pk-file` / `--nv-name-file` runs no public-area parse — sound,
 because the Name binds the kind — provided the pinned Name **originates** from a kind-checked `tpm-info` file; the
 documented flow must say so.
+
+## The rebuild of the folded measurement: MATCH (2026-12-06)
+
+`main` at `ed8f584` → MRENCLAVE `b6cf8d05997cb271ad1a5cc6b00444cbd21d02da735d840071863bea6f6c54df`, `enclave.so`
+sha256 `0b684991d3ba0a0fe3f2e3c7d79032c9ab3275d611403edef5c62be9942bf472`: reproduced by the auditor from a fresh
+clone, a signing key of their own, their own image tag, `NO_CACHE=1`; the measurement read from their own
+`sigstruct.dump`. The #40 guard vectors, the §2 version refusals, the 51 re-issued vectors and the window vectors are
+green in the auditor's clone. **The auditor's note on scope:** the rebuild ran on the same machine and Docker daemon
+as the dev's builds — an independent reproduction of the pinned recipe, not a check against a compromised build host;
+a rebuild on a physically separate machine would add that, offered to the owner as an option, not raised as a blocker.
+Downstream gates unchanged: the ceremony signing is the owner's; the T2 image diff goes to the auditor; nothing loads
+on the node before that review and the owner's direct go.
