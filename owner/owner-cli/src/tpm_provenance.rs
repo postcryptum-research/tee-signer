@@ -10,7 +10,15 @@
 //! 2. the certificate's RSA key equals the platform AK's public area;
 //! 3. the certify signature verifies under that key over the attest bytes;
 //! 4. the attest is a `TPM_ST_ATTEST_CERTIFY` over the owner's nonce whose certified Name is the Name of OUR AK's
-//!    public area, and that public area's point is the `ak_pk` the owner pins (from `tpm-info`).
+//!    public area, and that public area's point is the `ak_pk` the owner pins (from `tpm-info`);
+//! 5. (issue #39) that public area says what KIND of key was certified: `fixedTPM`, `fixedParent`,
+//!    `sensitiveDataOrigin`, `restricted` and `sign` set, `decrypt` clear. A resident key that is not restricted would
+//!    sign any digest its holder hands it, a forged `TPMS_ATTEST` included; the attributes are inside the Name the
+//!    platform key certified, so the host cannot state others.
+//!
+//! [`check_counter_index`] is the same question for the counter (issue #39): the index whose Name the owner pins must
+//! be a `TPM_NT_COUNTER` of 8 bytes — an ordinary index of that size is written backwards with `TPM2_NV_Write` and a
+//! genuine key certifies whatever is there. The index's public area comes from the host; its Name binds it.
 //!
 //! Every refusal is named. The binding of the signer is the signature under the certified key: the attest's
 //! `qualifiedSigner` is a Qualified Name (the hierarchy's chain of Names), not recomputable here, and is not read.
@@ -34,7 +42,18 @@ const ALG_SHA256: u16 = 0x000b;
 const ALG_NULL: u16 = 0x0010;
 const ALG_ECC: u16 = 0x0023;
 const ALG_RSASSA: u16 = 0x0014;
+const ALG_ECDSA: u16 = 0x0018;
 const ECC_NIST_P256: u16 = 0x0003;
+/// `TPMA_OBJECT` bits our attestation key must carry: fixedTPM (1), fixedParent (4), sensitiveDataOrigin (5),
+/// restricted (16), sign (18) — what `signerd tpm-setup` creates.
+const AK_ATTRIBUTES_REQUIRED: u32 = 0x0005_0032;
+/// `TPMA_OBJECT` decrypt (17): a restricted key with both `sign` and `decrypt` is not a signing key.
+const AK_ATTRIBUTES_FORBIDDEN: u32 = 0x0002_0000;
+/// `TPM_NT` lives in bits 7:4 of `TPMA_NV`; `TPM_NT_COUNTER` is 1.
+const NV_NT_SHIFT: u32 = 4;
+const NV_NT_MASK: u32 = 0xF;
+const NV_NT_COUNTER: u32 = 1;
+const NV_COUNTER_SIZE: u16 = 8;
 const MAX_TPM_BLOB: usize = 2048;
 const MAX_CHAIN: usize = 6;
 const MIN_RSA_BITS: usize = 2048;
@@ -144,6 +163,58 @@ pub fn parse_public(b: &[u8]) -> Result<(PublicKey, [u8; 34])> {
     Ok((key, name))
 }
 
+/// The `objectAttributes` and the signing scheme (scheme, hash; `None` for `TPM_ALG_NULL`) of an ECC public area
+/// [`parse_public`] accepted: type, nameAlg, attributes, authPolicy, the symmetric definition, then the scheme.
+fn attributes_and_scheme(public: &[u8]) -> Result<(u32, Option<(u16, u16)>)> {
+    let bad = || anyhow!("AK_CERTIFY_PARSE: the public area does not parse");
+    let mut r = Be(public);
+    r.take(4).ok_or_else(bad)?;
+    let attributes = r.u32().ok_or_else(bad)?;
+    r.tpm2b().ok_or_else(bad)?;
+    if r.u16().ok_or_else(bad)? != ALG_NULL {
+        r.take(4).ok_or_else(bad)?;
+    }
+    let scheme = match r.u16().ok_or_else(bad)? {
+        ALG_NULL => None,
+        s => Some((s, r.u16().ok_or_else(bad)?)),
+    };
+    Ok((attributes, scheme))
+}
+
+/// Issue #39: the counter index the owner pins by Name is a counter. `nv_public` is the marshalled `TPMS_NV_PUBLIC`
+/// `signerd tpm-info` carries (untrusted); its Name must be the pinned one, so a host cannot hand another's.
+pub fn check_counter_index(nv_public: &[u8], nv_name: &[u8; 34]) -> Result<()> {
+    if nv_public.len() > MAX_TPM_BLOB {
+        bail!("NV_INDEX_PARSE: a public area of {} bytes", nv_public.len());
+    }
+    let bad = || anyhow!("NV_INDEX_PARSE: the index's public area does not parse");
+    let mut r = Be(nv_public);
+    let _index = r.u32().ok_or_else(bad)?;
+    if r.u16().ok_or_else(bad)? != ALG_SHA256 {
+        bail!("NV_INDEX_PARSE: the index's nameAlg is not SHA-256");
+    }
+    let attributes = r.u32().ok_or_else(bad)?;
+    let _policy = r.tpm2b().ok_or_else(bad)?;
+    let size = r.u16().ok_or_else(bad)?;
+    if !r.0.is_empty() {
+        bail!("NV_INDEX_PARSE: {} trailing bytes after the index's public area", r.0.len());
+    }
+    let mut name = [0u8; 34];
+    name[..2].copy_from_slice(&ALG_SHA256.to_be_bytes());
+    name[2..].copy_from_slice(&Sha256::digest(nv_public));
+    if name != *nv_name {
+        bail!("NV_INDEX_NAME: the index's public area is not the one the pinned Name names");
+    }
+    let nt = attributes.checked_shr(NV_NT_SHIFT).unwrap_or(0) & NV_NT_MASK;
+    if nt != NV_NT_COUNTER {
+        bail!("NV_INDEX_KIND: the index is not a counter (TPM_NT {nt}, attributes 0x{attributes:08x}): its value can be written backwards");
+    }
+    if size != NV_COUNTER_SIZE {
+        bail!("NV_INDEX_KIND: the index holds {size} bytes, a counter holds {NV_COUNTER_SIZE}");
+    }
+    Ok(())
+}
+
 /// The fields of a `TPMS_ATTEST` of type `TPM_ST_ATTEST_CERTIFY` this check reads.
 #[derive(Debug, PartialEq, Eq)]
 pub struct CertifyAttest {
@@ -250,6 +321,19 @@ pub fn verify(
     }
     if a.certified_name != our_name {
         bail!("AK_CERTIFY_NAME: the certified Name is not your attestation key's Name");
+    }
+    // what kind of key the platform certified: the attributes are inside that Name
+    let (attributes, scheme) = attributes_and_scheme(&ev.our_ak_public)?;
+    if attributes & AK_ATTRIBUTES_REQUIRED != AK_ATTRIBUTES_REQUIRED || attributes & AK_ATTRIBUTES_FORBIDDEN != 0 {
+        bail!(
+            "AK_ATTRIBUTES: the certified key's attributes are 0x{attributes:08x}; an attestation key has fixedTPM, \
+             fixedParent, sensitiveDataOrigin, restricted and sign set and decrypt clear (0x{AK_ATTRIBUTES_REQUIRED:08x}) \
+             — a key without `restricted` signs whatever its holder hands it"
+        );
+    }
+    // the key's whole type fixed at the pin (the auditor's addition): ECDSA over SHA-256, what the enclave verifies
+    if scheme != Some((ALG_ECDSA, ALG_SHA256)) {
+        bail!("AK_ATTRIBUTES: the certified key's signing scheme is {scheme:x?}; an attestation key of this build is ECDSA with SHA-256");
     }
     Ok(Verdict { root_sha256: root_sha, chain })
 }
@@ -480,13 +564,16 @@ mod tests {
         v
     }
     fn ecc_public(pk: &[u8; 65]) -> Vec<u8> {
+        ecc_public_with(pk, 0x0005_0072)
+    }
+    fn ecc_public_with(pk: &[u8; 65], attributes: u32) -> Vec<u8> {
         let mut v = Vec::new();
         v.extend_from_slice(&ALG_ECC.to_be_bytes());
         v.extend_from_slice(&ALG_SHA256.to_be_bytes());
-        v.extend_from_slice(&0x0005_0072u32.to_be_bytes());
+        v.extend_from_slice(&attributes.to_be_bytes());
         v.extend_from_slice(&0u16.to_be_bytes());
         v.extend_from_slice(&ALG_NULL.to_be_bytes());
-        v.extend_from_slice(&0x0018u16.to_be_bytes()); // ECDSA
+        v.extend_from_slice(&ALG_ECDSA.to_be_bytes());
         v.extend_from_slice(&ALG_SHA256.to_be_bytes());
         v.extend_from_slice(&ECC_NIST_P256.to_be_bytes());
         v.extend_from_slice(&ALG_NULL.to_be_bytes()); // kdf
@@ -618,5 +705,88 @@ mod tests {
         let mut f = fixture();
         f.ev.sig_alg = 0x0016;
         refused(&f, "AK_CERTIFY_SIG");
+    }
+
+    /// Issue #39: a key resident in the genuine TPM and validly certified, but of the wrong kind. Each case re-signs
+    /// the certify over the altered public area's Name, so only the attribute check can refuse.
+    #[test]
+    fn a_validly_certified_key_of_the_wrong_kind_is_refused() {
+        let k = keys();
+        let certified_with = |attributes: u32| {
+            let mut f = fixture();
+            f.ev.our_ak_public = ecc_public_with(&f.our_pk, attributes);
+            let (_, name) = parse_public(&f.ev.our_ak_public).unwrap();
+            f.ev.attest = attest(&[0x11; 32], &name);
+            f.ev.sig = rsa::pkcs1v15::SigningKey::<Sha256>::new(k[2].clone()).sign(&f.ev.attest).to_vec();
+            f
+        };
+        // what tpm-setup creates (with userWithAuth and noDA): accepted
+        run(&certified_with(0x0005_0472)).unwrap();
+        for (attributes, what) in [
+            (0x0004_0072, "not restricted: signs any digest"),
+            (0x0001_0072, "restricted but not a signing key"),
+            (0x0007_0072, "sign and decrypt both"),
+            (0x0005_0070, "not fixedTPM: the key can leave the TPM"),
+            (0x0005_0062, "not fixedParent"),
+            (0x0005_0052, "not sensitiveDataOrigin: the private part was imported"),
+            (0, "no attributes"),
+        ] {
+            let e = run(&certified_with(attributes)).unwrap_err().to_string();
+            assert!(e.starts_with("AK_ATTRIBUTES"), "{what} (0x{attributes:08x}): {e}");
+        }
+        // the right attributes, another scheme: ECDSA over SHA-384 (the hash sits 14 bytes into this fixture's area)
+        let mut f = fixture();
+        assert_eq!(&f.ev.our_ak_public[12..16], &[0x00, 0x18, 0x00, 0x0b]);
+        f.ev.our_ak_public[15] = 0x0c;
+        let (_, name) = parse_public(&f.ev.our_ak_public).unwrap();
+        f.ev.attest = attest(&[0x11; 32], &name);
+        f.ev.sig = rsa::pkcs1v15::SigningKey::<Sha256>::new(k[2].clone()).sign(&f.ev.attest).to_vec();
+        refused(&f, "AK_ATTRIBUTES");
+    }
+
+    fn nv_public(attributes: u32, size: u16) -> (Vec<u8>, [u8; 34]) {
+        let mut v = Vec::new();
+        v.extend_from_slice(&0x0180_0100u32.to_be_bytes());
+        v.extend_from_slice(&ALG_SHA256.to_be_bytes());
+        v.extend_from_slice(&attributes.to_be_bytes());
+        v.extend_from_slice(&0u16.to_be_bytes()); // authPolicy
+        v.extend_from_slice(&size.to_be_bytes());
+        let mut name = [0u8; 34];
+        name[..2].copy_from_slice(&ALG_SHA256.to_be_bytes());
+        name[2..].copy_from_slice(&Sha256::digest(&v));
+        (v, name)
+    }
+
+    /// Issue #39: the index is pinned by Name; the Name must name a counter.
+    #[test]
+    fn the_pinned_index_must_be_a_counter() {
+        let nv_err = |p: &[u8], n: &[u8; 34]| check_counter_index(p, n).unwrap_err().to_string();
+        // a counter, AUTHREAD | AUTHWRITE | NO_DA | WRITTEN — as tpm-setup defines it and the first increment leaves it
+        let (p, n) = nv_public(0x2204_0014, 8);
+        check_counter_index(&p, &n).unwrap();
+        // an ORDINARY index of 8 bytes whose Name matches: NV_Write sets it to any value
+        let (p, n) = nv_public(0x2204_0004, 8);
+        assert!(nv_err(&p, &n).starts_with("NV_INDEX_KIND"));
+        // a bit field, an extend index, a PIN index
+        for nt in [2u32, 4, 8, 9] {
+            let (p, n) = nv_public(0x2204_0004 | (nt << 4), 8);
+            assert!(nv_err(&p, &n).starts_with("NV_INDEX_KIND"), "TPM_NT {nt}");
+        }
+        // a counter-typed public area of another size
+        let (p, n) = nv_public(0x2204_0014, 32);
+        assert!(nv_err(&p, &n).starts_with("NV_INDEX_KIND"));
+        // a counter's public area handed for another index's Name (the host lying about which index)
+        let (p, _) = nv_public(0x2204_0014, 8);
+        let (_, other) = nv_public(0x2204_0004, 8);
+        assert!(nv_err(&p, &other).starts_with("NV_INDEX_NAME"));
+        // truncated, trailing, another nameAlg
+        let (p, n) = nv_public(0x2204_0014, 8);
+        assert!(nv_err(&p[..p.len() - 1], &n).starts_with("NV_INDEX_PARSE"));
+        let mut t = p.clone();
+        t.push(0);
+        assert!(nv_err(&t, &n).starts_with("NV_INDEX_PARSE"));
+        let mut t = p.clone();
+        t[5] = 0x04;
+        assert!(nv_err(&t, &n).starts_with("NV_INDEX_PARSE"));
     }
 }

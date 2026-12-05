@@ -46,6 +46,10 @@ mod tpm2b_tests {
 pub struct TpmInfo {
     pub ak_pk_hex: String,
     pub nv_name_hex: String,
+    /// The counter index's marshalled `TPMS_NV_PUBLIC` (issue #39): the owner's tool checks that the Name above names
+    /// a counter. Empty in a file written before this field existed; the owner's tool refuses such a file.
+    #[serde(default)]
+    pub nv_public_hex: String,
     pub counter: u64,
     pub transport: String,
 }
@@ -98,6 +102,9 @@ pub fn from_env() -> Result<Option<Box<dyn TpmTransport>>> {
 struct SoftFile {
     sk_hex: String,
     name_hex: String,
+    /// The synthetic index's public area, whose Name `name_hex` is (absent in a file older than issue #39).
+    #[serde(default)]
+    nv_public_hex: String,
     counter: u64,
 }
 
@@ -107,8 +114,22 @@ pub struct SoftwareTpm {
     path: PathBuf,
     sk: p256::ecdsa::SigningKey,
     name: [u8; NV_NAME_LEN],
+    nv_public: Vec<u8>,
     counter: u64,
     lie: Option<String>,
+}
+
+/// A counter index's `TPMS_NV_PUBLIC` as a TPM marshals it: SHA-256 nameAlg, `TPM_NT_COUNTER` with AUTHREAD,
+/// AUTHWRITE, NO_DA and WRITTEN, the given policy digest, 8 bytes. The software TPM's stand-in for a real index.
+fn software_nv_public(policy: &[u8; 32]) -> Vec<u8> {
+    let mut v = Vec::new();
+    v.extend_from_slice(&0x0180_0000u32.to_be_bytes());
+    v.extend_from_slice(&0x000Bu16.to_be_bytes());
+    v.extend_from_slice(&0x2204_0014u32.to_be_bytes());
+    v.extend_from_slice(&32u16.to_be_bytes());
+    v.extend_from_slice(policy);
+    v.extend_from_slice(&8u16.to_be_bytes());
+    v
 }
 
 impl SoftwareTpm {
@@ -120,15 +141,21 @@ impl SoftwareTpm {
             let sk = p256::ecdsa::SigningKey::from_slice(&sk_bytes).map_err(|_| anyhow!("software tpm key"))?;
             let name_v = hex::decode(&f.name_hex)?;
             let name = <[u8; NV_NAME_LEN]>::try_from(name_v.as_slice()).map_err(|_| anyhow!("software tpm name"))?;
-            return Ok(SoftwareTpm { path: path.to_path_buf(), sk, name, counter: f.counter, lie });
+            let nv_public = hex::decode(&f.nv_public_hex)?;
+            return Ok(SoftwareTpm { path: path.to_path_buf(), sk, name, nv_public, counter: f.counter, lie });
         }
         use rand::RngCore;
+        use sha2::Digest;
         let sk = p256::ecdsa::SigningKey::random(&mut rand::thread_rng());
+        // a fresh index per file: the randomness sits in the policy digest, the Name is the public area's hash
+        let mut policy = [0u8; 32];
+        rand::thread_rng().fill_bytes(&mut policy);
+        let nv_public = software_nv_public(&policy);
         let mut name = [0u8; NV_NAME_LEN];
-        rand::thread_rng().fill_bytes(&mut name[2..]);
         name[0] = 0x00;
         name[1] = 0x0B;
-        let t = SoftwareTpm { path: path.to_path_buf(), sk, name, counter: 0, lie };
+        name[2..].copy_from_slice(&sha2::Sha256::digest(&nv_public));
+        let t = SoftwareTpm { path: path.to_path_buf(), sk, name, nv_public, counter: 0, lie };
         t.save()?;
         Ok(t)
     }
@@ -136,6 +163,7 @@ impl SoftwareTpm {
         let f = SoftFile {
             sk_hex: hex::encode(self.sk.to_bytes()),
             name_hex: hex::encode(self.name),
+            nv_public_hex: hex::encode(&self.nv_public),
             counter: self.counter,
         };
         let tmp = self.path.with_extension("tmp");
@@ -175,6 +203,7 @@ impl TpmTransport for SoftwareTpm {
         Ok(TpmInfo {
             ak_pk_hex: hex::encode(self.ak_pk()),
             nv_name_hex: hex::encode(self.name),
+            nv_public_hex: hex::encode(&self.nv_public),
             counter: self.counter,
             transport: self.describe(),
         })
