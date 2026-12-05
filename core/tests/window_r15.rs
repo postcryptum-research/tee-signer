@@ -1,6 +1,6 @@
 //! REQ-r15 (L-04): the bucketed sliding window — the vectors of the REQ's §4, negative first. W = 144 in the fixture
-//! mandate: buckets of b = 12, N = 12, a ring of 13; the cap holds over ANY 144 consecutive blocks, and a spend keeps
-//! counting for 144 … 155 blocks.
+//! mandate: buckets of b = 12, N = 12, a ring of 13; the cap holds over ANY 144 consecutive blocks, and a further spend
+//! is accepted again N·b + 1 … (N + 1)·b = 145 … 156 blocks after the one that used the budget (REQ-r16 §3).
 #![allow(clippy::arithmetic_side_effects)] // test arithmetic on small fixture heights and amounts — reason on this line
 
 mod common;
@@ -94,6 +94,43 @@ fn the_expiry_edge_for_every_capped_sum() {
     );
 }
 
+/// REQ-r16 §3 (issue #41): the budget a spend used returns `N·b + 1 … (N + 1)·b` blocks after it — both ends, for a
+/// window the bucket divides (`W = 144`: 145 … 156) and one it does not (`W = 133`, the same `b = 12`, `N = 12`:
+/// 145 … 156, that is `W + 12 … W + 23`). The refusal one block before each end, the acceptance at it.
+#[test]
+fn the_reaccept_delay_at_both_ends_for_w_144_and_w_133() {
+    let (w, cold, k) = (wallet(0x01), wallet(0x02), keys());
+    let p = payout(&w, foreign_spk(1), 100_000, 2_000);
+    for window in [144u32, 133] {
+        let mut m = base_mandate(&w, &cold);
+        m.limits.window_blocks = window;
+        m.limits.window_max_outflow = 1_000_000;
+        assert!(m.validate().is_ok());
+        assert_eq!(window_geometry(window), (12, 13), "W = {window}: b = 12, a ring of N + 1 = 13");
+        let (b, n) = (12u32, 12u32);
+        let base = init_state(m, &k, 250_000);
+        let o = base.window.origin;
+        // the spend in the LAST block of bucket 5 returns soonest (N·b + 1), in the FIRST block latest ((N + 1)·b)
+        for (h, delay) in [(o + 5 * b + b - 1, n * b + 1), (o + 5 * b, (n + 1) * b)] {
+            let mut s = base.clone();
+            set_best(&mut s, h);
+            s.roll_window();
+            spend_in_head(&mut s, 1_000_000, 0, 0);
+            let mut t = s.clone();
+            set_best(&mut t, h + delay - 1);
+            assert_eq!(
+                verdict(&t, &w, &p).unwrap_err(),
+                vec![Reason::CapWindow],
+                "W = {window}: {} blocks after the spend it still counts",
+                delay - 1
+            );
+            let mut t = s.clone();
+            set_best(&mut t, h + delay);
+            assert!(verdict(&t, &w, &p).is_ok(), "W = {window}: accepted again {delay} blocks after the spend");
+        }
+    }
+}
+
 #[test]
 fn a_partial_budget_slides_bucket_by_bucket() {
     let (w, cold, k) = (wallet(0x01), wallet(0x02), keys());
@@ -180,19 +217,18 @@ fn a_longer_window_collapses_the_ring_into_the_head_and_the_same_length_keeps_it
 }
 
 #[test]
-fn decode_migrates_v1_and_refuses_a_malformed_ring() {
-    // the committed R1 vector `refuse-cap-window` carries a v1 state with 5 BTC − 1 000 spent in its tumbling window
-    let j: serde_json::Value = serde_json::from_str(include_str!("../../vectors/r1/refuse-cap-window.json")).unwrap();
-    let bytes = hex::decode(j["state_hex"].as_str().unwrap()).unwrap();
-    assert_eq!(u16::from_le_bytes([bytes[0], bytes[1]]), 1, "a v1 blob");
-    let s = State::decode(&bytes).unwrap();
-    let best = s.chain.best.unwrap().height;
-    assert_eq!((s.window.origin, s.window.head), (best, 0), "collapsed at the current best");
-    assert_eq!(s.window.outflow_sum(), Some(5 * 100_000_000 - 1_000), "the tumbling sum carried, never dropped");
-    // re-sealed as v4, and v4 round-trips
+fn decode_round_trips_the_ring_and_refuses_a_malformed_one() {
+    let (w, cold, k) = (wallet(0x01), wallet(0x02), keys());
+    let mut s = init_state(base_mandate(&w, &cold), &k, 250_000);
+    spend_in_head(&mut s, 5 * 100_000_000 - 1_000, 0, 0);
     let v4 = s.encode();
     assert_eq!(u16::from_le_bytes([v4[0], v4[1]]), STATE_VERSION_WINDOW);
     assert_eq!(State::decode(&v4).unwrap(), s);
+    // REQ-r16 §2: the committed vectors are states of this build's version (a v1 state no longer decodes)
+    let j: serde_json::Value = serde_json::from_str(include_str!("../../vectors/r1/refuse-cap-window.json")).unwrap();
+    let bytes = hex::decode(j["state_hex"].as_str().unwrap()).unwrap();
+    assert_eq!(u16::from_le_bytes([bytes[0], bytes[1]]), STATE_VERSION_WINDOW);
+    assert_eq!(State::decode(&bytes).unwrap().window.outflow_sum(), Some(5 * 100_000_000 - 1_000));
     // malformed rings: lengths that differ, a bucket of 0, a ring of 1
     let bad = |f: &dyn Fn(&mut Window)| {
         let mut t = s.clone();

@@ -504,25 +504,14 @@ pub fn message_decode(data: &[u8]) {
 /// Raw bytes → `State`.
 pub fn state_decode(data: &[u8]) {
     let Ok(s) = State::decode(data) else { return };
-    // REQ-r12 §2.6, REQ-r15 Q3: a version-1, -2 or -3 blob decodes (v1/v2 with `ops = 0`; v1–v3 with their tumbling
-    // window collapsed into the head bucket) and re-seals as version 4 by design — the one non-canonical acceptance; its
-    // re-encoding must be the canonical v4 of the same state. A version-4 input must be canonical.
-    let version = u16::from_le_bytes([data[0], data[1]]);
-    if version == signer_core::state::STATE_VERSION_WINDOW {
-        assert_eq!(s.encode(), data, "C-R10-2: State accepted non-canonical bytes");
-    } else {
-        if version != signer_core::state::STATE_VERSION_OPS {
-            assert_eq!(s.ops, 0, "a pre-R12 blob decodes with ops = 0");
-        }
-        let w = &s.window;
-        assert!(
-            w.head == 0 && w.outflow[1..].iter().chain(&w.unlisted[1..]).chain(&w.fees[1..]).all(|v| *v == 0),
-            "R15: an old-version window is not collapsed into the head bucket alone"
-        );
-        let re = s.encode();
-        assert_eq!(u16::from_le_bytes([re[0], re[1]]), signer_core::state::STATE_VERSION_WINDOW, "re-seals as v4");
-        assert_eq!(State::decode(&re).expect("the v4 re-encoding decodes"), s, "the v4 re-encoding is the same state");
-    }
+    // REQ-r16 §2: a build decodes its own state version only (versions 1–3 are refused), and C-R10-2: whatever it
+    // accepts is canonical
+    assert_eq!(
+        u16::from_le_bytes([data[0], data[1]]),
+        signer_core::state::STATE_VERSION_WINDOW,
+        "R16: a state of another version decoded"
+    );
+    assert_eq!(s.encode(), data, "C-R10-2: State accepted non-canonical bytes");
     let _ = s.best_height();
     let _ = s.mandate.hash();
     if let Some(t) = &s.tpm {

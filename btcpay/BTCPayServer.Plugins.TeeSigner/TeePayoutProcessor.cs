@@ -46,7 +46,7 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
     /// payout queued at the end of a window — the T2 stall of 2026-11-10.</summary>
     private static readonly HashSet<string> TransientReasons = new()
     {
-        "CAP_WINDOW", "CAP_UNLISTED_WINDOW", "CAP_TRUSTED_WINDOW", "FEE_WINDOW",
+        "CAP_WINDOW", "CAP_UNLISTED_WINDOW", "CAP_TRUSTED_WINDOW", "TRUSTED_USAGE_FULL", "FEE_WINDOW",
         "FROZEN", "NOT_ARMED", "CHAIN_STALE", "CHAIN_REORG",
         "FRESHNESS_MISSING", "FRESHNESS_SIG", "FRESHNESS_TIP", "FRESHNESS_SEQ_BEHIND", "SEQ_BEHIND_SESSION",
     };

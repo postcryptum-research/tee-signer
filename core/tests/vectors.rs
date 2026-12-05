@@ -277,6 +277,34 @@ fn vectors() -> Vec<Vector> {
         .psbt;
         push("refuse-cap-trusted-window", s, psbt, None, refuse(&["CAP_TRUSTED_WINDOW"]), false);
     }
+    // REQ-r16 §1 (issue #40): 64 labels that are no longer the mandate's still hold usage in the window; a payment to
+    // "cold", which has none yet, would make the list 65 — refused, and with 63 of them it is accepted
+    for (others, name, expect) in [
+        (64usize, "refuse-trusted-usage-full", refuse(&["TRUSTED_USAGE_FULL"])),
+        (63, "accept-trusted-usage-last-slot", Expect::Accept),
+    ] {
+        let mut s = state_with(&f, base.clone());
+        let (ring, head) = (s.window.ring_len(), s.window.head_slot());
+        s.window.trusted = (0..others)
+            .map(|i| {
+                let mut r = vec![0; ring];
+                r[head] = 1_000;
+                (format!("old-{i:02}"), r)
+            })
+            .collect();
+        let psbt = build_psbt(
+            &f.w,
+            &[In::Own { branch: 0, index: 1, amount: 10_000, hint: true }],
+            &[
+                Out { spk: f.cold.spk(0, 0), amount: 2_000, hint: None },
+                Out { spk: f.w.spk(1, 0), amount: 7_000, hint: Some((1, 0)) },
+            ],
+            2,
+            false,
+        )
+        .psbt;
+        push(name, s, psbt, None, expect, false);
+    }
     push(
         "refuse-fee-abs-plus-one",
         state_with(&f, base.clone()),
@@ -865,6 +893,7 @@ fn all_vectors() {
         "SIGHASH",
         "TOO_MANY_INPUTS",
         "TOO_MANY_OUTPUTS",
+        "TRUSTED_USAGE_FULL",
         "TX_VERSION",
         "UNKNOWN_FIELD",
     ];

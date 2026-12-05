@@ -12,18 +12,10 @@ use crate::mandate::{self, Checkpoint, Mandate, Network, WalletSpec};
 use crate::reason::{Reason, Refusal};
 use crate::update::{parse_p256_pubkey, Message};
 
-/// State encoding version 1: no TPM anchor (every state before REQ-r9, and every unanchored one).
-pub const STATE_VERSION: u16 = 1;
-/// State encoding version 2 (REQ-r9): version 1's fields followed by the TPM anchor. The version
-/// *is* the presence of the anchor — an unanchored state is a v1 state, an anchored one a v2 state —
-/// so each value has exactly one encoding and the R1 vectors (v1 blobs) stay valid.
-pub const STATE_VERSION_TPM: u16 = 2;
-/// State encoding version 3 (REQ-r12): version 2's fields with the TPM anchor as an explicit option,
-/// followed by `ops`, the operation count. Versions 1 and 2 still decode (`ops = 0`) and re-seal as 3.
-pub const STATE_VERSION_OPS: u16 = 3;
-/// State encoding version 4 (REQ-r15, L-04): version 3 with the window as a ring of buckets (a sliding window).
-/// Versions 1–3 still decode: their tumbling sums are collapsed into the head bucket at the current best height (they
-/// count for a full window from now — never an under-count) and re-seal as 4.
+/// The state encoding version of this build (REQ-r15: the window as a ring of buckets). REQ-r16 §2: a build decodes
+/// its own version only — sealing is bound to the measurement, so no other build's state can reach `decode`, and a
+/// migration path would be unreachable trusted code. The number still increments with every change of the encoding.
+/// Spent numbers: 1 (before REQ-r9), 2 (REQ-r9, the TPM anchor), 3 (REQ-r12, the operation count).
 pub const STATE_VERSION_WINDOW: u16 = 4;
 /// REQ-r12 §2.8: the domain of the policy digest the attended override is bound to.
 pub const POLICY_DIGEST_DOMAIN: &str = "tee-signer/policy-digest/v1";
@@ -31,8 +23,9 @@ pub const POLICY_DIGEST_DOMAIN: &str = "tee-signer/policy-digest/v1";
 /// Max recent headers kept for the witness tip check and reorg detection.
 pub const MAX_RECENT: usize = 2048;
 
-/// Max trusted usage entries (= max trusted destinations).
-const MAX_TRUSTED_USAGE: usize = mandate::bounds::MAX_TRUSTED;
+/// Max trusted usage entries (= max trusted destinations): the bound of the decode AND of the judge step, which
+/// refuses the payment that would add one more (REQ-r16 §1).
+pub const MAX_TRUSTED_USAGE: usize = mandate::bounds::MAX_TRUSTED;
 
 /// A pending (timelocked) mandate.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,7 +112,10 @@ pub const MAX_BUCKETS: usize = 13;
 /// heights `origin + i·b … origin + (i+1)·b − 1`. The rings hold the sums of the `N + 1` most recent buckets (slot
 /// `i mod (N + 1)`), the newest being `head`; a cap is judged against the sum of all `N + 1` slots plus the candidate,
 /// which counts every charge of any `W` consecutive blocks ending now: the cap holds over any `W` consecutive blocks,
-/// exactly, and a spend keeps counting for `W … W + b − 1` blocks (REQ-r15 §3, its DESIGN-PASS).
+/// exactly. A spend at height `h` in bucket `i` is counted until the head reaches bucket `i + N + 1`: a further spend
+/// is accepted again `N·b + 1 … (N + 1)·b` blocks after `h` (145 … 156 for `W = 144`), that is 1 … `2b` blocks later
+/// than a pure sliding window would return the budget, since `W ≤ N·b ≤ W + b − 1` (REQ-r15 §3 as corrected by
+/// REQ-r16 §3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Window {
     /// The height bucket 0 starts at.
@@ -468,11 +464,7 @@ impl State {
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut d = Dec::new(bytes);
         let version = d.u16()?;
-        if version != STATE_VERSION
-            && version != STATE_VERSION_TPM
-            && version != STATE_VERSION_OPS
-            && version != STATE_VERSION_WINDOW
-        {
+        if version != STATE_VERSION_WINDOW {
             return Err(DecodeError);
         }
         let enclave_id = d.fixed()?;
@@ -514,61 +506,26 @@ impl State {
         let prev_period_start_time = d.u32()?;
         let period_bits = d.u32()?;
         let chain_frozen = d.bool()?;
-        let window = if version == STATE_VERSION_WINDOW {
-            let origin = d.u32()?;
-            let head = d.u32()?;
-            let bucket = d.u32()?;
-            let ring = |d: &mut Dec| d.list(MAX_BUCKETS, |d| d.u64());
-            let outflow = ring(&mut d)?;
-            let unlisted = ring(&mut d)?;
-            let fees = ring(&mut d)?;
-            let trusted = d.list(MAX_TRUSTED_USAGE, |d| Ok((d.str(mandate::bounds::MAX_LABEL)?, ring(d)?)))?;
-            // strict shape: one ring length for every ring, the geometry of a real window, the head inside u32
-            let n = outflow.len();
-            if bucket == 0
-                || n < 2
-                || unlisted.len() != n
-                || fees.len() != n
-                || trusted.iter().any(|(_, r)| r.len() != n)
-            {
-                return Err(DecodeError);
-            }
-            Window { origin, head, bucket, outflow, unlisted, fees, trusted }
-        } else {
-            // v1–v3: one tumbling window; its sums are collapsed into the head bucket at the current best (REQ-r15 Q3)
-            let start = d.u32()?;
-            let (o, u, f) = (d.u64()?, d.u64()?, d.u64()?);
-            let trusted = d.list(MAX_TRUSTED_USAGE, |d| Ok((d.str(mandate::bounds::MAX_LABEL)?, d.u64()?)))?;
-            let at = best.map(|c: HeaderRec| c.height).unwrap_or(start).max(start);
-            let mut w = Window::new(at, mandate.limits.window_blocks);
-            w.outflow[0] = o;
-            w.unlisted[0] = u;
-            w.fees[0] = f;
-            let ring = w.ring_len();
-            w.trusted = trusted
-                .into_iter()
-                .map(|(l, v)| {
-                    let mut r = alloc::vec![0; ring];
-                    r[0] = v;
-                    (l, r)
-                })
-                .collect();
-            w
-        };
+        let origin = d.u32()?;
+        let head = d.u32()?;
+        let bucket = d.u32()?;
+        let ring = |d: &mut Dec| d.list(MAX_BUCKETS, |d| d.u64());
+        let outflow = ring(&mut d)?;
+        let unlisted = ring(&mut d)?;
+        let fees = ring(&mut d)?;
+        let trusted = d.list(MAX_TRUSTED_USAGE, |d| Ok((d.str(mandate::bounds::MAX_LABEL)?, ring(d)?)))?;
+        // strict shape: one ring length for every ring, the geometry of a real window, the head inside u32
+        let n = outflow.len();
+        if bucket == 0 || n < 2 || unlisted.len() != n || fees.len() != n || trusted.iter().any(|(_, r)| r.len() != n) {
+            return Err(DecodeError);
+        }
+        let window = Window { origin, head, bucket, outflow, unlisted, fees, trusted };
         let own_index_bound = [d.u32()?, d.u32()?];
         let seq = d.u64()?;
         let anchor = |d: &mut Dec| -> Result<crate::tpm_attest::TpmAnchor, DecodeError> {
             Ok(crate::tpm_attest::TpmAnchor { ak_pk: d.fixed()?, nv_name: d.fixed()?, expected: d.u64()? })
         };
-        // versions 1 and 2 (before REQ-r12) carry no operation count: they decode with `ops = 0` and re-seal
-        // as version 3 at their next seal; the owner's record seeds `last_seen_ops` from the first status
-        let (tpm, ops) = if version == STATE_VERSION_OPS || version == STATE_VERSION_WINDOW {
-            (d.option(anchor)?, d.u64()?)
-        } else if version == STATE_VERSION_TPM {
-            (Some(anchor(&mut d)?), 0)
-        } else {
-            (None, 0)
-        };
+        let (tpm, ops) = (d.option(anchor)?, d.u64()?);
         d.finish()?;
         Ok(State {
             enclave_id,
