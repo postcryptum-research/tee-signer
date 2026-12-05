@@ -1838,16 +1838,20 @@ fn check_card_keys(card: &IdentityCard, sent_owner: &[u8; 65], sent_recovery_hex
     Ok(())
 }
 
-/// R14 (C-R13-4): the TPM identity the owner verified, read from the transport's `tpm-info` file.
+/// R14 (C-R13-4): the TPM identity the owner verified, read from the transport's `tpm-info` file. Issue #39: the file
+/// carries the counter index's public area, and the index the Name pins must be a counter — refused otherwise.
 fn read_tpm_info(f: &Path) -> Result<([u8; 65], [u8; signer_core::tpm_attest::NV_NAME_LEN])> {
     let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(f)?)?;
     let v = unwrap_server_file(v)?;
     let ak = hex::decode(v["ak_pk_hex"].as_str().ok_or_else(|| anyhow!("tpm-info file: ak_pk_hex"))?)?;
     let nm = hex::decode(v["nv_name_hex"].as_str().ok_or_else(|| anyhow!("tpm-info file: nv_name_hex"))?)?;
-    Ok((
-        <[u8; 65]>::try_from(ak.as_slice()).map_err(|_| anyhow!("ak_pk: 65 bytes"))?,
-        <[u8; 34]>::try_from(nm.as_slice()).map_err(|_| anyhow!("nv_name: 34 bytes"))?,
-    ))
+    let ak = <[u8; 65]>::try_from(ak.as_slice()).map_err(|_| anyhow!("ak_pk: 65 bytes"))?;
+    let nm = <[u8; 34]>::try_from(nm.as_slice()).map_err(|_| anyhow!("nv_name: 34 bytes"))?;
+    let public = hex::decode(v["nv_public_hex"].as_str().filter(|s| !s.is_empty()).ok_or_else(|| {
+        anyhow!("REFUSED: the tpm-info file has no nv_public_hex (the counter index's public area): it was written by a signerd older than this tool, or by a host hiding what kind of index it is. Run `signerd tpm-info` of the current build")
+    })?)?;
+    tpm_provenance::check_counter_index(&public, &nm).map_err(|e| anyhow!("REFUSED: {e}"))?;
+    Ok((ak, nm))
 }
 
 /// R14 / C-R9-D: the counter read attested over the OWNER's own nonce by the named key for the named index — the
@@ -3154,19 +3158,7 @@ fn main() -> Result<()> {
             // the pinned material: from the transport's info file, or from the owner's own two files
             let (ak_pk, nv_name): ([u8; 65], [u8; signer_core::tpm_attest::NV_NAME_LEN]) =
                 match (tpm_info_file, ak_pk_file, nv_name_file) {
-                    (Some(f), _, _) => {
-                        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(f)?)?;
-                        let v = unwrap_server_file(v)?;
-                        let ak =
-                            hex::decode(v["ak_pk_hex"].as_str().ok_or_else(|| anyhow!("tpm-info file: ak_pk_hex"))?)?;
-                        let nm = hex::decode(
-                            v["nv_name_hex"].as_str().ok_or_else(|| anyhow!("tpm-info file: nv_name_hex"))?,
-                        )?;
-                        (
-                            <[u8; 65]>::try_from(ak.as_slice()).map_err(|_| anyhow!("ak_pk: 65 bytes"))?,
-                            <[u8; 34]>::try_from(nm.as_slice()).map_err(|_| anyhow!("nv_name: 34 bytes"))?,
-                        )
-                    }
+                    (Some(f), _, _) => read_tpm_info(f)?,
                     (None, Some(a), Some(n)) => {
                         let ak = hex::decode(std::fs::read_to_string(a)?.trim())?;
                         let nm = hex::decode(std::fs::read_to_string(n)?.trim())?;

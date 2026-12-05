@@ -218,8 +218,10 @@ impl Esys {
         Ok(out)
     }
 
-    /// The index Name (`alg ‖ digest`, 34 bytes for SHA-256).
-    fn nv_name(&mut self, tr: sys::ESYS_TR) -> Result<[u8; NV_NAME_LEN]> {
+    /// The index Name (`alg ‖ digest`, 34 bytes for SHA-256) and its public area as the TPM marshals it
+    /// (`TPMS_NV_PUBLIC`: index, nameAlg, attributes, authPolicy, dataSize — the bytes the Name is the hash of;
+    /// issue #39: the owner's tool checks from them that the index is a counter).
+    fn nv_name(&mut self, tr: sys::ESYS_TR) -> Result<([u8; NV_NAME_LEN], Vec<u8>)> {
         let mut nvpub: *mut sys::TPM2B_NV_PUBLIC = null_mut();
         let mut name: *mut sys::TPM2B_NAME = null_mut();
         // SAFETY: valid context and out-params; NV_ReadPublic takes no authorization.
@@ -241,6 +243,18 @@ impl Esys {
             let res = crate::tpm::tpm2b_bytes(&n.name, n.size, "NV index Name").and_then(|b| {
                 <[u8; NV_NAME_LEN]>::try_from(b)
                     .map_err(|_| anyhow!("NV index Name is {} bytes, expected {NV_NAME_LEN} (SHA-256 index)", n.size))
+            });
+            let p = &(*nvpub).nvPublic;
+            let res = res.and_then(|name| {
+                let policy = crate::tpm::tpm2b_bytes(&p.authPolicy.buffer, p.authPolicy.size, "NV index policy")?;
+                let mut public = Vec::new();
+                public.extend_from_slice(&p.nvIndex.to_be_bytes());
+                public.extend_from_slice(&p.nameAlg.to_be_bytes());
+                public.extend_from_slice(&p.attributes.to_be_bytes());
+                public.extend_from_slice(&p.authPolicy.size.to_be_bytes());
+                public.extend_from_slice(policy);
+                public.extend_from_slice(&p.dataSize.to_be_bytes());
+                Ok((name, public))
             });
             sys::Esys_Free(nvpub as *mut c_void);
             sys::Esys_Free(name as *mut c_void);
@@ -405,9 +419,11 @@ impl TpmTransport for TssTpm {
         self.spec.describe()
     }
     fn info(&mut self) -> Result<TpmInfo> {
+        let (nv_name, nv_public) = self.esys.nv_name(self.nv)?;
         Ok(TpmInfo {
             ak_pk_hex: hex::encode(self.esys.read_public_p256(self.ak)?),
-            nv_name_hex: hex::encode(self.esys.nv_name(self.nv)?),
+            nv_name_hex: hex::encode(nv_name),
+            nv_public_hex: hex::encode(nv_public),
             counter: self.esys.nv_read_counter(self.nv)?,
             transport: self.describe(),
         })

@@ -645,6 +645,14 @@ node's certificate was issued by another of Microsoft's intermediates: take it f
 machine whose TPM has no certified platform key — a laptop — there is no verdict: you pass
 `--tpm-provenance none` below and the record says so.)
 
+The tool also checks what KIND of objects it pins (issue #39). The certified key must be a TPM-bound, restricted
+ECDSA signing key: a key without `restricted` would sign a counter reading its holder made up (`AK_ATTRIBUTES`). The
+`tpm-info` file must carry the counter index's public area, and it must describe a counter of 8 bytes under the pinned
+Name: an ordinary index can be written backwards (`NV_INDEX_KIND`, `NV_INDEX_NAME`). A `tpm-info` file from a `signerd`
+older than this check has no public area and is refused: run `signerd tpm-info` again with the current build. You do
+nothing extra; a refusal here means the TPM objects on the server are not what `tpm-setup` creates — stop and
+investigate.
+
 Then `init` names the TPM — on the server with the identity, on your machine with your proof and verdict:
 
 ```sh
