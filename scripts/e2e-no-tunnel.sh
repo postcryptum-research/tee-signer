@@ -102,4 +102,24 @@ carry "$LAPTOP/unfreeze.msg" "$SERVER/unfreeze.msg"
 "$SD" submit --state-dir "$SERVER/state" --url http://127.0.0.1:7391 --file "$SERVER/unfreeze.msg" --out "$SERVER/unfreeze.result.json"
 "$SD" status --state-dir "$SERVER/state" --url http://127.0.0.1:7391 --out "$SERVER/status.json"
 python3 -c "import json;d=json.load(open('$SERVER/status.json'))['response'];assert d['frozen'] is False and d['boot_armed'] is True;print('  frozen', d['frozen'], 'boot_armed', d['boot_armed'], 'nonce', d['nonce'])"
+
+echo "== R14 by FILES: a wallet born bound to a TPM (the software stand-in) — the exact command pair of the FAQ: =="
+echo "==   signerd tpm-info --out F, then signerd init --tpm-info-file F (init refused its own file until 2026-12-06) =="
+kill $SDPID 2>/dev/null || true; wait $SDPID 2>/dev/null || true
+S2="$E/server2"; L2="$E/laptop2"; mkdir -p "$S2/state" "$L2"
+SIGNERD_TPM="software:$S2/tpm.json" "$SD" run --state-dir "$S2/state" --listen 127.0.0.1:7391 > "$S2/signerd.log" 2>&1 &
+SDPID=$!; sleep 1.5
+"$SD" tpm-info --state-dir "$S2/state" --url http://127.0.0.1:7391 --out "$S2/tpm-info.json"
+python3 -c "import json;d=json.load(open('$S2/tpm-info.json'));assert 'response' in d and 'ak_pk_hex' in d['response'], d;print('  tpm-info --out writes the answer under \"response\"')"
+openssl rand -hex 32 > "$L2/tpm-nonce.txt"; carry "$L2/tpm-nonce.txt" "$S2/tpm-nonce.txt"
+"$SD" tpm-certify --state-dir "$S2/state" --url http://127.0.0.1:7391 --nonce-file "$S2/tpm-nonce.txt" --out "$S2/tpm-proof.json"
+"$SD" init --state-dir "$S2/state" --url http://127.0.0.1:7391 --network regtest \
+  --owner-pk-file "$SERVER/owner.pub" --recovery-pk-file "$SERVER/recovery.pub" --tpm-info-file "$S2/tpm-info.json" --out "$S2/init-response.json"
+for f in tpm-info.json tpm-proof.json init-response.json; do carry "$S2/$f" "$L2/$f"; done
+"$OC" init --response "$L2/init-response.json" --network regtest --owner "$LAPTOP/owner.key" --recovery-pk-file "$LAPTOP/recovery.pub" --out "$L2/wallet.json" \
+  --tpm-info-file "$L2/tpm-info.json" --tpm-proof-file "$L2/tpm-proof.json" --tpm-proof-nonce-file "$L2/tpm-nonce.txt" --tpm-provenance none >/dev/null
+python3 -c "
+import json;r=json.load(open('$L2/wallet.json'));g=r['genesis'];i=json.load(open('$L2/tpm-info.json'))['response']
+assert g['ak_pk']==i['ak_pk_hex'] and g['nv_name']==i['nv_name_hex'] and g['counter_at_init']>=g['owner_read'], (g,i)
+print('  born bound by files: birth counter', g['counter_at_init'], '>= the owner read', g['owner_read'])"
 echo "e2e-no-tunnel: OK"
