@@ -35,7 +35,7 @@ Envelope v2 since R14 (canonical encoding, then sgx_seal_data, MRENCLAVE policy 
   genesis        Option<TpmAnchor>  R14: the TPM the wallet was born bound to at `init` and the birth counter
                         (frozen; a born-bound INSTALL is proven at birth + 1)
   state          bytes  signer_core::state::State::encode() — state encoding v4 since R15 (the window as a
-                        ring of N + 1 bucket sums; v1–v3 states decode, their window collapsed, re-seal v4)
+                        ring of N + 1 bucket sums); R16: a build decodes its own version only
   last_judged    Option<{ txid[32], seq u64 }>   the record the two-phase sign checks (§4)
 AAD = "tee-signer/envelope/v1" ‖ MRENCLAVE-policy marker
 ```

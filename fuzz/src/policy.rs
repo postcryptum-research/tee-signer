@@ -26,6 +26,8 @@ const H: u32 = 250_010; // the honest fixture state's best height (seeds.rs)
 const GAP: u32 = 100; // base mandate own_index_gap
 const COLD_GAP: u32 = 20; // the cold descriptor's gap in the base mandate
 
+use signer_core::state::State;
+
 fn secp() -> &'static Secp256k1<All> {
     static S: std::sync::OnceLock<Secp256k1<All>> = std::sync::OnceLock::new();
     S.get_or_init(Secp256k1::new)
@@ -712,6 +714,9 @@ struct JudgeSpec {
     fee_window: bool,
     op_return: bool,
     rate_uncapped: bool, // max_fee_rate = u64::MAX: "a rate cap too large to multiply is no cap at all"
+    // REQ-r16 §1: labels with usage in the window that are not the mandate's (left by tightenings): 64 = the list is
+    // full, 63 = one more fits
+    old_usage: usize,
     scale: u8,
 }
 
@@ -730,6 +735,11 @@ fn parse_judge(data: &[u8]) -> Option<(JudgeSpec, Spec)> {
         fee_window: f & 64 != 0,
         op_return: f & 128 != 0,
         rate_uncapped: data[6] & 8 != 0,
+        old_usage: match data[6] & 0x30 {
+            0x10 => 64,
+            0x20 => 63,
+            _ => 0,
+        },
         witness: match data[1] % 9 {
             0 => WitnessKind::None,
             1 => WitnessKind::Fresh,
@@ -818,6 +828,15 @@ pub fn judge_target(data: &[u8]) {
     split(frac(m.destinations.unlisted.max_per_window), &mut s.window.unlisted);
     split(frac(m.limits.max_fee_per_window.unwrap_or(0)), &mut s.window.fees);
     window_expiry_oracle(&s);
+    let ring = s.window.ring_len();
+    s.window.trusted = (0..js.old_usage)
+        .map(|i| {
+            let mut r = vec![0u64; ring];
+            r[last] = 1;
+            (format!("old-{i:02}"), r)
+        })
+        .collect();
+    assert!(State::decode(&s.encode()).is_ok(), "harness: the knobbed state must decode");
     // the witness token
     let token = |tip_height: u32, tip_hash: [u8; 32], last_seen_seq: u64, signer: &fixtures::P256Key, eid: [u8; 32]| {
         let mut t =
@@ -1029,7 +1048,18 @@ pub fn judge_target(data: &[u8]) {
             want.push("FEE_WINDOW");
         }
     }
+    // REQ-r16 §1 (issue #40): the usage list never grows past the bound the decode enforces (64, from the REQ, not from
+    // the enclave's constant) — a label with no usage yet that would be the 65th is refused and not charged
+    let mut usage_len = w.trusted.len();
     for (label, v_) in &trusted {
+        // `trusted_sum` reads 0 for a label with no entry: presence is the list's, not the sum's
+        if !w.trusted.iter().any(|(l, _)| l == label) {
+            if usage_len >= 64 {
+                want.push("TRUSTED_USAGE_FULL");
+                continue;
+            }
+            usage_len += 1;
+        }
         let already = w.trusted_sum(label).unwrap_or(u64::MAX);
         if let Some(d) = m.destinations.trusted.iter().find(|d| &d.label == label) {
             if already + *v_ > d.max_per_window {
@@ -1049,6 +1079,12 @@ pub fn judge_target(data: &[u8]) {
             assert!(
                 want.is_empty(),
                 "F8: ACCEPTED although the rules refuse: {want:?} (fee {fee}, net {net_outflow}, unlisted {unlisted})"
+            );
+            // REQ-r16 §1: every state the judge step returns is one the enclave can open again
+            assert_eq!(
+                State::decode(&state.encode()).as_ref(),
+                Ok(state),
+                "F8-R16: an accepted state does not round-trip through encode/decode"
             );
             // the charge: exactly the amounts, never a decrease; seq + 1; the bound raised
             assert_eq!(state.window.outflow_sum(), Some(w_outflow), "F8: window outflow charge");

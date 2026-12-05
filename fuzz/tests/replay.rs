@@ -126,6 +126,9 @@ fn honest_objects_pass_their_targets() {
         targets::mandate_decode(&m.encode());
     }
     targets::state_decode(&h.state.encode());
+    let mut older = h.state.encode();
+    older[0] = 3; // REQ-r16 §2: the same body as version 3 is refused, never decoded
+    targets::state_decode(&older);
     targets::receipt_decode(&h.receipt.encode());
     for input in tpm_seeds() {
         targets::tpm_attest(&input);
@@ -664,7 +667,10 @@ fn judge_seeds() -> Vec<Vec<u8>> {
         j(0, 0, 0, 0, 0, 0, 0, opret), // OP_RETURN under rule None: classify refuses, judge never runs
         j(0, 0, 0, 0, 0, 0, 8, midfee.clone()), // fee 50 000 with max_fee_rate = u64::MAX: no FEE_RATE; FEE_ABS (100k) does not bind → accept
         j(0, 0, 0, 0, 0, 0, 0, midfee),         // the same fee under the 100 sat/vB cap → FEE_RATE
-        j(0, 0, 0, 0, 0, 0, 7, cold_big), // cold 60M with caps /128: CAP_TRUSTED_TX, CAP_TRUSTED_WINDOW (+ CAP_TX, CAP_WINDOW)
+        j(0, 0, 0, 0, 0, 0, 7, cold_big.clone()), // cold 60M with caps /128: CAP_TRUSTED_TX, CAP_TRUSTED_WINDOW (+ CAP_TX, CAP_WINDOW)
+        j(0, 0, 0, 0, 0, 0, 0, cold_big.clone()), // cold 60M under the full caps → accept (the baseline of the next two)
+        j(0, 0, 0, 0, 0, 0, 0x10, cold_big.clone()), // REQ-r16: 64 other labels hold usage → TRUSTED_USAGE_FULL, no charge
+        j(0, 0, 0, 0, 0, 0, 0x20, cold_big),         // 63 other labels → accept; the 64-entry state round-trips
     ]
 }
 
@@ -1240,6 +1246,10 @@ fn write_seeds() {
     }
     put("mandate_decode", "negative-invalid-too-many-trusted", &m.encode());
     put("state_decode", "negative-trailing-byte", &with_tail(&h.state.encode()));
+    // REQ-r16 §2: this build's state body under an older version number — refused (a build decodes its own version only)
+    let mut older = h.state.encode();
+    older[0] = 3;
+    put("state_decode", "negative-version-3", &older);
     put("receipt_decode", "negative-trailing-byte", &with_tail(&h.receipt.encode()));
     for (name, m, _) in &h.messages {
         put("message_decode", &format!("negative-trailing-{name}"), &with_tail(&m.encode()));

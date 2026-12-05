@@ -159,6 +159,10 @@ case_ "R15: a window-length change does not collapse the ring (old buckets read 
   core/src/state.rs 's/^        if self\.window\.bucket != bucket \|\| self\.window\.ring_len\(\) != ring \{$/        if false \&\& (self.window.bucket != bucket || self.window.ring_len() != ring) {/' 'if false && (self.window.bucket'
 case_ "R15: the judge sums only the head bucket, not the ring (the tumbling burst back)" \
   core/src/judge.rs 's/let w_outflow = add\(w\.outflow_sum\(\)\.ok_or_else\(overflow\)\?, net_outflow\)/let w_outflow = add(w.outflow[w.head_slot()], net_outflow)/' 'let w_outflow = add(w.outflow[w.head_slot()], net_outflow)'
+case_ "R16 (issue #40): the usage list is not bounded at judge time (a 65th label sealed; the state stops decoding)" \
+  core/src/judge.rs 's/^            if w_trusted\.len\(\) >= crate::state::MAX_TRUSTED_USAGE \{$/            if false \&\& w_trusted.len() >= crate::state::MAX_TRUSTED_USAGE {/' 'if false && w_trusted.len() >= crate::state::MAX_TRUSTED_USAGE {'
+case_ "R16 (issue #41): a state of an older version number is decoded" \
+  core/src/state.rs 's/^        if version != STATE_VERSION_WINDOW \{$/        if version != STATE_VERSION_WINDOW \&\& version != 3 {/' 'if version != STATE_VERSION_WINDOW && version != 3 {'
 
 
 echo "== core/ and enclave/rcore/src/ restored: $([ -z "$(git status --porcelain core/ enclave/rcore/src/)" ] && echo clean || echo 'DIRTY — check git status')"

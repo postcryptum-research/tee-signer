@@ -6,7 +6,7 @@ mod common;
 use common::*;
 use signer_core::reason::Refusal;
 use signer_core::receipt::{Receipt, RECEIPT_VERSION_1};
-use signer_core::state::{State, STATE_VERSION, STATE_VERSION_OPS, STATE_VERSION_TPM, STATE_VERSION_WINDOW};
+use signer_core::state::{State, STATE_VERSION_WINDOW};
 use signer_core::update::Message;
 
 const H: u32 = 100_000;
@@ -143,10 +143,11 @@ fn policy_digest_moves_with_every_named_field_and_no_other() {
     assert_eq!(t.policy_digest(), p, "chain, window, counts and the own-index bound are not policy");
 }
 
-/// §2.6 + REQ-r15: the current version (4) round-trips `ops`, the TPM anchor as an option and the window ring; a
-/// version-3, -2 or -1 blob decodes (`ops = 0` before 3; its tumbling window collapsed into the head) and re-seals as 4.
+/// §2.6 + REQ-r15: the current version (4) round-trips `ops`, the TPM anchor as an option and the window ring.
+/// REQ-r16 §2 (issue #41): a build decodes its own version only — a well-formed version-3, -2 or -1 blob is refused,
+/// and so is the current body under any other version number.
 #[test]
-fn state_encoding_roundtrips_and_old_versions_decode() {
+fn state_encoding_roundtrips_and_other_versions_are_refused() {
     let (w, cold, k) = fx();
     let mut s = init_state(base_mandate(&w, &cold), &k, H);
     s.ops = 17;
@@ -183,18 +184,18 @@ fn state_encoding_roundtrips_and_old_versions_decode() {
         b
     };
     let anchor_and_ops = &v4[w_end.checked_add(16).unwrap()..];
-    let d3 = State::decode(&body(STATE_VERSION_OPS, anchor_and_ops)).expect("a version-3 blob decodes");
-    assert_eq!((d3.ops, d3.tpm.clone()), (17, s.tpm.clone()));
-    assert_eq!(d3.window.outflow_sum(), Some(777), "the tumbling sum carried into the head");
+    assert!(State::decode(&body(3, anchor_and_ops)).is_err(), "a well-formed version-3 blob is refused");
     let mut v2_tail = s.tpm.as_ref().unwrap().ak_pk.to_vec();
     v2_tail.extend_from_slice(&nv);
     v2_tail.extend_from_slice(&3u64.to_le_bytes());
-    let d2 = State::decode(&body(STATE_VERSION_TPM, &v2_tail)).expect("a version-2 blob decodes");
-    assert_eq!(d2.ops, 0, "no operation count before REQ-r12");
-    assert_eq!(d2.tpm, s.tpm);
-    let d1 = State::decode(&body(STATE_VERSION, &[])).expect("a version-1 blob decodes");
-    assert_eq!((d1.ops, d1.tpm.clone()), (0, None));
-    assert_eq!(u16::from_le_bytes([d1.encode()[0], d1.encode()[1]]), STATE_VERSION_WINDOW, "re-seals as version 4");
+    assert!(State::decode(&body(2, &v2_tail)).is_err(), "a well-formed version-2 blob is refused");
+    assert!(State::decode(&body(1, &[])).is_err(), "a well-formed version-1 blob is refused");
+    // the current body under every other version number
+    for version in [0u16, 1, 2, 3, 5, u16::MAX] {
+        let mut b = v4.clone();
+        b[..2].copy_from_slice(&version.to_le_bytes());
+        assert!(State::decode(&b).is_err(), "version {version} is refused");
+    }
 }
 
 /// `bump_ops` is checked: the count never wraps or saturates — a seal at the limit is refused by the shell.

@@ -45,6 +45,9 @@ pub enum Reason {
     CapTrustedTx(String),
     /// A trusted destination's `maxPerWindow` would be exceeded (label).
     CapTrustedWindow(String),
+    /// REQ-r16 (issue #40): the payment names a trusted label with no usage yet while the usage list already holds
+    /// the maximum (labels removed by a tightening keep their usage until it leaves the window).
+    TrustedUsageFull,
     /// Fee exceeds `limits.maxFeeAbs`.
     FeeAbs,
     /// Fee exceeds `limits.maxFeeRate` × upper-bound vsize.
@@ -186,6 +189,7 @@ impl Reason {
             Reason::CapUnlistedWindow => "CAP_UNLISTED_WINDOW",
             Reason::CapTrustedTx(_) => "CAP_TRUSTED_TX",
             Reason::CapTrustedWindow(_) => "CAP_TRUSTED_WINDOW",
+            Reason::TrustedUsageFull => "TRUSTED_USAGE_FULL",
             Reason::FeeAbs => "FEE_ABS",
             Reason::FeeRate => "FEE_RATE",
             Reason::FeeWindow => "FEE_WINDOW",

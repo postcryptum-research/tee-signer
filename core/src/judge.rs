@@ -320,13 +320,17 @@ fn judge_checks(
     let mut w_trusted = w.trusted.clone();
     for (label, v) in &trusted {
         let d = m.destinations.trusted.iter().find(|d| &d.label == label);
-        let entry = match w_trusted.iter_mut().find(|(l, _)| l == label) {
-            Some(e) => e,
-            None => {
-                w_trusted.push((label.clone(), alloc::vec![0; ring]));
-                w_trusted.last_mut().expect("just pushed")
+        // REQ-r16 §1 (issue #40): the usage list is bounded where it grows, by the bound the decode enforces — the
+        // live length at every push. A label that would be the 65th is refused and not charged: a state the judge
+        // returns always decodes. It heals as the usage of labels no longer in the mandate expires.
+        if !w_trusted.iter().any(|(l, _)| l == label) {
+            if w_trusted.len() >= crate::state::MAX_TRUSTED_USAGE {
+                reasons.push(Reason::TrustedUsageFull);
+                continue;
             }
-        };
+            w_trusted.push((label.clone(), alloc::vec![0; ring]));
+        }
+        let entry = w_trusted.iter_mut().find(|(l, _)| l == label).ok_or_else(overflow)?;
         let slot = entry.1.get_mut(head).ok_or_else(overflow)?;
         *slot = add(*slot, *v).map_err(|r| (r, false))?;
         let total = crate::state::ring_sum(&entry.1).ok_or_else(overflow)?;

@@ -216,12 +216,6 @@ fn encode_env(e: &Env) -> Vec<u8> {
     enc.finish()
 }
 
-fn decode_env(b: &[u8]) -> Option<Env> {
-    decode_env_versioned(b).map(|(e, _)| e)
-}
-
-/// The envelope and whether its state was sealed under an encoding version before REQ-r12 (such a state decodes
-/// with `ops = 0` and re-seals as version 3 — the one accepted non-canonical input, by design §2.6).
 fn decode_env_versioned(b: &[u8]) -> Option<(Env, Option<u16>)> {
     let mut d = Dec::new(b);
     if d.u16().ok()? != ENVELOPE_VERSION {
@@ -296,18 +290,10 @@ pub fn open_env(sealed: &[u8]) -> Option<Env> {
         return None;
     }
     let (env, old_state) = decode_env_versioned(&plain)?;
-    if let Some(v) = old_state {
-        // REQ-r12 §2.6, REQ-r15 Q3: a pre-R15 state re-seals as version 4 — the re-encoding is a different, canonical
-        // plaintext of the same envelope; a pre-R12 one decodes with ops = 0
-        let re = encode_env(&env);
-        assert_eq!(decode_env(&re).as_ref(), Some(&env), "F10: the v4 re-encoding of an old-state envelope differs");
-        if v != signer_core::state::STATE_VERSION_OPS {
-            assert!(env.state.as_ref().is_none_or(|s| s.ops == 0), "F10: a pre-R12 state decoded with ops != 0");
-        }
-    } else {
-        // C-R10-2 on the envelope: whatever the enclave accepts as its own blob re-encodes to the same plaintext
-        assert_eq!(encode_env(&env), plain, "F10: an accepted envelope is not canonical (C-R10-2)");
-    }
+    // REQ-r16 §2: an envelope whose state is of another version is not opened at all
+    assert!(old_state.is_none(), "R16: an envelope with a version-{old_state:?} state was opened");
+    // C-R10-2 on the envelope: whatever the enclave accepts as its own blob re-encodes to the same plaintext
+    assert_eq!(encode_env(&env), plain, "F10: an accepted envelope is not canonical (C-R10-2)");
     Some(env)
 }
 
