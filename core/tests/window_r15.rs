@@ -94,6 +94,43 @@ fn the_expiry_edge_for_every_capped_sum() {
     );
 }
 
+/// REQ-r16 §3 (issue #41): the budget a spend used returns `N·b + 1 … (N + 1)·b` blocks after it — both ends, for a
+/// window the bucket divides (`W = 144`: 145 … 156) and one it does not (`W = 133`, the same `b = 12`, `N = 12`:
+/// 145 … 156, that is `W + 12 … W + 23`). The refusal one block before each end, the acceptance at it.
+#[test]
+fn the_reaccept_delay_at_both_ends_for_w_144_and_w_133() {
+    let (w, cold, k) = (wallet(0x01), wallet(0x02), keys());
+    let p = payout(&w, foreign_spk(1), 100_000, 2_000);
+    for window in [144u32, 133] {
+        let mut m = base_mandate(&w, &cold);
+        m.limits.window_blocks = window;
+        m.limits.window_max_outflow = 1_000_000;
+        assert!(m.validate().is_ok());
+        assert_eq!(window_geometry(window), (12, 13), "W = {window}: b = 12, a ring of N + 1 = 13");
+        let (b, n) = (12u32, 12u32);
+        let base = init_state(m, &k, 250_000);
+        let o = base.window.origin;
+        // the spend in the LAST block of bucket 5 returns soonest (N·b + 1), in the FIRST block latest ((N + 1)·b)
+        for (h, delay) in [(o + 5 * b + b - 1, n * b + 1), (o + 5 * b, (n + 1) * b)] {
+            let mut s = base.clone();
+            set_best(&mut s, h);
+            s.roll_window();
+            spend_in_head(&mut s, 1_000_000, 0, 0);
+            let mut t = s.clone();
+            set_best(&mut t, h + delay - 1);
+            assert_eq!(
+                verdict(&t, &w, &p).unwrap_err(),
+                vec![Reason::CapWindow],
+                "W = {window}: {} blocks after the spend it still counts",
+                delay - 1
+            );
+            let mut t = s.clone();
+            set_best(&mut t, h + delay);
+            assert!(verdict(&t, &w, &p).is_ok(), "W = {window}: accepted again {delay} blocks after the spend");
+        }
+    }
+}
+
 #[test]
 fn a_partial_budget_slides_bucket_by_bucket() {
     let (w, cold, k) = (wallet(0x01), wallet(0x02), keys());
