@@ -652,7 +652,9 @@ ECDSA signing key: a key without `restricted` would sign a counter reading its h
 Name: an ordinary index can be written backwards (`NV_INDEX_KIND`, `NV_INDEX_NAME`). A `tpm-info` file from a `signerd`
 older than this check has no public area and is refused: run `signerd tpm-info` again with the current build. You do
 nothing extra; a refusal here means the TPM objects on the server are not what `tpm-setup` creates — stop and
-investigate.
+investigate. One rule if you ever give `anchor` your own two files (`--ak-pk-file`, `--nv-name-file`) instead of the
+`tpm-info` file: that path does not see the index's public area, so the Name in your file must come from a `tpm-info`
+file this tool has already accepted, never from a value copied by hand from the server.
 
 Then `init` names the TPM — on the server with the identity, on your machine with your proof and verdict:
 
