@@ -40,8 +40,6 @@ documented flow must say so.
 sha256 `0b684991d3ba0a0fe3f2e3c7d79032c9ab3275d611403edef5c62be9942bf472`: reproduced by the auditor from a fresh
 clone, a signing key of their own, their own image tag, `NO_CACHE=1`; the measurement read from their own
 `sigstruct.dump`. The #40 guard vectors, the §2 version refusals, the 51 re-issued vectors and the window vectors are
-green in the auditor's clone. **The auditor's note on scope:** the rebuild ran on the same machine and Docker daemon
-as the dev's builds — an independent reproduction of the pinned recipe, not a check against a compromised build host;
-a rebuild on a physically separate machine would add that, offered to the owner as an option, not raised as a blocker.
+green in the auditor's clone. **Scope, as corrected the same day:** the auditor first noted that the rebuild shared the dev's machine and Docker daemon; the dev checked where each build ran — the dev's on the project's build box (over SSH), the auditor's on the owner's laptop (its clone and image are there) — so the build host is not shared. What is shared is stated in `docs/REPRODUCIBLE-BUILD.md`'s topology note: the laptop is also where the dev's session runs, and both builds use the same pinned base image and package snapshot. The auditor also asked that the earlier rows' "unrelated machine" not overstate; the same note now defines it for every row.
 Downstream gates unchanged: the ceremony signing is the owner's; the T2 image diff goes to the auditor; nothing loads
 on the node before that review and the owner's direct go.
