@@ -632,17 +632,26 @@ docker exec tee-btcpay-tee-signer-1 signerd tpm-certify --state-dir /var/lib/sig
 # server (Azure vTPM): the platform's certified key vouches for YOUR attestation key → carry ak-evidence.json back
 docker exec tee-btcpay-tee-signer-1 signerd tpm-certify-ak --ak-handle 0x81000200 --nv-index 0x01800200 --nonce-file /exchange/ak-nonce.txt --out /exchange/ak-evidence.json
 # your machine: verify that evidence against Microsoft's root (downloaded from Microsoft, not from the server)
-./owner-cli tpm-verify-ak --evidence-file ~/tee-owner/exchange/ak-evidence.json --nonce-file ~/tee-owner/exchange/ak-nonce.txt --tpm-info-file ~/tee-owner/exchange/tpm-info.json --root-file ~/tee-owner/azure-vtpm-root.crt --chain-file owner/owner-cli/tests/data/azure-vtpm-global-ca-03.pem --out ~/tee-owner/exchange/ak-verdict.json
+./owner-cli tpm-verify-ak --evidence-file ~/tee-owner/exchange/ak-evidence.json --nonce-file ~/tee-owner/exchange/ak-nonce.txt --tpm-info-file ~/tee-owner/exchange/tpm-info.json --root-file ~/tee-owner/azure-vtpm-root.crt --chain-file <intermediate.pem> [--chain-file <next.pem>] --out ~/tee-owner/exchange/ak-verdict.json
 ```
 
 (Use your own handles in `tpm-certify-ak`, the ones of `TEE_TPM_SPEC`. The root is Microsoft's "Azure Virtual
 TPM Root Certificate Authority 2023": download it yourself from
 `https://www.microsoft.com/pkiops/certs/Azure%20Virtual%20TPM%20Root%20Certificate%20Authority%202023.crt` into
 `~/tee-owner/azure-vtpm-root.crt`. Its SHA-256 is compiled into `owner-cli` (`e6c596b1…efb00e95`, verified
-independently by the auditor), so a different file is refused — you type no fingerprint. The intermediate "Global Virtual
-TPM CA - 03" is published only inside Microsoft's Trusted Launch FAQ; the repository carries that public copy:
-`--chain-file owner/owner-cli/tests/data/azure-vtpm-global-ca-03.pem`. If the tool answers `no issuer given for …`, your
-node's certificate was issued by another of Microsoft's intermediates: take it from the same FAQ page. On a
+independently by the auditor), so a different file is refused — you type no fingerprint. **The intermediates** between
+your node's certificate and that root differ from region to region and Microsoft rotates them, so the tool does not
+name one: you pass whichever your node's certificate needs with `--chain-file` (repeatable). Only the root is pinned;
+an intermediate is never trusted on its own — each one is checked by signature up to the pinned root, so a wrong or
+missing file can only make the tool refuse (`AK_CERT_CHAIN: no issuer given for …`), never accept. Where they come
+from: every certificate names the address of its issuer (the "CA Issuers" line of
+`openssl x509 -inform DER -in <cert> -noout -text`; the node's own certificate is the `ak_cert_der_hex` field of
+`ak-evidence.json`). Download that file from Microsoft, look at its issuer in turn, and stop when the issuer is the
+root. The project's node (Azure North Europe, read 2026-12-06) needs two: "Azure Cloud Virtual TPM CA - 16" and above it
+"Azure Cloud Virtual TPM CA 2025"; the repository carries both public copies —
+`--chain-file owner/owner-cli/tests/data/azure-cloud-vtpm-ca-16.pem --chain-file owner/owner-cli/tests/data/azure-cloud-vtpm-ca-2025.pem`
+— next to "Global Virtual TPM CA - 03" from Microsoft's Trusted Launch FAQ (`azure-vtpm-global-ca-03.pem`), which other
+nodes use. On a
 machine whose TPM has no certified platform key — a laptop — there is no verdict: you pass
 `--tpm-provenance none` below and the record says so.)
 

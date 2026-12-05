@@ -475,6 +475,40 @@ mod real_azure_chain {
         let bad = Certificate::from_der(&der).unwrap();
         assert!(build_chain(&bad, &[], &root, NOW).unwrap_err().to_string().contains("does not verify"));
     }
+
+    /// The intermediates of the project's own node, read on 2026-12-06 (the first real `tpm-certify-ak`): its AK
+    /// certificate is issued by "Azure Cloud Virtual TPM CA - 16" (RSA-4096, sha512WithRSA, pathLen 0), itself issued by
+    /// "Azure Cloud Virtual TPM CA 2025" (RSA-4096, sha384WithRSA, pathLen 1) under the same pinned root — not by CA-03.
+    /// Both were fetched from the URLs the certificates name (Authority Information Access). The node's own
+    /// certificate is not in the repository (its subject is the VM's id), so this test walks CA-16 → CA-2025 → root:
+    /// the sha512 link, a pool that must be searched, and the refusal when the middle certificate is not supplied.
+    #[test]
+    fn the_nodes_intermediates_ca_16_and_ca_2025_verify_to_the_pinned_root() {
+        const CA16: &[u8] = include_bytes!("../tests/data/azure-cloud-vtpm-ca-16.pem");
+        const CA2025: &[u8] = include_bytes!("../tests/data/azure-cloud-vtpm-ca-2025.pem");
+        const NOW_2026: u64 = 1_796_515_200; // 2026-12-06, inside both validities
+        let (root, ca16, ca2025) = (cert(ROOT), cert(CA16), cert(CA2025));
+        let names = build_chain(&ca16, &[cert(ICA03), ca2025.clone()], &root, NOW_2026).unwrap();
+        assert_eq!(names.len(), 3, "{names:?}");
+        assert!(
+            names[0].contains("Azure Cloud Virtual TPM CA - 16")
+                && names[1].contains("Azure Cloud Virtual TPM CA 2025")
+                && names[2].contains("Azure Virtual TPM Root"),
+            "{names:?}"
+        );
+        // without its issuer, or with only another of Microsoft's intermediates, the walk does not reach the root
+        assert!(build_chain(&ca16, &[], &root, NOW_2026).unwrap_err().to_string().starts_with("AK_CERT_CHAIN"));
+        assert!(build_chain(&ca16, &[cert(ICA03)], &root, NOW_2026)
+            .unwrap_err()
+            .to_string()
+            .starts_with("AK_CERT_CHAIN"));
+        // one bit of the sha512-signed certificate flipped: refused
+        let mut der = ca16.to_der().unwrap();
+        let i = der.len().checked_sub(10).unwrap();
+        der[i] ^= 1;
+        let bad = Certificate::from_der(&der).unwrap();
+        assert!(build_chain(&bad, &[ca2025], &root, NOW_2026).unwrap_err().to_string().starts_with("AK_CERT_CHAIN"));
+    }
 }
 
 #[cfg(test)]

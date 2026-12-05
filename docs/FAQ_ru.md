@@ -640,17 +640,26 @@ docker exec tee-btcpay-tee-signer-1 signerd tpm-certify --state-dir /var/lib/sig
 # сервер (Azure vTPM): сертифицированный ключ платформы ручается за ВАШ ключ аттестации → перенесите ak-evidence.json обратно
 docker exec tee-btcpay-tee-signer-1 signerd tpm-certify-ak --ak-handle 0x81000200 --nv-index 0x01800200 --nonce-file /exchange/ak-nonce.txt --out /exchange/ak-evidence.json
 # ваша машина: проверьте это против корня Microsoft (скачанного у Microsoft, не с сервера)
-./owner-cli tpm-verify-ak --evidence-file ~/tee-owner/exchange/ak-evidence.json --nonce-file ~/tee-owner/exchange/ak-nonce.txt --tpm-info-file ~/tee-owner/exchange/tpm-info.json --root-file ~/tee-owner/azure-vtpm-root.crt --chain-file owner/owner-cli/tests/data/azure-vtpm-global-ca-03.pem --out ~/tee-owner/exchange/ak-verdict.json
+./owner-cli tpm-verify-ak --evidence-file ~/tee-owner/exchange/ak-evidence.json --nonce-file ~/tee-owner/exchange/ak-nonce.txt --tpm-info-file ~/tee-owner/exchange/tpm-info.json --root-file ~/tee-owner/azure-vtpm-root.crt --chain-file <intermediate.pem> [--chain-file <next.pem>] --out ~/tee-owner/exchange/ak-verdict.json
 ```
 
 (В `tpm-certify-ak` укажите свои хэндлы — те, что в `TEE_TPM_SPEC`. Корень — сертификат Microsoft «Azure
 Virtual TPM Root Certificate Authority 2023»: скачайте его сами с
 `https://www.microsoft.com/pkiops/certs/Azure%20Virtual%20TPM%20Root%20Certificate%20Authority%202023.crt` в
 `~/tee-owner/azure-vtpm-root.crt`. Его SHA-256 вшит в `owner-cli` (`e6c596b1…efb00e95`, аудитор проверил его
-независимо), поэтому другой файл будет отклонён — отпечаток вводить не нужно. Промежуточный сертификат «Global Virtual
-TPM CA - 03» Microsoft публикует только на странице Trusted Launch FAQ; в репозитории лежит эта публичная копия:
-`--chain-file owner/owner-cli/tests/data/azure-vtpm-global-ca-03.pem`. Если инструмент отвечает `no issuer given for …`,
-сертификат вашего узла выпущен другим промежуточным центром Microsoft — возьмите его с той же страницы. На машине, у TPM которой нет
+независимо), поэтому другой файл будет отклонён — отпечаток вводить не нужно. **Промежуточные сертификаты** между
+сертификатом вашего узла и этим корнем зависят от региона, и Microsoft их меняет, поэтому инструмент не называет
+ни одного: вы передаёте те, что нужны сертификату вашего узла, через `--chain-file` (можно несколько раз). Закреплён
+только корень; промежуточному сертификату инструмент сам по себе не доверяет — каждый проверяется по подписи вплоть до
+закреплённого корня, так что неверный или недостающий файл приводит только к отказу
+(`AK_CERT_CHAIN: no issuer given for …`), но не к принятию. Откуда их взять: каждый сертификат называет адрес
+своего издателя (строка «CA Issuers» в выводе `openssl x509 -inform DER -in <cert> -noout -text`; сертификат самого
+узла — поле `ak_cert_der_hex` файла `ak-evidence.json`). Скачайте этот файл у Microsoft, посмотрите его издателя и
+так далее, пока издателем не окажется корень. Узлу проекта (Azure North Europe, прочитано 2026-12-06) нужны два:
+«Azure Cloud Virtual TPM CA - 16» и над ним «Azure Cloud Virtual TPM CA 2025»; в репозитории лежат обе публичные копии —
+`--chain-file owner/owner-cli/tests/data/azure-cloud-vtpm-ca-16.pem --chain-file owner/owner-cli/tests/data/azure-cloud-vtpm-ca-2025.pem`
+— рядом с «Global Virtual TPM CA - 03» со страницы Microsoft Trusted Launch FAQ (`azure-vtpm-global-ca-03.pem`),
+которым пользуются другие узлы. На машине, у TPM которой нет
 сертифицированного ключа платформы (ноутбук), заключения нет: ниже вы передаёте `--tpm-provenance none`,
 и запись кошелька это фиксирует.)
 
