@@ -22,6 +22,7 @@ state version does not move; no message's wire format changes; no reason is adde
 | **F7** | `sign.rs`: `sign_one` signs one input; the derived `Xpriv` is erased after it on every path (`erase_xpriv`, moved from the shell to `core`) | read |
 | **F8** | `bip39.rs`: the bit buffer and each 11-bit index are zeroized | read |
 | info | `SealedWith.extra` present → refused by APPLY (`POLICY_INVALID`), HEADERS (`HEADER_INVALID`), SIGN (`PSBT_PARSE`); `identity_sign`/`identity_pk` erase the `SecretKey` they build; `bump_tpm` is `checked_add` and the seal refuses `OVERFLOW`; a header batch that leaves `chain` unchanged returns no blob (`accepted = 0` with an empty `sealed`, or the bare refusal) | `reaudit_1206_f1_*` (the third-field and the no-blob legs) |
+| info, host | `OUT_TOO_SMALL`: the comment on the status said the host retries; it does not. The comment now says what happens — the call changed nothing, `signerd` reports an error. No retry is added: a response above the fixed 2 MiB buffer is not reachable with a valid state, and the failure is closed (comment only, `enclave/rcore/src/lib.rs`) | read |
 | kept | `Receipt::decode` (both versions) and `verify_p256` (high-S) carry the reason at the site (ruling 3) | read |
 
 **The smallest cap (asked in the RESP).** A cap of `0` is valid for a trusted entry: `h1_zero_caps_stop_a_destination_at_once`
