@@ -9,6 +9,7 @@
 #      whose wallet is not the signer's is refused by name before any PSBT is built (C-R3-4).
 #   gates.sh setup   admin, API key, store, COLD wallet, plugin settings + processor, gates (a) and (b)
 #   gates.sh run     gates (c) and (d) — needs the stack synced and the wallet's coins indexed
+#   SKIP_FREEZE=1 gates.sh run   the same without (d.2)/(d.2b), which leave the signer frozen for the owner to unfreeze
 set -euo pipefail
 PHASE=${1:-all}
 BT=${BTCPAY_URL:-http://127.0.0.1:7392}
@@ -136,6 +137,8 @@ echo "$BLOBBIG" | grep -q '"ErrorCount": *[1-9]' && pass "ErrorCount advanced fo
 SEQB=$(curl -s -H "Authorization: Bearer $SIGNER_TOKEN" http://127.0.0.1:7390/v1/status | j "d['seq']"); [ "$SEQB" = "$SEQ" ] && pass "no signature for the refused batch (seq $SEQB)" || fail "seq moved on a refusal: $SEQ -> $SEQB"
 curl -s -o /dev/null -w "  poison payout cancelled: [%{http_code}]\n" "${H[@]}" -X DELETE "$BT/api/v1/stores/$STORE/payouts/$POBIG"
 
+# SKIP_FREEZE=1 leaves the two freeze gates out: they end with the signer FROZEN, and only the owner key unfreezes it
+if [ "${SKIP_FREEZE:-0}" != 1 ]; then
 echo "== gate (d.2): a frozen signer refuses, charges nothing, the payout waits"
 curl -s -X POST -H "Authorization: Bearer $SIGNER_TOKEN" http://127.0.0.1:7390/v1/freeze >/dev/null
 PAYEE2=$(throwaway_addr)
@@ -153,6 +156,8 @@ docker logs --since 3m generated_btcpayserver_1 2>&1 | grep -q "FROZEN (transien
 BLOB2=$(docker exec generated_postgres_1 psql -U postgres -d btcpayserversignet -tAc "select \"Blob\"::text from \"Payouts\" where \"Id\"='$PO2'")
 echo "$BLOB2" | grep -q "DisabledProcessors" && fail "processor disabled for a transient refusal: $BLOB2" || pass "no DisabledProcessors after repeated FROZEN refusals"
 echo "$BLOB2" | grep -q '"ErrorCount": *[1-9]' && fail "ErrorCount advanced on a transient refusal: $BLOB2" || pass "ErrorCount not advanced by a transient refusal"
+
+else echo "== gates (d.2), (d.2b) SKIPPED (SKIP_FREEZE=1): the signer is not frozen by this run"; fi
 
 echo "== gate (d.3): a store whose wallet is not the signer's is refused by the plugin before any PSBT (C-R3-4)"
 foreign_tpub() { python3 - <<'PY'
@@ -181,11 +186,19 @@ docker logs --since 1m generated_btcpayserver_1 2>&1 | grep -q "does not match t
 curl -s -o /dev/null -w "  store wallet restored: [%{http_code}]\n" "${H[@]}" -X PUT "$BT/api/v1/stores/$STORE/payment-methods/BTC-CHAIN" -d "{\"enabled\":true,\"config\":\"[$FP/84'/1'/0']$ORIG\"}"
 M2=$(curl -s "${H[@]}" "$BT/plugins/teesigner/api/$STORE/status" | j "d['xpubMatches']"); [ "$M2" = "True" ] && pass "xpubMatches=true again with the enclave's wallet" || fail "xpubMatches=$M2 after the restore"
 
+echo "== gate (d.4): the signerd URL of a store is one the server's operator allows (the re-audit of 2026-12-06, F5)"
+put_url() { curl -s -o /dev/null -w "%{http_code}" "${H[@]}" -X PUT "$BT/plugins/teesigner/api/$STORE/settings" -d "{\"signerdUrl\":\"$1\",\"token\":\"$SIGNER_TOKEN\",\"minConfirmations\":0,\"fallbackFeeRateSatVb\":5}"; }
+for U in "http://169.254.169.254/latest/meta-data/" "http://bitcoind:43782" "http://127.0.0.1:5432" "http://tee-signer:7391" "http://tee-signer:7390/v1/status" "http://user:pw@tee-signer:7390" "file:///etc/passwd"; do
+  C=$(put_url "$U"); [ "$C" = "422" ] && pass "refused [$C]: $U" || fail "settings accepted $U [$C]"
+done
+E=$(curl -s "${H[@]}" "$BT/plugins/teesigner/api/$STORE/status" | j "(d.get('enclave') or {}).get('xpub') is not None and d.get('error') is None"); [ "$E" = "True" ] && pass "the stored URL is untouched by the refused ones: the status still reads the signer" || fail "status after the refused URLs: $E"
+C=$(put_url "http://tee-signer:7390"); [ "$C" = "200" ] && pass "the sidecar's URL is accepted [$C]" || fail "the sidecar's URL was refused [$C]"
+
 echo "== gate (a) again after a BTCPay restart"
 docker restart generated_btcpayserver_1 >/dev/null; sleep 25
 HOT2=$(docker exec generated_postgres_1 psql -U postgres -d btcpayserversignet -tAc "select \"DerivationStrategies\" from \"Stores\" where \"Id\"='$STORE'")
 echo "$HOT2" | grep -qi '"IsHotWallet": *true' && fail "wallet flagged hot after restart" || pass "still cold after restart"
 N2=$(docker exec generated_postgres_1 psql -U postgres -d nbxplorersignet -tAc "select count(*) from nbxv1_metadata where key in ('Mnemonic','MasterHDKey','AccountHDKey')")
 [ "$N2" = "0" ] && pass "nbxv1_metadata key rows still 0" || fail "key rows after restart: $N2"
-echo "R3 gates: ALL PASS (signer left FROZEN for the operator to unfreeze with the owner key)"
+[ "${SKIP_FREEZE:-0}" = 1 ] && echo "R3 gates: ALL PASS (the freeze gates skipped; the signer is as it was)" || echo "R3 gates: ALL PASS (signer left FROZEN for the operator to unfreeze with the owner key)"
 fi
