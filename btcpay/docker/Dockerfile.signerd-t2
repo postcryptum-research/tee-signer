@@ -4,8 +4,25 @@
 # Runtime libraries come from Intel's apt repo at exactly the node's versions, so the in-container
 # urts/dcap_ql and the node's aesmd agree. Runs as uid 999 (= the stack's bitcoind user) for the
 # read-only RPC cookie mount, as on T1.
-FROM ubuntu:22.04
+# The base is pinned like the enclave build image's (docker/Dockerfile.enclave-build, R13 L-02): `ubuntu:22.04` by
+# DIGEST and every Ubuntu package from the same dated SNAPSHOT of the archive, so two builds of this image carry the
+# same files whatever the day (until 2026-12-06 the tag and the live archive were used, and two builds two days apart
+# differed in some 720 base files — found when the auditor was sent the image diff of the b6cf8d05… load). The nine
+# Intel packages are pinned by version from Intel's own repository, which has no snapshot service: apt verifies each
+# against Intel's signed index. What this buys: `btcpay/docker/image-files.sh <image>` lists a sha256 per file, and
+# two builds agree on that list (the Docker image id is not a claim — layer metadata differs). What it does not: the
+# container is host code, outside the enclave's measurement either way.
+FROM ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb
 ARG DEBIAN_FRONTEND=noninteractive
+ENV SOURCE_DATE_EPOCH=1700000000 LC_ALL=C.UTF-8
+# the CA store from the live archive first (the snapshot service is https-only), then everything re-pinned to the snapshot
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+ARG UBUNTU_SNAPSHOT=20261201T000000Z
+RUN sed -i "s|http://archive.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}|g; s|http://security.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}|g" /etc/apt/sources.list && \
+    printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "10";\n' > /etc/apt/apt.conf.d/99snapshot && \
+    printf 'Package: *\nPin: origin "snapshot.ubuntu.com"\nPin-Priority: 1001\n' > /etc/apt/preferences.d/99snapshot && \
+    apt-get update && apt-get install -y --no-install-recommends --allow-downgrades openssl libssl3 ca-certificates && \
+    rm -rf /var/lib/apt/lists/*
 # libtss2-*: the daemon's `tss` TPM transport (REQ-r9) — used only when the compose fragment
 # opt-add-tee-signer-tpm.custom maps /dev/tpmrm0 and sets SIGNERD_TPM; inert otherwise.
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gnupg libprotobuf23 zlib1g \
@@ -23,8 +40,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
         libsgx-qe3-logic=1.25.100.1-jammy1 \
         libsgx-quote-ex=2.28.100.1-jammy1 \
         libsgx-dcap-ql=1.25.100.1-jammy1 \
-    && apt-get purge -y curl gnupg && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*
-RUN useradd -r -u 999 -d /var/lib/signerd signerd && mkdir -p /var/lib/signerd && chown signerd:signerd /var/lib/signerd
+    && apt-get purge -y curl gnupg && apt-get autoremove -y && rm -rf /var/lib/apt/lists/* /var/log/* /var/cache/* /root/.gnupg /tmp/*
+RUN useradd -r -u 999 -d /var/lib/signerd signerd && mkdir -p /var/lib/signerd && chown signerd:signerd /var/lib/signerd && \
+    rm -f /etc/shadow- /etc/passwd- /etc/group- /etc/gshadow- /var/log/lastlog /var/log/faillog
 COPY signerd /usr/local/bin/signerd
 COPY dcap-quote-helper /usr/local/bin/dcap-quote-helper
 COPY enclave.signed.so /usr/local/lib/tee-signer/enclave.signed.so
