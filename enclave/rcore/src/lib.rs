@@ -41,7 +41,9 @@ pub mod test_support {
 pub mod status {
     /// Success: `out` holds a canonical `Response`.
     pub const OK: i32 = 0;
-    /// `out_cap` too small for the response (the host retries with a larger buffer).
+    /// `out_cap` too small for the response; nothing is written but the needed length. The enclave keeps no state of
+    /// its own, so the call has changed nothing: no blob and no signature left it. `signerd` calls with one fixed
+    /// 2 MiB buffer and reports this status as an error — it does not retry (the re-audit of 2026-12-06, info).
     pub const OUT_TOO_SMALL: i32 = -1;
     /// Null pointer or bad length.
     pub const BAD_ARGS: i32 = -2;

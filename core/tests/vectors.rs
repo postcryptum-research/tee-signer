@@ -305,6 +305,58 @@ fn vectors() -> Vec<Vector> {
         .psbt;
         push(name, s, psbt, None, expect, false);
     }
+    // REQ-r17 §1 (H-1 of the re-audit of 2026-12-06): removing a trusted entry is a loosening, so while the removal
+    // is pending the installed mandate judges — a payment to the address above the entry's cap is refused by that cap,
+    // though it would fit the unlisted class the address is to fall into
+    {
+        let mut tight = base.clone();
+        tight.destinations.trusted[0].max_per_tx = 1_000;
+        let mut removal = tight.clone();
+        removal.destinations.trusted.clear();
+        let mut s = state_with(&f, tight);
+        let sig = owner_sig_for(&f.keys, &removal, 1);
+        let activation_height =
+            s.chain.best.expect("best").height.checked_add(s.mandate.timelock_blocks).expect("a fixture height");
+        s.pending = Some(signer_core::state::Pending { mandate: removal, sig, nonce: 1, activation_height });
+        s.nonce = 1;
+        let psbt = build_psbt(
+            &f.w,
+            &[In::Own { branch: 0, index: 1, amount: 10_000, hint: true }],
+            &[
+                Out { spk: f.cold.spk(0, 0), amount: 2_000, hint: None },
+                Out { spk: f.w.spk(1, 0), amount: 7_000, hint: Some((1, 0)) },
+            ],
+            2,
+            false,
+        )
+        .psbt;
+        push("refuse-trusted-removal-pending-the-entry-cap-applies", s, psbt, None, refuse(&["CAP_TRUSTED_TX"]), false);
+    }
+    // REQ-r17 §1: what stops a trusted destination at once — its two caps lowered to zero (a tightening)
+    {
+        let mut stopped = base.clone();
+        stopped.destinations.trusted[0].max_per_tx = 0;
+        stopped.destinations.trusted[0].max_per_window = 0;
+        let psbt = build_psbt(
+            &f.w,
+            &[In::Own { branch: 0, index: 1, amount: 10_000, hint: true }],
+            &[
+                Out { spk: f.cold.spk(0, 0), amount: 2_000, hint: None },
+                Out { spk: f.w.spk(1, 0), amount: 7_000, hint: Some((1, 0)) },
+            ],
+            2,
+            false,
+        )
+        .psbt;
+        push(
+            "refuse-trusted-caps-zero-destination-stopped",
+            state_with(&f, stopped),
+            psbt,
+            None,
+            refuse(&["CAP_TRUSTED_TX", "CAP_TRUSTED_WINDOW"]),
+            false,
+        );
+    }
     push(
         "refuse-fee-abs-plus-one",
         state_with(&f, base.clone()),

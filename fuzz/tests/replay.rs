@@ -1096,6 +1096,21 @@ fn dispatch_seeds() -> Vec<Vec<u8>> {
             st(STATUS, 0),
         ],
     ));
+    // S26 R17 (F1 of the re-audit of 2026-12-06): SIGN re-reads the liveness gates — a payout judged, then the owner's
+    // FREEZE, then SIGN (FROZEN); Unfreeze and the same SIGN signs; and SIGN with a third field is refused
+    v.push(script(
+        0,
+        &[
+            headers(3, 0, 0),
+            judge_payout,
+            st(FREEZE, 0),
+            sign_last,
+            apply(5, 0, 0, 0),
+            sign_last,
+            judge_payout,
+            sign_last,
+        ],
+    ));
     v
 }
 
@@ -1364,4 +1379,20 @@ fn derivation_cap_refuses_during_the_scan() {
     assert_eq!(ok.dest, vec![None]);
     assert!(ok.derivations > 1, "the honest mandate derives more than one candidate: {}", ok.derivations);
     assert_eq!(match_trusted_outputs(&secp, trusted, &scripts, 1).unwrap_err(), Reason::PolicyTooExpensive);
+}
+
+/// R17 (F4 of the re-audit of 2026-12-06), in the replay gate so that the injected defect is caught here: a pending
+/// mandate whose height has come does not activate while the chain is frozen, and the chain view is not replaced.
+#[test]
+fn r17_a_pending_mandate_does_not_activate_on_a_frozen_chain() {
+    let h = honest();
+    let mut s = h.state.clone();
+    let best = s.chain.best.expect("the honest state has a best header").height;
+    let (_, loose) = h.mandates.iter().find(|(n, _)| *n == "loosened-unlisted").expect("the variant");
+    s.pending =
+        Some(signer_core::state::Pending { mandate: loose.clone(), sig: [0; 64], nonce: 1, activation_height: best });
+    s.chain.frozen = true;
+    let before = s.clone();
+    s.activate_pending();
+    assert_eq!(s, before, "R17 F4: activation changed a state whose chain is frozen");
 }

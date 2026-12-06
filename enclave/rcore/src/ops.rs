@@ -5,18 +5,18 @@
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use bitcoin::bip32::{ChainCode, ChildNumber, DerivationPath, Xpriv, Xpub};
+use bitcoin::bip32::{ChildNumber, DerivationPath, Xpriv, Xpub};
 use bitcoin::secp256k1::{All, Secp256k1, SecretKey};
 use zeroize::Zeroize;
 
 use signer_core::classify::classify;
 use signer_core::headers::apply_headers;
-use signer_core::judge::{judge, Verdict};
+use signer_core::judge::{judge, liveness_gate, Verdict};
 use signer_core::mandate::{AccountPath, Mandate, Network, ScriptType, WalletSpec};
 use signer_core::proto::{self, op, IdentityCard, Response};
 use signer_core::reason::{Reason, Refusal};
 use signer_core::receipt::Receipt;
-use signer_core::sign::{sign_digest_secp, sign_own_inputs};
+use signer_core::sign::{erase_xpriv, sign_digest_secp, sign_own_inputs};
 use signer_core::state::State;
 use signer_core::update::{parse_p256_pubkey, Message};
 use signer_core::wallet::Account;
@@ -74,12 +74,6 @@ impl Drop for Keys {
     }
 }
 
-/// L-05 (R13): erase an extended private key where it lies — the scalar and the chain code.
-fn erase_xpriv(x: &mut Xpriv) {
-    x.private_key.non_secure_erase();
-    x.chain_code = ChainCode::from([0u8; 32]);
-}
-
 fn derive_keys(secp: &Secp256k1<All>, network: Network, seed: &[u8; 32]) -> Option<Keys> {
     // L-05 (R13): every intermediate secret is erased in place before it leaves scope — the mnemonic string, the
     // 64-byte BIP39 seed, the master key's scalar and chain code; only the account key survives, inside `Keys`
@@ -110,8 +104,19 @@ fn derive_keys(secp: &Secp256k1<All>, network: Network, seed: &[u8; 32]) -> Opti
 }
 
 fn identity_pk(secp: &Secp256k1<All>, sk: &[u8; 32]) -> Option<[u8; 33]> {
-    let k = SecretKey::from_slice(sk).ok()?;
-    Some(k.public_key(secp).serialize())
+    let mut k = SecretKey::from_slice(sk).ok()?;
+    let pk = k.public_key(secp).serialize();
+    k.non_secure_erase(); // REQ-r17 §6: no copy of the identity key outlives its use
+    Some(pk)
+}
+
+/// Sign `digest` with the identity key and erase the key object built for it (REQ-r17 §6): the one place the
+/// identity key signs — the card, the status attestation, the receipt.
+fn identity_sign(secp: &Secp256k1<All>, sk: &[u8; 32], digest: &[u8; 32]) -> Option<[u8; 64]> {
+    let mut k = SecretKey::from_slice(sk).ok()?;
+    let sig = sign_digest_secp(secp, &k, digest);
+    k.non_secure_erase();
+    Some(sig)
 }
 
 /// The tier as the card and STATUS carry it; an `auto-arm` build says so in the label itself,
@@ -409,7 +414,9 @@ fn seal_or(env: &mut Envelope, advance_ops: bool) -> Result<Vec<u8>, Response> {
         if advance_ops && s.bump_ops().is_none() {
             return Err(refuse(Reason::Overflow.into()));
         }
-        s.bump_tpm();
+        if s.bump_tpm().is_none() {
+            return Err(refuse(Reason::Overflow.into())); // REQ-r17 §6: never saturated
+        }
         // R13 rule 2: the operation mark follows every blob this load seals (HEADERS included — same count, but
         // a fresh load's mark rises to it), so an older blob is STATE_ROLLBACK from here on
         session::raise_ops(s.ops);
@@ -504,8 +511,11 @@ fn build_init(
         recovery_pk,
         genesis: genesis.as_ref().map(card_genesis),
     };
-    let Ok(id_sk) = SecretKey::from_slice(&identity_sk) else { return refuse_code("KEY_DERIVATION") };
-    let card_sig = sign_digest_secp(&secp, &id_sk, &card.digest());
+    let Some(card_sig) = identity_sign(&secp, &identity_sk, &card.digest()) else {
+        seed.zeroize();
+        identity_sk.zeroize();
+        return refuse_code("KEY_DERIVATION");
+    };
     let mut env = Envelope {
         network: network as u8,
         seed,
@@ -575,8 +585,8 @@ fn install(input: &[u8]) -> Response {
     let Some(network) = network_from(env.network) else { return refuse(Reason::PolicyNetwork.into()) };
     let secp = secp();
     let Some(keys) = derive_keys(&secp, network, &env.seed) else { return refuse_code("KEY_DERIVATION") };
-    let Ok(id_sk) = SecretKey::from_slice(&env.identity_sk) else { return refuse_code("KEY_DERIVATION") };
-    let enclave_id = signer_core::sha256(&id_sk.public_key(&secp).serialize());
+    let Some(idpk) = identity_pk(&secp, &env.identity_sk) else { return refuse_code("KEY_DERIVATION") };
+    let enclave_id = signer_core::sha256(&idpk);
     // the mandate: signed by the bound owner as PolicyUpdate nonce 0 for this enclave
     let msg = Message::PolicyUpdate { enclave_id, nonce: 0, mandate: req.data.clone(), sig };
     if !msg.verify(&env.owner_pk) {
@@ -759,8 +769,8 @@ fn status(input: &[u8]) -> Response {
 /// decodes the attested bytes the daemon relays and reads nothing else. It proves what the loaded blob says, not
 /// that the blob is the latest — that is the counts' and the override's job.
 fn attest_status(secp: &Secp256k1<All>, identity_sk: &[u8; 32], mut r: proto::StatusResponse) -> Response {
-    let Ok(id_sk) = SecretKey::from_slice(identity_sk) else { return refuse_code("KEY_DERIVATION") };
-    r.attest_sig = sign_digest_secp(secp, &id_sk, &r.attest_digest());
+    let Some(sig) = identity_sign(secp, identity_sk, &r.attest_digest()) else { return refuse_code("KEY_DERIVATION") };
+    r.attest_sig = sig;
     Response::ok(r.encode())
 }
 
@@ -780,8 +790,9 @@ fn policy(input: &[u8]) -> Response {
 
 fn apply_message(input: &[u8]) -> Response {
     let req = match proto::SealedWith::decode(input, proto::limits::MAX_MESSAGE) {
-        Ok(r) => r,
-        Err(_) => return refuse(Reason::PolicyInvalid.into()),
+        // REQ-r17 §6: a message is one field; a third one that is present is refused, not ignored
+        Ok(r) if r.extra.is_none() => r,
+        _ => return refuse(Reason::PolicyInvalid.into()),
     };
     let Ok(msg) = Message::decode(&req.data) else { return refuse(Reason::PolicyInvalid.into()) };
     // REQ-r9 §2.5 + REQ-r9a: the owner's `Anchor` is the attended override for a counter mismatch, so
@@ -860,8 +871,9 @@ fn freeze(input: &[u8]) -> Response {
 
 fn headers(input: &[u8]) -> Response {
     let req = match proto::SealedWith::decode(input, proto::limits::MAX_HEADERS.saturating_mul(80)) {
-        Ok(r) => r,
-        Err(_) => return refuse(Reason::HeaderInvalid.into()),
+        // REQ-r17 §6: headers are one field; a third one that is present is refused, not ignored
+        Ok(r) if r.extra.is_none() => r,
+        _ => return refuse(Reason::HeaderInvalid.into()),
     };
     if req.data.len() % 80 != 0 {
         return refuse(Reason::HeaderInvalid.into());
@@ -887,8 +899,17 @@ fn headers(input: &[u8]) -> Response {
             a
         })
         .collect();
+    let before = s.chain.clone();
     let res = apply_headers(&mut s, &hs);
     let best_height = s.chain.best.map(|b| b.height).unwrap_or(0);
+    // REQ-r17 §6: a batch that changed nothing — refused, or a fork with no more work — returns no blob: nothing
+    // is sealed, and the host persists nothing and increments nothing (a probe costs no TPM write)
+    if s.chain == before {
+        return match res {
+            Ok(accepted) => Response::ok(proto::HeadersResponse { sealed: Vec::new(), accepted, best_height }.encode()),
+            Err(r) => refuse(r),
+        };
+    }
     env.state = Some(s);
     // HEADERS: the chain view only — the one seal that does not advance the operation count (REQ-r12 §2.1)
     let sealed = match seal_or(&mut env, false) {
@@ -973,8 +994,9 @@ fn judge_op(input: &[u8]) -> Response {
 
 fn sign_op(input: &[u8]) -> Response {
     let req = match proto::SealedWith::decode(input, proto::limits::MAX_PSBT) {
-        Ok(r) => r,
-        Err(_) => return refuse(Reason::PsbtParse.into()),
+        // REQ-r17 §6: SIGN takes no third field (the witness is JUDGE's); one that is present is refused, not ignored
+        Ok(r) if r.extra.is_none() => r,
+        _ => return refuse(Reason::PsbtParse.into()),
     };
     let (env, mut s) = match open_full_fresh(&req.sealed) {
         Ok(x) => x,
@@ -995,6 +1017,11 @@ fn sign_op(input: &[u8]) -> Response {
     }
     // R13 (F-2026-12-02-03): the same ordering as JUDGE — the mandate due at this height classifies
     s.activate_pending();
+    // REQ-r17 §2 (F1): the liveness gates JUDGE refuses on, re-read from the blob in hand — the owner's freeze, the
+    // rollback disarm, the deep-reorg freeze, the mandate's expiry. A refusal here changes no state.
+    if let Err(r) = liveness_gate(&s) {
+        return refuse(r.into());
+    }
     // the two-phase rule: only the PSBT this very blob was charged for, byte for byte
     let Some(lj) = env.last_judged.as_ref() else { return refuse(Reason::PsbtParse.into()) };
     if lj.psbt_hash != signer_core::sha256(&req.data) || lj.seq != s.seq {
@@ -1019,9 +1046,10 @@ fn sign_op(input: &[u8]) -> Response {
     if let Err(r) = sign_own_inputs(&secp, &mut psbt, &keys.account_xpriv, &classified) {
         return refuse(r);
     }
-    let Ok(id_sk) = SecretKey::from_slice(&env.identity_sk) else { return refuse_code("KEY_DERIVATION") };
     let Ok(receipt) = Receipt::decode(&lj.receipt) else { return refuse(Reason::StateUnsealable.into()) };
-    let receipt_sig = sign_digest_secp(&secp, &id_sk, &receipt.digest());
+    let Some(receipt_sig) = identity_sign(&secp, &env.identity_sk, &receipt.digest()) else {
+        return refuse_code("KEY_DERIVATION");
+    };
     let r = proto::SignResponse {
         psbt: psbt.serialize(),
         receipt: lj.receipt.clone(),

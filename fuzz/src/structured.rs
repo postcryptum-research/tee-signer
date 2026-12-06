@@ -259,12 +259,12 @@ pub fn headers(data: &[u8]) {
                 Ok(0)
             } else if d >= recent_len {
                 Err(Reason::HeaderInvalid)
+            } else if k <= d {
+                Ok(0) // R17 (F3): no more work, no freeze
             } else if d as u32 > max_reorg {
                 Err(Reason::ChainReorg)
-            } else if k > d {
-                Ok(k as u32)
             } else {
-                Ok(0)
+                Ok(k as u32)
             };
             if !fork.is_empty() {
                 let before2 = s.clone();
@@ -365,12 +365,12 @@ fn scripted_regtest(max_reorg: u32, script: &[u8]) {
                     Err(Reason::ChainReorg)
                 } else if d >= recent_len {
                     Err(Reason::HeaderInvalid) // attach point fell out of `recent`
+                } else if k <= d {
+                    Ok(0) // no more work than the best chain: not adopted, and (R17, F3) not a freeze at any depth
                 } else if d as u32 > max_reorg {
-                    Err(Reason::ChainReorg)
-                } else if k > d {
-                    Ok(k as u32)
+                    Err(Reason::ChainReorg) // verified, more work, too deep: the freeze
                 } else {
-                    Ok(0)
+                    Ok(k as u32)
                 };
                 (v, exp)
             }

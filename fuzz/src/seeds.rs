@@ -110,7 +110,19 @@ fn build() -> Honest {
         mandates.push(("loosened-payjoin", m));
         let mut m = mandate.clone();
         m.destinations.trusted.clear();
-        mandates.push(("tightened-no-trusted", m));
+        // R17 (H-1): a removal takes the entry's addresses into `unlisted` — a loosening since R17
+        mandates.push(("loosened-no-trusted", m));
+        // R17 (H-1): a narrower descriptor does the same for the addresses past the gap
+        let mut m = mandate.clone();
+        if let Matcher::Descriptor { gap, .. } = &mut m.destinations.trusted[0].matcher {
+            *gap /= 2;
+        }
+        mandates.push(("loosened-narrow-gap", m));
+        // the tightening that remains for a trusted entry: its caps lowered, to zero
+        let mut m = mandate.clone();
+        m.destinations.trusted[0].max_per_tx = 0;
+        m.destinations.trusted[0].max_per_window = 0;
+        mandates.push(("tightened-trusted-zero", m));
         let mut m = mandate.clone();
         m.network = Network::Testnet4;
         mandates.push(("other-network", m));

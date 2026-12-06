@@ -38,6 +38,9 @@ pub mod bounds {
     pub const MAX_REORG: u32 = 1000;
     /// Max `maxTipLag`.
     pub const MAX_TIP_LAG: u32 = 144;
+    /// Max fee-rate cap, sat/vB (REQ-r17 §5, F13): with a transaction bounded by `MAX_PSBT` the judge's product
+    /// `max_fee_rate × vsize` cannot overflow, so the cap is never skipped.
+    pub const MAX_FEE_RATE: u64 = 1_000_000;
     /// Max window length in blocks (about a year).
     pub const MAX_WINDOW_BLOCKS: u32 = 52_560;
     /// Max script types.
@@ -556,6 +559,7 @@ impl Mandate {
             || l.own_index_gap > bounds::MAX_OWN_INDEX_GAP
             || l.max_reorg == 0
             || l.max_reorg > bounds::MAX_REORG
+            || l.max_fee_rate > bounds::MAX_FEE_RATE
         {
             return Err(Invalid::Limits);
         }
@@ -606,7 +610,7 @@ pub enum Immutable {
 ///
 /// **Fails toward loosening (auditor R6).** `tight` starts `true` and every field may only clear
 /// it; a field that cannot be proven tightening — unknown shape, absent on one side, any
-/// change in a matcher — clears it. There is no branch that sets it back.
+/// change in a matcher or in the set of trusted entries — clears it. There is no branch that sets it back.
 pub fn compare(installed: &Mandate, new: &Mandate) -> Result<Change, Immutable> {
     if installed.network != new.network {
         return Err(Immutable::Network);
@@ -622,17 +626,23 @@ pub fn compare(installed: &Mandate, new: &Mandate) -> Result<Change, Immutable> 
     };
     // version: equal only (decoder already pins it; stated for completeness)
     clear(installed.version == new.version);
-    // trusted: every new entry must exist in installed with the same label AND the same matcher,
-    // and caps not raised. Removal is tightening; addition or any matcher change is loosening.
+    // trusted: the set of trusted classes may not change in a tightening (REQ-r17 §1, H-1 of the re-audit of
+    // 2026-12-06). Every new entry exists in installed and every installed entry exists in new, under the same label
+    // with an IDENTICAL matcher; only the caps may move, down. An entry removed, or a descriptor narrowed, takes
+    // addresses out of their class into `unlisted` — other caps, and usage counted from zero — so it is a loosening
+    // like an addition: no script changes its class at once.
     for n in &new.destinations.trusted {
         match installed.destinations.trusted.iter().find(|o| o.label == n.label) {
             None => clear(false),
             Some(o) => {
-                clear(matcher_tightening(&o.matcher, &n.matcher));
+                clear(o.matcher == n.matcher);
                 clear(n.max_per_tx <= o.max_per_tx);
                 clear(n.max_per_window <= o.max_per_window);
             }
         }
+    }
+    for o in &installed.destinations.trusted {
+        clear(new.destinations.trusted.iter().any(|n| n.label == o.label));
     }
     let (ou, nu) = (installed.destinations.unlisted, new.destinations.unlisted);
     clear(nu.max_per_tx <= ou.max_per_tx);
@@ -677,17 +687,4 @@ pub fn compare(installed: &Mandate, new: &Mandate) -> Result<Change, Immutable> 
     clear(new.not_after_height <= installed.not_after_height);
     clear(new.timelock_blocks >= installed.timelock_blocks);
     Ok(if tight { Change::Tightening } else { Change::Loosening })
-}
-
-/// A matcher change is tightening only when it is no change at all, or a descriptor with the
-/// same key and branches and a smaller or equal gap.
-fn matcher_tightening(old: &Matcher, new: &Matcher) -> bool {
-    match (old, new) {
-        (Matcher::Address { script_pubkey: a }, Matcher::Address { script_pubkey: b }) => a == b,
-        (
-            Matcher::Descriptor { xpub: xa, branches: ba, gap: ga },
-            Matcher::Descriptor { xpub: xb, branches: bb, gap: gb },
-        ) => xa == xb && bb.iter().all(|b| ba.contains(b)) && gb <= ga,
-        _ => false,
-    }
 }
