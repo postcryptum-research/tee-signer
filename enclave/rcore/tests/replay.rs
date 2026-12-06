@@ -2318,3 +2318,121 @@ fn reaudit_1206_f1_sign_refuses_what_judge_refuses_for_liveness() {
     let r = sign(&frozen);
     assert!(!r.ok && r.reasons == vec!["FROZEN".to_string()], "SIGN after FREEZE: ok={} {:?}", r.ok, r.reasons);
 }
+
+/// The co-author's review of REQ-r17 (pull request #50, 2026-12-06), the sixth gate of F1: a judgement must not
+/// survive a change of policy. `last_judged` was written by JUDGE and cleared by nothing, `seq` does not move on
+/// APPLY, and SIGN classifies without checking a cap — so a payment judged under one policy was signed under another:
+/// after the owner's tightening, and after a pending change matured inside SIGN's own `activate_pending`.
+#[test]
+fn reaudit_1206_f1_a_judgement_does_not_survive_a_change_of_policy() {
+    let _guard = SESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let secp = Secp256k1::new();
+    let owner = p256_key(0xc3);
+    let recovery = p256_key(0xd4);
+    let entropy = [0x48u8; 32];
+    let genesis = Header {
+        version: bitcoin::block::Version::TWO,
+        prev_blockhash: bitcoin::BlockHash::all_zeros(),
+        merkle_root: bitcoin::TxMerkleNode::all_zeros(),
+        time: 1_000_000,
+        bits: CompactTarget::from_consensus(0x207f_ffff),
+        nonce: 0,
+    };
+    let cp = mine(&genesis, 1_000_000, 1);
+    let foreign = wallet(&[0x77; 32], bitcoin::Network::Regtest, 1).spk(&secp, 0, 1);
+    let w = wallet(&entropy, bitcoin::Network::Regtest, 1);
+    // a fresh enclave with `mandate` installed: (blob, enclave_id)
+    let install = |edit: &dyn Fn(&mut Mandate)| {
+        call(op::TEST_RESET_SESSION, &[]);
+        let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: recovery.pk, genesis: None };
+        let treq = proto::TestInitRequest { init, seed: entropy, identity_sk: [0x68; 32], state: vec![] };
+        let r = call(op::TEST_INIT, &treq.encode());
+        assert!(r.ok, "{:?}", r.reasons);
+        let ir = proto::InitResponse::decode(&r.payload).unwrap();
+        let enclave_id = signer_core::sha256(&ir.identity_pk);
+        let mut mandate = regtest_mandate(ir.fingerprint, &cp);
+        edit(&mut mandate);
+        let mut m = Message::PolicyUpdate { enclave_id, nonce: 0, mandate: mandate.encode(), sig: [0; 64] };
+        owner.sign(&mut m);
+        let r = call(
+            op::INSTALL,
+            &proto::SealedWith { sealed: ir.sealed.clone(), data: mandate.encode(), extra: Some(m.sig().to_vec()) }
+                .encode(),
+        );
+        assert!(r.ok, "install: {:?}", r.reasons);
+        (proto::SealedResponse::decode(&r.payload).unwrap().sealed, enclave_id, mandate)
+    };
+    let apply = |sealed: &[u8], enclave_id: [u8; 32], new: &Mandate| {
+        let mut m = Message::PolicyUpdate { enclave_id, nonce: 1, mandate: new.encode(), sig: [0; 64] };
+        owner.sign(&mut m);
+        let r = call(
+            op::APPLY_MESSAGE,
+            &proto::SealedWith { sealed: sealed.to_vec(), data: m.encode(), extra: None }.encode(),
+        );
+        assert!(r.ok, "apply: {:?}", r.reasons);
+        proto::SealedResponse::decode(&r.payload).unwrap().sealed
+    };
+    let judge = |sealed: &[u8], psbt: &[u8]| {
+        call(op::JUDGE, &proto::SealedWith { sealed: sealed.to_vec(), data: psbt.to_vec(), extra: None }.encode())
+    };
+    let sign = |sealed: &[u8], psbt: &[u8]| {
+        call(op::SIGN, &proto::SealedWith { sealed: sealed.to_vec(), data: psbt.to_vec(), extra: None }.encode())
+    };
+
+    // 1. the owner's tightening between JUDGE and SIGN: 5 000 sat judged under an unlisted cap of 10 000, the cap
+    //    lowered to 1 000 at once — the judgement is gone, and a new JUDGE refuses the payment by the new cap
+    let (blob, enclave_id, installed) = install(&|m| m.destinations.unlisted.max_per_tx = 10_000);
+    let psbt = payout_psbt(&secp, &w, 1, 5, 2_000_000, 5_000, 2_000).serialize();
+    let r = judge(&blob, &psbt);
+    assert!(r.ok, "judge: {:?}", r.reasons);
+    let judged = proto::JudgeResponse::decode(&r.payload).unwrap().sealed;
+    let mut tight = installed.clone();
+    tight.destinations.unlisted.max_per_tx = 1_000;
+    let tightened = apply(&judged, enclave_id, &tight);
+    assert_eq!(state_of(&tightened).mandate.destinations.unlisted.max_per_tx, 1_000, "the tightening is in force");
+    let r = sign(&tightened, &psbt);
+    assert!(!r.ok, "SIGN after the owner's tightening signed a payment judged under the old cap");
+    assert_eq!(r.reasons, vec!["PSBT_PARSE".to_string()], "as for a blob that judged nothing");
+    let r = judge(&tightened, &psbt);
+    assert!(!r.ok && r.reasons.iter().any(|x| x.starts_with("CAP_UNLISTED_TX")), "{:?}", r.reasons);
+
+    // 2. a pending change that matures between JUDGE and SIGN: 900 sat judged under the trusted entry "x"; the
+    //    removal of "x" (pending since before the judgement) matures with three headers; in the mandate then in force
+    //    the address is unlisted, whose cap of 500 refuses the payment — SIGN must not sign it on the old judgement
+    let (blob, enclave_id, installed) = install(&|m| {
+        m.timelock_blocks = 2;
+        m.destinations.unlisted.max_per_tx = 500;
+        m.destinations.trusted = vec![TrustedDest {
+            label: "x".into(),
+            matcher: Matcher::Address { script_pubkey: foreign.to_bytes() },
+            max_per_tx: 100_000,
+            max_per_window: 100_000,
+        }];
+    });
+    let mut removal = installed.clone();
+    removal.destinations.trusted.clear();
+    let pending = apply(&blob, enclave_id, &removal);
+    let act_h = state_of(&pending).pending.as_ref().expect("the removal waits").activation_height;
+    let psbt = payout_psbt(&secp, &w, 1, 5, 2_000_000, 900, 2_000).serialize();
+    let r = judge(&pending, &psbt);
+    assert!(r.ok, "judge under the installed entry: {:?}", r.reasons);
+    let judged = proto::JudgeResponse::decode(&r.payload).unwrap().sealed;
+    let (mut last, mut height, mut raw) = (cp, 100u32, Vec::new());
+    while height < act_h {
+        let h = mine(&last, last.time.checked_add(10).unwrap(), 700u32.checked_add(height).unwrap());
+        raw.extend(serialize(&h));
+        last = h;
+        height = height.checked_add(1).unwrap();
+    }
+    let r = call(op::HEADERS, &proto::SealedWith { sealed: judged.clone(), data: raw, extra: None }.encode());
+    assert!(r.ok, "headers: {:?}", r.reasons);
+    let matured = proto::HeadersResponse::decode(&r.payload).unwrap().sealed;
+    let r = sign(&matured, &psbt);
+    assert!(!r.ok, "SIGN signed on a judgement made under a mandate that is no longer the one in force");
+    assert_eq!(r.reasons, vec!["PSBT_PARSE".to_string()]);
+    let r = judge(&matured, &psbt);
+    assert!(!r.ok && r.reasons.iter().any(|x| x.starts_with("CAP_UNLISTED_TX")), "{:?}", r.reasons);
+    // the control: before the headers, the same judged blob signs
+    let r = sign(&judged, &psbt);
+    assert!(r.ok, "JUDGE then SIGN with nothing between: {:?}", r.reasons);
+}
