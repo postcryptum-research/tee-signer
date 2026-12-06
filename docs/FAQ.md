@@ -430,7 +430,7 @@ every one of them has a refusal vector in the test suite. The classes:
 | inputs | `INPUT_NO_PREVTX`, `INPUT_PREVTX_MISMATCH`, `INPUT_NOT_OWN`, `INPUT_FOREIGN_FORBIDDEN`, `INPUT_SCRIPT_TYPE` | a missing full previous transaction (the enclave never trusts a host-asserted amount); a coin that is not the wallet's; a PayJoin input (`rules.payjoin = none`) |
 | outputs | `OUTPUT_SCRIPT_TYPE`, `CHANGE_INDEX_BEYOND_GAP`, `OPRETURN_FORBIDDEN` | change to an index far beyond the sealed bound; an `OP_RETURN` the mandate does not allow |
 | caps | `CAP_TX`, `CAP_WINDOW`, `CAP_UNLISTED_TX`, `CAP_UNLISTED_WINDOW`, `CAP_TRUSTED_TX(label)`, `CAP_TRUSTED_WINDOW(label)` | the payout, or the window's running total, is above the mandate |
-| caps | `TRUSTED_USAGE_FULL` | the payout goes to a trusted destination with no spending in the window yet, while 64 trusted labels already hold spending there (labels a tightening removed keep theirs until it leaves the window). Nothing is lost: retry after the oldest of them has left the window, at most a window and a sixth later |
+| caps | `TRUSTED_USAGE_FULL` | the payout goes to a trusted destination with no spending in the window yet, while 64 trusted labels already hold spending there (labels an earlier update removed keep theirs until it leaves the window). Nothing is lost: retry after the oldest of them has left the window, at most a window and a sixth later |
 | fees | `FEE_ABS`, `FEE_RATE` | BTCPay's fee estimate is above the bounds (the rate is checked against a lower-bound size, so a fair fee on a large transaction can be over-refused — `maxFeeAbs` is the hard backstop) |
 | state | `NOT_ARMED`, `FROZEN`, `MANDATE_EXPIRED`, `CHAIN_STALE`, `CHAIN_REORG`, `STATE_UNSEALABLE` | the signer was restarted and you have not approved the start yet (`owner-cli arm`); someone froze the signer; `validity.notAfterHeight` passed; the header feed stopped or a reorg deeper than `maxReorg` happened; the sealed state does not open |
 | freshness | `FRESHNESS_MISSING`, `FRESHNESS_SIG`, `FRESHNESS_TIP`, `FRESHNESS_SEQ_BEHIND` | only if `freshness.required` is set in the mandate — a developer option, off and not part of the product (`DESIGN.md` §3) |
@@ -470,12 +470,21 @@ kept and rebroadcast; the enclave is not asked again.
 
 ### Why does a mandate change wait a day? Which changes apply at once?
 
-A **tightening** — every field moving in the restrictive direction (lower caps, removed trusted
-entries, a shorter validity, a longer timelock, `payjoin` toward `none` …) — applies the moment
-the enclave verifies your signature. A **loosening** — anything else, including a new trusted
-destination, a higher cap, a changed witness key, a new owner — becomes *pending* and activates
-only at `best_height + timelockBlocks` of the mandate that is installed. The classifier fails
-toward loosening: a field it cannot prove tighter makes the whole update wait.
+A **tightening** — every field moving in the restrictive direction (lower caps, a shorter
+validity, a longer timelock, `payjoin` toward `none` …) — applies the moment the enclave verifies
+your signature. A **loosening** — anything else, including a new trusted destination, a higher
+cap, a changed witness key, a new owner — becomes *pending* and activates only at
+`best_height + timelockBlocks` of the mandate that is installed. The classifier fails toward
+loosening: a field it cannot prove tighter makes the whole update wait.
+
+**Any change to the list of trusted destinations waits** (since R17): adding an entry, removing
+one, or changing its address or descriptor in any way, a narrower one included. A removed or
+narrowed entry sends its addresses into the unlisted class, under that class's caps and with
+nothing counted against them yet, so it is not a restriction for those addresses. **To stop
+payments to a trusted destination at once**, lower its two caps to `0` in the mandate file
+(`maxPerTx` and `maxPerWindow`) and submit the update: that is a tightening, it applies
+immediately, and every payout to the destination is refused `CAP_TRUSTED_TX(label)`. Remove the
+entry afterwards if you wish; that update waits the timelock like any other change of the list.
 
 The point: a thief with your owner key can only submit a loosening, and during the timelock you
 (or the recovery key) **cancel** it. One change in flight at a time: while one is pending, every

@@ -11,8 +11,8 @@ runs on the node. If it does not, something in the recipe or in this document is
 
 | `MRENCLAVE` | Source | Signer of the deployed enclave | Where it runs |
 |---|---|---|---|
-| `cd19586d5203c59f0647eaba8cba0b033a3253f1a4721b62d4a59607a4cf3398` | `main` at `2a4a875` (2026-12-02; R13 — the fixes of the full re-audit of 2026-12-02: the v2 identity card naming both keys, the shell's four rules against a keys-only re-INSTALL and a superseded blob, activation before classification, the status attestation over the whole response, `OPS_REGRESSION` an alarm, the pinned build recipe; PR #34) | the ceremony key, `MRSIGNER 56b25ccb4c1e446df1be4b308cd305b2d43e3f44745c10118bd7bad7bb2c0d41` (`enclave/ceremony/`; the owner's signature of 2026-12-03, catsig with every gate, gate 7 the pin) | the project's signet T2 node 2026-12-03 11:58Z → 2026-12-05 23:42Z (`deploy/README.md`; wallet `b61cc144`, retired, never funded) |
 | `b6cf8d05997cb271ad1a5cc6b00444cbd21d02da735d840071863bea6f6c54df` | `main` at `ed8f584` (2026-12-06; R14 — the install-time genesis anchor and the TPM's provenance; R15 — the sliding window; R16 — the usage-list bound and one state version per build; the owner-side fix of issue #39; PRs #36, #42, #43) | the ceremony key, `MRSIGNER 56b25ccb4c1e446df1be4b308cd305b2d43e3f44745c10118bd7bad7bb2c0d41` (the owner's signature of 2026-12-05, catsig with every gate, gate 7 the pin; `enclave.signed.so` sha256 `86ff6848…`) | the project's signet T2 node since 2026-12-05 23:42Z (`deploy/README.md`; wallet `659d22a1`, born bound to the vTPM) |
+| `cd19586d5203c59f0647eaba8cba0b033a3253f1a4721b62d4a59607a4cf3398` | `main` at `2a4a875` (2026-12-02; R13 — the fixes of the full re-audit of 2026-12-02: the v2 identity card naming both keys, the shell's four rules against a keys-only re-INSTALL and a superseded blob, activation before classification, the status attestation over the whole response, `OPS_REGRESSION` an alarm, the pinned build recipe; PR #34) | the ceremony key, `MRSIGNER 56b25ccb4c1e446df1be4b308cd305b2d43e3f44745c10118bd7bad7bb2c0d41` (`enclave/ceremony/`; the owner's signature of 2026-12-03, catsig with every gate, gate 7 the pin) | the project's signet T2 node 2026-12-03 11:58Z → 2026-12-05 23:42Z (`deploy/README.md`; wallet `b61cc144`, retired, never funded) |
 | `d97d41a89d7244c9b6a09223fb9b81e6901c079cf796a6ee0b6d97663d0d4285` | `main` at `9dce8c7` (2026-12-01; REQ-r12 — the attended override sees every operation: the sealed operation count, the attested status and the owner's expected policy bound into `Arm`/`Anchor`; PRs #31 + #32) | the ceremony key, `MRSIGNER 56b25ccb4c1e446df1be4b308cd305b2d43e3f44745c10118bd7bad7bb2c0d41` (`enclave/ceremony/`; the owner's signature of 2026-12-01, catsig with every gate, gate 7 the pin) | the project's signet T2 node 2026-12-01 16:06Z → 2026-12-03 11:57Z, retired (it carried F-2026-12-02-01…05 — two Critical, two High, one Medium — at the production level until the R13 migration; wallet `0e3949aa`, never funded) |
 | `a4388862344d70851343f5b0828815d30f23ce7274181279019fedf7e016b25b` | `main` at `e797f6e` (2026-11-26; REQ-r11 TCB hardening — one TCS, the classify scan-cost cap, validate-on-open, the SafeMath deny-lints; PR #29) | the ceremony key, `MRSIGNER 56b25ccb4c1e446df1be4b308cd305b2d43e3f44745c10118bd7bad7bb2c0d41` (`enclave/ceremony/`) | the project's signet T2 node 2026-11-25 23:21Z → 2026-12-01 16:06Z, retired (it carried F-2026-12-01-01 at the production level until the R12 migration; wallet `13c4a8da`, never funded) |
 | `9a18d5a8e6f2fc1628bfe45543864592f6003a739ae67e75f515cefbc9ce47a5` | `main` at `9139e49` (2026-11-21; O01 + F02 — the frozen-chain policy-update rule and the owner-at-the-operation fix, PRs #3/#5) | the ceremony key, `MRSIGNER 56b25ccb4c1e446df1be4b308cd305b2d43e3f44745c10118bd7bad7bb2c0d41` (`enclave/ceremony/`) | the project's signet T2 node 2026-11-21 17:11Z → 2026-11-25 23:21Z, retired (0 sat, never funded; superseded by the R11 build); was: since 2026-11-21 17:11Z (`deploy/README.md`) |
@@ -41,7 +41,7 @@ The recipe below uses the current commit; substitute the commit of the row you a
 ## What you need
 
 - an x86-64 Linux machine with Docker (BuildKit enabled), about 10 GB of disk and network access
-  for the image build (Intel's apt repository and SDK installer, rustup, crates.io). **No SGX
+  for the image build (Intel's apt repository and SDK installer, static.rust-lang.org, crates.io). **No SGX
   hardware is needed**: compiling, signing and measuring are offline operations of Intel's `sgx_sign`.
 - a fresh clone of this repository at the commit you want to verify (build from a fresh clone:
   the Docker context is the repository root, and a working tree full of `target/` directories only
@@ -61,7 +61,14 @@ What happens:
    (`ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb`), the Ubuntu archive read from
    the `snapshot.ubuntu.com` instant `20261201T000000Z` (so `gcc`, `binutils` and `libc` are the same on every rebuild),
    the SGX SDK installer checked against its recorded sha256 — R13, L-02 of the 2026-12-02 re-audit; before it the base
-   was `ubuntu:22.04` by tag — the Intel SGX SDK and PSW packages at `2.28.100.1` / DCAP `1.25.100.1`, Rust `1.92.0`, the crate
+   was `ubuntu:22.04` by tag — the Intel SGX SDK and PSW packages at `2.28.100.1` / DCAP `1.25.100.1` from Intel's repository, whose signing key is
+   checked against its recorded sha256 before apt trusts it, Rust `1.92.0` as the standalone installer of that release
+   checked against its recorded sha256 (before the re-audit of 2026-12-06 it was installed by the `rustup` script fetched
+   at build time, pinned by version only). **The repository key expires on 2027-03-20.** After that date apt refuses
+   the repository under this key, and when Intel extends or replaces the key the file served changes and the pinned
+   sha256 fails: either way the recipe then changes (the new key's sha256), and the build comparison shows that the
+   measurement does not move with it. Intel's repository is not a dated snapshot as the Ubuntu archive is, so a
+   rebuild of a published measurement after that date needs the recipe of that day, not this one. Then the crate
    closure fetched once with `--locked` so the build itself runs offline, `SOURCE_DATE_EPOCH` fixed.
    The image compiles the unsigned `enclave.so` and the daemon.
 2. A container signs the enclave with the key at `ENCLAVE_KEY` (generated on the spot if the file

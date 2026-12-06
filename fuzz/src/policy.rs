@@ -713,7 +713,7 @@ struct JudgeSpec {
     rbf_allowed: bool,
     fee_window: bool,
     op_return: bool,
-    rate_uncapped: bool, // max_fee_rate = u64::MAX: "a rate cap too large to multiply is no cap at all"
+    rate_uncapped: bool, // max_fee_rate at the validation's bound (R17, F13): the largest rate a valid mandate carries
     // REQ-r16 §1: labels with usage in the window that are not the mandate's (left by tightenings): 64 = the list is
     // full, 63 = one more fits
     old_usage: usize,
@@ -789,7 +789,7 @@ pub fn judge_target(data: &[u8]) {
         m.rules.op_return = OpReturnRule::ZeroValue;
     }
     if js.rate_uncapped {
-        m.limits.max_fee_rate = u64::MAX;
+        m.limits.max_fee_rate = signer_core::mandate::bounds::MAX_FEE_RATE;
     }
     // caps scaled down to make them reachable: 2^(scale & 7) — 1 keeps the fixture's, 128 brings the cold and outflow
     // caps (1 BTC) within the generator's amounts (≤ 65.5M sat)

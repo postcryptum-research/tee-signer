@@ -27,7 +27,7 @@ and the receipt sequence are for; and the enclave can be restarted at will.
 
 ```
 Envelope v2 since R14 (canonical encoding, then sgx_seal_data, MRENCLAVE policy on T1):
-  version        u16  = 2
+  version        u16  = 3   (R17: the judged mandate's hash in last_judged; a build decodes its own version only)
   network        u8
   seed           [32]   BIP39 entropy (256 bits) from sgx_read_rand — the only copy
   identity_sk    [32]   secp256k1 secret for receipts and the identity card; from sgx_read_rand,
@@ -36,7 +36,7 @@ Envelope v2 since R14 (canonical encoding, then sgx_seal_data, MRENCLAVE policy 
                         (frozen; a born-bound INSTALL is proven at birth + 1)
   state          bytes  signer_core::state::State::encode() — state encoding v4 since R15 (the window as a
                         ring of N + 1 bucket sums); R16: a build decodes its own version only
-  last_judged    Option<{ txid[32], seq u64 }>   the record the two-phase sign checks (§4)
+  last_judged    Option<{ psbt_hash[32], txid[32], seq u64, mandate_hash[32], receipt }>   the record the two-phase sign checks (§4)
 AAD = "tee-signer/envelope/v1" ‖ MRENCLAVE-policy marker
 ```
 
@@ -57,7 +57,7 @@ before return; nothing derived from the seed is cached across ecalls.
 | `freeze` | sealed blob | sealed blob | `State::freeze` (unauthenticated) |
 | `headers` | sealed blob, N × 80-byte headers | sealed blob, accepted count | header verifier (§6) |
 | `judge` | sealed blob, PSBT, optional witness token | sealed blob (charged), summary, or refusal (+ sealed blob if disarmed) | `classify` + `judge`; records `last_judged` |
-| `sign` | **charged** sealed blob, PSBT | signed PSBT, receipt + identity signature | signs only if `last_judged.txid == txid(PSBT)` and `last_judged.seq == state.seq` (§4) |
+| `sign` | **charged** sealed blob, PSBT | signed PSBT, receipt + identity signature | signs only if `last_judged` names this PSBT's bytes, `last_judged.seq == state.seq` and `last_judged.mandate_hash` is the hash of the mandate in force (§4) |
 | `tpm_nonce` (R9) | — | 32 random bytes | the nonce the next state-changing or signing call's counter proof must carry; single-use, a new one forgets the old one and any deposited proof |
 | `tpm_proof` (R9) | `TPMS_ATTEST` bytes + P-256 signature | ok | deposited unverified for the live nonce; the next state-changing or signing call verifies it against the blob it is handed (§4c) |
 
@@ -84,6 +84,18 @@ blob's `last_judged` names this PSBT's txid and the blob's `seq`. So:
   transaction but altered hints (which could change which inputs are classified as own) is a new
   request and needs a new `judge`;
 - the hollow-test `commit_before_sign` (core) plus this rule (shell) together close I11.
+- `sign` re-reads the liveness gates `judge` refuses on, from the blob it is handed (R17, `liveness_gate` in
+  `core/src/judge.rs`, one function for both): the owner's freeze (`FROZEN`), the rollback disarm
+  (`FRESHNESS_SEQ_BEHIND`), the deep-reorg freeze (`CHAIN_REORG`), no best header (`CHAIN_STALE`), the mandate's
+  expiry (`MANDATE_EXPIRED`). A payout judged before any of them is not signed after it. The freshness witness is
+  not repeated: its token is the host's input and would replay unchanged; what it leaves in the state is the
+  disarm, which is read. `sign` takes no third request field and refuses one that is present.
+- `sign` signs only under the mandate the judgement was made under (R17): `judge` records `Mandate::hash()` in
+  `last_judged`, and `sign`, after its own `activate_pending`, refuses `PSBT_PARSE` when the mandate in force
+  hashes to anything else. `sign` checks no cap — the caps were `judge`'s — so without this a payment judged before
+  the owner's tightening, or before a pending change matured, was signed after it. One comparison covers every way
+  a mandate can change, including an operation that does not exist yet; the owner's key and the window are not
+  in the hash, so a rotation or a charge does not end a judgement.
 
 ## 4a. The seq-fork — what stateless ecalls cost on SGX1, stated (auditor objection, R2)
 
@@ -254,7 +266,7 @@ min-difficulty rule and the walk-back to the last non-min-difficulty header), an
 greater than the median of the previous 11 (a header-validity rule consuming only header
 timestamps; **no policy decision — window, timelock, validity, freshness — consults any time**;
 all of those are heights). Forks are chosen by cumulative work (the `bitcoin` crate's `Work`);
-a reorg deeper than `maxReorg` freezes (`CHAIN_REORG`). The checkpoint's target and the period's
+a reorg deeper than `maxReorg` freezes (`CHAIN_REORG`) — only after the offered chain passed every check and has strictly more work than the best one (R17): bytes that are not a valid chain are `HEADER_INVALID`, a fork that would not win is ignored, and neither freezes. A batch that changes nothing returns no blob. The checkpoint's target and the period's
 first timestamp are part of the mandate's checkpoint (`chain.checkpoint` gains `bits` and
 `periodStartTime`) so the verifier never needs headers before the checkpoint. There is no
 future-time rule (no clock). Signet's cheap PoW and regtest's absent PoW are labeled at `status`.

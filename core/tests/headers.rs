@@ -305,3 +305,115 @@ fn repin_after_freeze_through_a_mandate_update() {
     let mut s3 = s2.clone();
     assert_eq!(apply_headers(&mut s3, &[raw(&next)]).unwrap(), 1);
 }
+
+/// The re-audit of 2026-12-06, F3 (reproducer before the fix, REQ-r17): the deep-reorg freeze fired on the attachment
+/// point alone, before the header was verified. One 80-byte header with no proof of work, naming a parent deeper than
+/// `max_reorg`, froze the signer until the owner re-pinned. A freeze is the answer to a chain that would win, not to
+/// bytes that are not a chain.
+#[test]
+fn f3_an_invalid_header_on_a_deep_parent_does_not_freeze() {
+    let (base, cp) = regtest_state(2);
+    let main = chain_from(&cp, 5, cp.time, 100);
+    let mut s = base.clone();
+    apply_headers(&mut s, &main.iter().map(raw).collect::<Vec<_>>()).unwrap();
+    // a header on main[0] (depth 4 > 2) whose hash does not meet its target
+    let mut junk = mine(&main[0], main[0].time + 10, 700);
+    while junk.validate_pow(regtest_limit()).is_ok() {
+        junk.nonce = junk.nonce.checked_add(1).expect("half of all nonces fail the regtest limit");
+    }
+    let view = s.chain.clone();
+    let e = apply_headers(&mut s, &[raw(&junk)]).unwrap_err();
+    assert_eq!(e.0, vec![Reason::HeaderInvalid], "bytes that are not a header are refused as such");
+    assert!(!s.chain.frozen, "one unverified header must not freeze the signer");
+    assert_eq!(s.chain, view, "the chain view is untouched");
+}
+
+/// F3, the other half: a deep fork that is valid but has no more work than the best chain would not be adopted at any
+/// depth, so it is not a reorg and freezes nothing.
+#[test]
+fn f3_a_valid_deep_fork_with_less_work_does_not_freeze() {
+    let (base, cp) = regtest_state(2);
+    let main = chain_from(&cp, 5, cp.time, 100);
+    let mut s = base.clone();
+    apply_headers(&mut s, &main.iter().map(raw).collect::<Vec<_>>()).unwrap();
+    let short = chain_from(&main[0], 1, main[0].time, 800); // tip 102 against 105
+    let view = s.chain.clone();
+    assert_eq!(apply_headers(&mut s, &[raw(&short[0])]).unwrap(), 0);
+    assert!(!s.chain.frozen);
+    assert_eq!(s.chain, view);
+}
+
+// ---------------- testnet4, real headers: BIP94 at a boundary, and a fork point that is a minimum-difficulty block ----------------
+//
+// The re-audit of 2026-12-06, L-1 and L-2 (REQ-r17 §5). `vectors/headers/testnet4-30228-30243.hex` holds the real
+// testnet4 headers 30228 … 30243 and `testnet4-28224.hex` the first header of their period. The period 28224 … 30239
+// has bits 0x1a0082a5; its headers 30234, 30235, 30237 and 30239 — the last one — are minimum-difficulty blocks
+// (0x1d00ffff); the boundary header 30240 carries 0x1973b070, retargeted from the period's FIRST bits (BIP94).
+
+fn load_hex(name: &str) -> Vec<[u8; 80]> {
+    let text = std::fs::read_to_string(format!("{}/../vectors/headers/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    text.lines().filter(|l| !l.trim().is_empty()).map(|l| hex::decode(l.trim()).unwrap().try_into().unwrap()).collect()
+}
+
+/// A testnet4 state pinned at header 30228, with the period data of the real chain (or a lying `period_bits`).
+fn testnet4_state(period_bits: Option<u32>) -> (State, Vec<[u8; 80]>) {
+    let (w, cold, k) = (wallet(0x01), wallet(0x02), keys());
+    let hs = load_hex("testnet4-30228-30243.hex");
+    let first = header(&load_hex("testnet4-28224.hex")[0]);
+    let cp = header(&hs[0]);
+    let mut m = base_mandate(&w, &cold);
+    m.network = Network::Testnet4;
+    m.limits.max_reorg = 6;
+    m.checkpoint = Checkpoint {
+        hash: cp.block_hash().to_byte_array(),
+        height: 30_228,
+        time: cp.time,
+        bits: cp.bits.to_consensus(),
+        period_start_time: first.time,
+        period_bits: period_bits.unwrap_or(first.bits.to_consensus()),
+    };
+    m.not_after_height = 400_000;
+    let sig = owner_sig_for(&k, &m, 0);
+    (State::new_at_init(ENCLAVE_ID, k.owner.pk, k.recovery.pk, m, sig).unwrap(), hs)
+}
+
+#[test]
+fn l1_testnet4_boundary_retargets_from_the_periods_first_bits() {
+    let (mut s, hs) = testnet4_state(None);
+    assert_eq!(
+        header(&hs[11]).bits.to_consensus(),
+        0x1d00_ffff,
+        "30239, the period's last header, is minimum-difficulty"
+    );
+    assert_eq!(header(&hs[12]).bits.to_consensus(), 0x1973_b070, "30240, the boundary");
+    assert_eq!(apply_headers(&mut s, &hs[1..]).unwrap(), 15, "the real chain across the boundary");
+    assert_eq!(s.chain.best.unwrap().height, 30_243);
+    assert_eq!(s.chain.period_bits, 0x1973_b070);
+    // the control: the same headers against a period whose first bits are said to be the limit — the boundary header
+    // does not carry what that period retargets to, and the batch is refused whole
+    let (mut lying, hs) = testnet4_state(Some(0x1d00_ffff));
+    let before = lying.clone();
+    assert_eq!(apply_headers(&mut lying, &hs[1..]).unwrap_err().0, vec![Reason::HeaderInvalid]);
+    assert_eq!(lying, before);
+}
+
+#[test]
+fn l2_testnet4_fork_from_a_minimum_difficulty_header_of_the_previous_period() {
+    let (mut s, hs) = testnet4_state(None);
+    apply_headers(&mut s, &hs[1..]).unwrap();
+    // the same two headers offered as a fork from 30239 — a minimum-difficulty header of the previous period: the
+    // period's bits are found by walking back to 30238, the batch verifies as on the direct path and, having no more
+    // work, changes nothing
+    let before = s.clone();
+    assert_eq!(apply_headers(&mut s, &hs[12..14]).unwrap(), 0, "verified like the direct path; not more work");
+    assert_eq!(s, before);
+    // the boundary header altered to minimum difficulty is refused on the fork path as on the direct one
+    let mut bad = header(&hs[12]);
+    bad.bits = CompactTarget::from_consensus(0x1d00_ffff);
+    assert_eq!(apply_headers(&mut s, &[raw(&bad)]).unwrap_err().0, vec![Reason::HeaderInvalid]);
+    // fail-closed: when `recent` no longer reaches a header that is not minimum-difficulty, the period's bits are
+    // unknown and the fork is refused
+    let mut short = s.clone();
+    short.chain.recent.retain(|r| r.height >= 30_239);
+    assert_eq!(apply_headers(&mut short, &hs[12..14]).unwrap_err().0, vec![Reason::HeaderInvalid]);
+}
