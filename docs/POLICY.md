@@ -186,7 +186,7 @@ to be provably in the restrictive direction.
 
 | Field | tightening direction |
 |---|---|
-| `destinations.trusted` | entries removed, or an entry's `maxPerTx` / `maxPerWindow` / `gap` lowered; **no entry added or changed in address/descriptor** |
+| `destinations.trusted` | an entry's `maxPerTx` / `maxPerWindow` lowered; **the set of entries unchanged: none added, none removed, every label with the identical address/descriptor** (R17: a removal or a narrower descriptor moves addresses into `unlisted`, under other caps and with their usage counted from zero, so it waits the timelock; to stop a destination at once, lower its two caps) |
 | `destinations.unlisted.*` | lowered |
 | `limits.maxPerTx`, `window.maxOutflow`, `maxFeeAbs`, `maxFeeRate`, `maxInputs`, `maxOutputs`, `ownIndexGap`, `maxReorg` | lowered |
 | `limits.maxFeePerWindow` | lowered, or absent → present |

@@ -78,17 +78,20 @@ fn required_bits(
     next_time: u32,
     period_start_time: u32,
     period_bits: u32,
+    bip94: bool,
 ) -> u32 {
     if p.no_pow_retargeting {
         return parent.bits;
     }
     let boundary = next_height.checked_rem(INTERVAL) == Some(0);
     if boundary {
-        // Core: CalculateNextWorkRequired(pindexLast, nFirstBlockTime) — from the LAST header's
-        // bits (whatever they are) and the timespan since the period's first block.
+        // Core: CalculateNextWorkRequired(pindexLast, nFirstBlockTime) — the timespan since the period's first
+        // block, and the bits of the LAST header (whatever they are); under BIP94 (testnet4) the bits of the
+        // period's FIRST header, so a minimum-difficulty block at the period's end does not reset the difficulty
+        // (REQ-r17 §5, L-1 of the re-audit of 2026-12-06).
+        let from = if bip94 { period_bits } else { parent.bits };
         let timespan = u64::from(parent.time.saturating_sub(period_start_time));
-        return CompactTarget::from_next_work_required(CompactTarget::from_consensus(parent.bits), timespan, p)
-            .to_consensus();
+        return CompactTarget::from_next_work_required(CompactTarget::from_consensus(from), timespan, p).to_consensus();
     }
     if p.allow_min_difficulty_blocks {
         let limit = p.max_attainable_target.to_compact_lossy().to_consensus();
@@ -104,9 +107,9 @@ fn required_bits(
 }
 
 /// Apply a batch of 80-byte headers. Returns the number of headers now on the main chain that
-/// were not before (0 when a fork with less work was offered). Mutates `state.chain`; on a
-/// too-deep reorg it sets `chain.frozen` **and** returns `CHAIN_REORG` — the caller seals either
-/// way.
+/// were not before (0 when a fork with less work was offered). Mutates `state.chain` only when it adopts the
+/// candidate or freezes: a verified candidate with more work that forks deeper than `maxReorg` sets `chain.frozen`
+/// **and** returns `CHAIN_REORG`; every other refusal, and `Ok(0)`, leave the state as it was.
 pub fn apply_headers(state: &mut State, raw: &[[u8; 80]]) -> Result<u32, Refusal> {
     if raw.is_empty() {
         return Ok(0);
@@ -115,6 +118,7 @@ pub fn apply_headers(state: &mut State, raw: &[[u8; 80]]) -> Result<u32, Refusal
         return Err(Reason::ChainReorg.into());
     }
     let p = params(state.network);
+    let bip94 = state.network == Network::Testnet4;
     let best = state.chain.best.ok_or_else(|| Refusal::one(Reason::ChainStale))?;
     let max_reorg = state.mandate.limits.max_reorg;
 
@@ -134,11 +138,9 @@ pub fn apply_headers(state: &mut State, raw: &[[u8; 80]]) -> Result<u32, Refusal
         }
     };
     let fork_point = state.chain.recent[fork_index];
+    // REQ-r17 §3 (F3): the depth alone freezes nothing — the freeze comes after the candidate is verified and has
+    // more work than the best chain (below)
     let depth = best.height.saturating_sub(fork_point.height);
-    if depth > max_reorg {
-        state.chain.frozen = true;
-        return Err(Reason::ChainReorg.into());
-    }
 
     // --- period data for the chain being extended ---
     let cur_period_start_height = best.height.saturating_sub(best.height.checked_rem(INTERVAL).unwrap_or(0));
@@ -150,10 +152,23 @@ pub fn apply_headers(state: &mut State, raw: &[[u8; 80]]) -> Result<u32, Refusal
             (state.chain.prev_period_start_time, 0, state.chain.period_bits)
         };
     if fork_point.height < cur_period_start_height {
-        // period_bits of the previous period: the bits of the fork point's period — every
-        // non-min-difficulty header carries them; take the fork point's own bits as the best
-        // available value (exact on mainnet/signet, where all headers of a period agree)
-        period_bits = fork_point.bits;
+        // The previous period's bits (REQ-r17 §5, L-2): where minimum-difficulty blocks exist the fork point may be
+        // one, so walk back as Core does (`GetNextWorkRequired`) — past minimum-difficulty headers, stopping at the
+        // period's first header — and take the bits found there. A walk that leaves `recent` before it ends has no
+        // answer: the batch is refused. Elsewhere every header of a period carries its bits.
+        period_bits = if p.allow_min_difficulty_blocks {
+            let limit = p.max_attainable_target.to_compact_lossy().to_consensus();
+            let mut found = None;
+            for r in state.chain.recent[..=fork_index].iter().rev() {
+                if r.bits != limit || r.height.checked_rem(INTERVAL) == Some(0) {
+                    found = Some(r.bits);
+                    break;
+                }
+            }
+            found.ok_or_else(|| Refusal::one(Reason::HeaderInvalid))?
+        } else {
+            fork_point.bits
+        };
     }
 
     // --- verify the candidate ---
@@ -166,7 +181,7 @@ pub fn apply_headers(state: &mut State, raw: &[[u8; 80]]) -> Result<u32, Refusal
         }
         let height = parent.height.checked_add(1).ok_or_else(|| Refusal::one(Reason::Overflow))?;
         let bits = h.bits.to_consensus();
-        let required = required_bits(&p, &parent, height, h.time, period_start_time, period_bits);
+        let required = required_bits(&p, &parent, height, h.time, period_start_time, period_bits, bip94);
         if bits != required {
             return Err(Reason::HeaderInvalid.into());
         }
@@ -195,6 +210,12 @@ pub fn apply_headers(state: &mut State, raw: &[[u8; 80]]) -> Result<u32, Refusal
     let tip = *chain.last().ok_or_else(|| Refusal::one(Reason::ChainStale))?;
     if work_of(&tip) <= work_of(&best) {
         return Ok(0);
+    }
+    // --- the deep-reorg freeze: a chain valid by every rule above, with strictly more work, forking deeper than
+    // `maxReorg` — never bytes that are not a chain, never a fork that would not win (REQ-r17 §3) ---
+    if depth > max_reorg {
+        state.chain.frozen = true;
+        return Err(Reason::ChainReorg.into());
     }
     let added = tip.height.saturating_sub(best.height).saturating_add(depth);
     let keep = max_reorg.saturating_add(RECENT_EXTRA) as usize;

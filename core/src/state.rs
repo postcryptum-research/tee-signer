@@ -565,12 +565,13 @@ impl State {
     /// operation; idempotent.
     pub fn activate_pending(&mut self) {
         let Some(best) = self.chain.best.map(|c| c.height) else { return };
-        if let Some(p) = &self.pending {
+        // REQ-r17 §4 (F4): while the chain is frozen by a deep reorg the pending MANDATE does not activate — the
+        // freeze ends only by the owner's signed re-pin (`apply_message`), after a cancel if a mandate is pending.
+        // The pending owner rotation below still activates: it does not touch the chain view, and holding it back
+        // would hand the re-pin to the key being retired.
+        if let Some(p) = self.pending.as_ref().filter(|_| !self.chain.frozen) {
             if best >= p.activation_height {
                 let p = p.clone();
-                if self.chain.frozen && p.mandate.checkpoint != self.mandate.checkpoint {
-                    self.chain = ChainState::from_checkpoint(&p.mandate.checkpoint);
-                }
                 self.mandate = p.mandate;
                 self.mandate_sig = p.sig;
                 self.pending = None;
