@@ -27,6 +27,17 @@ jobs:
       - run: cd core && cargo clippy --all-targets --features hollow-test -- -D warnings
       - run: cd core && cargo test --features hollow-test
 
+  release-tag:
+    name: release tag (the declared tag, checked; placed by release.yml on the merge)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - run: scripts/release-tag-test.sh
+      - run: scripts/release-tag.sh        # what this tree declares: "tag=<tag>" if merging it would place one
+
   rcore-nosgx:
     name: rcore (nosgx replay tests)
     runs-on: ubuntu-24.04

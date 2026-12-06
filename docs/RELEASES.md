@@ -20,15 +20,21 @@ agree on, not two.
   `vX.Y.Z-pre-internal-audit` (an audit by the project's own auditing side) or `vX.Y.Z-pre-external-audit` /
   `vX.Y.Z-post-external-audit` (an audit by an outside party). Before the first release an audit names its commit
   and nothing is tagged.
-- **A tag is never moved.** Release and audit tags are annotated tags and are never deleted or re-pointed: a
-  mistake gets a new version. *Saves:* "the commit a full audit read" silently meaning another commit.
+- **The tag is in the pull request, and CI places it** (the owner's rule, 2026-12-07). A pull request declares a
+  tag by adding `releases/<tag>.md` — for a release, its notes. It is agreed like any other pull request; on its
+  merge to `main` the `release` workflow places the annotated tag on the merge commit and, for a release, publishes
+  the notes. Nobody tags by hand, so there is no question of who does. `scripts/release-tag.sh` is the whole rule
+  (one new tag per merge; a release's crates and plugin at its version); the pull request's CI runs it as a check
+  and shows the tag that merging would place. *Saves:* a tag nobody reviewed.
+- **A tag is never moved.** The workflow does not touch a tag that exists, and tags are never deleted or
+  re-pointed: a mistake gets a new version. *Saves:* "the commit a full audit read" silently meaning another commit.
 - **By event, no calendar.** A release follows a closed full audit and nothing else. *Saves:* releases that are noise.
 - **The changelog is gathered at release time** from the merged pull requests, with a short hand-written head for a
   user. No file that every pull request edits. *Saves:* merge conflicts in a shared file.
 
 ## What a release is
 
-A tag, and release notes that hold:
+A tag, and release notes (`releases/vX.Y.Z.md`, in the pull request that declares the tag) that hold:
 
 1. the head for a user: what changed for someone running a store, and what they must do (a new measurement means a
    new build, a ceremony and a new wallet — `docs/FAQ.md`);
