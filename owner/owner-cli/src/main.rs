@@ -707,6 +707,12 @@ fn btc_sat(v: &serde_json::Value) -> Result<u64> {
     Ok(bitcoin::Amount::from_btc(btc).map_err(|e| anyhow!("amount {btc}: {e}"))?.to_sat())
 }
 
+/// Whether a collateral URL names Intel's PCS (C-R5-2). The quote chain is verified to the pinned Intel root
+/// whatever served the collateral; this check is about where the tool is willing to ask.
+fn pccs_is_intel_pcs(pccs: &str) -> bool {
+    pccs.starts_with("https://api.trustedservices.intel.com")
+}
+
 /// The mandate's next nonce from the one the (untrusted) daemon reports: `+ 1`, refused at the end of
 /// the range instead of wrapping to 0.
 fn next_nonce(current: u64) -> Result<u64> {
@@ -3441,7 +3447,7 @@ fn attest_record(
     if root_sha != INTEL_SGX_ROOT_CA_SHA256 {
         bail!("refused: the compiled-in Intel SGX Root CA does not match its pinned hash ({root_sha})");
     }
-    if !pccs.starts_with("https://api.trustedservices.intel.com") {
+    if !pccs_is_intel_pcs(pccs) {
         bail!("refused: collateral must come from Intel PCS v4 (got {pccs}); Azure THIM is not the authority here (C-R5-2)");
     }
 
@@ -3775,6 +3781,17 @@ mod rule9_tests {
         assert!(json_u64(&serde_json::json!(-1), "n").is_err());
         assert!(json_u64(&serde_json::json!(1.5), "n").is_err());
         assert!(json_u64(&serde_json::json!("7"), "n").is_err());
+    }
+
+    /// issue #23, the reproducer (committed before the fix): the prefix check takes a lookalike host for Intel's.
+    #[test]
+    fn pccs_prefix_check_accepts_a_lookalike_host() {
+        assert!(pccs_is_intel_pcs("https://api.trustedservices.intel.com"));
+        assert!(
+            pccs_is_intel_pcs("https://api.trustedservices.intel.com.example.net"),
+            "the defect: a lookalike passes"
+        );
+        assert!(pccs_is_intel_pcs("https://api.trustedservices.intel.com@example.net/"), "the defect: userinfo passes");
     }
 
     #[test]
