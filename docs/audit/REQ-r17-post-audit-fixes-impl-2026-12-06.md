@@ -1,6 +1,6 @@
 # REQ-r17 — the fixes of the full re-audit of 2026-12-06 in `core/` and `enclave/` — IMPL — 2026-12-06
 
-**Status:** sent to the auditor 2026-12-06. Branch `r17-post-audit-fixes`, pull request #50; the DESIGN-PASS is
+**Status:** IMPL-PASS 2026-12-06 at `b2a7df7` (`RESP-r17-post-audit-fixes-impl-2026-12-06.md`). Sent to the auditor 2026-12-06. Branch `r17-post-audit-fixes`, pull request #50; the DESIGN-PASS is
 `RESP-r17-post-audit-fixes-design-2026-12-06.md`. By the owner's rule for this cycle (issue #49) the auditor's approval
 on the pull request is the IMPL-PASS.
 
