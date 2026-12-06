@@ -32,6 +32,14 @@ history and issues; the audit record in `docs/audit/` names the old address and 
 file and commit links redirect here; the issue is [#1](https://github.com/postcryptum-research/tee-signer/issues/1)
 of this repository, and every commit the record refers to is in this history.
 
+## Full audits and releases
+
+The REQ/RESP cycle above is the partial reading every change gets. A **full audit** reads the whole product code at
+one commit, and a release tag is that commit plus the fixes of its findings, re-read: what starts one, what
+development does while it runs, what a finding blocks and when it is closed are in
+[`../RELEASES.md`](../RELEASES.md). In the fix cycle after a full audit the auditor's approval on the pull request is
+the IMPL-PASS for that round's fixes.
+
 ## The queue
 
 `CONDITIONS.md` is the worked table of every carried condition (round, status). A condition is
