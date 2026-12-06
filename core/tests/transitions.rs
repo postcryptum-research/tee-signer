@@ -121,7 +121,9 @@ fn classifier_fails_toward_loosening() {
     type Case = (&'static str, Box<dyn Fn(&mut Mandate)>, Change);
     let cases: Vec<Case> = vec![
         ("identical", Box::new(|_| {}), Change::Tightening),
-        ("remove trusted", Box::new(|m| m.destinations.trusted.clear()), Change::Tightening),
+        // REQ-r17 §1 (H-1): the set of trusted classes may not change in a tightening — a removal takes addresses into
+        // `unlisted`, so it waits the timelock like an addition (this case expected `Tightening` before R17)
+        ("remove trusted", Box::new(|m| m.destinations.trusted.clear()), Change::Loosening),
         (
             "add trusted",
             Box::new(|m| {
@@ -141,7 +143,7 @@ fn classifier_fails_toward_loosening() {
                     *gap = 5
                 }
             }),
-            Change::Tightening,
+            Change::Loosening, // REQ-r17 §1 (H-1): the addresses past the gap leave the class (`Tightening` before R17)
         ),
         (
             "trusted matcher gap raised",

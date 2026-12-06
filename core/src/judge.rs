@@ -123,6 +123,30 @@ fn judge_inner(
     }
 }
 
+/// The liveness gates: the facts of the sealed state under which nothing is judged and nothing is signed (REQ-r17 §2,
+/// F1 of the re-audit of 2026-12-06). JUDGE and SIGN both call it, so a transaction judged before the owner's freeze, a
+/// rollback disarm, a deep-reorg freeze or the mandate's expiry is not signed after it. Returns the best header.
+///
+/// The freshness witness is not part of it: the token is the host's input and the best header moves only when the
+/// host feeds headers, so the token JUDGE accepted replays at SIGN unchanged; what the witness check leaves in the
+/// state is `armed`, which is here.
+pub fn liveness_gate(s: &State) -> Result<crate::state::HeaderRec, Reason> {
+    if s.frozen {
+        return Err(Reason::Frozen);
+    }
+    if !s.armed {
+        return Err(Reason::FreshnessSeqBehind);
+    }
+    if s.chain.frozen {
+        return Err(Reason::ChainReorg);
+    }
+    let best = s.chain.best.ok_or(Reason::ChainStale)?;
+    if best.height > s.mandate.not_after_height {
+        return Err(Reason::MandateExpired);
+    }
+    Ok(best)
+}
+
 fn judge_checks(
     s: &mut State,
     c: &Classified,
@@ -133,20 +157,8 @@ fn judge_checks(
     let l = m.limits;
     let no = |r: Reason| (Refusal::one(r), false);
 
-    // --- liveness gates ---
-    if s.frozen {
-        return Err(no(Reason::Frozen));
-    }
-    if !s.armed {
-        return Err(no(Reason::FreshnessSeqBehind));
-    }
-    if s.chain.frozen {
-        return Err(no(Reason::ChainReorg));
-    }
-    let best = s.chain.best.ok_or_else(|| no(Reason::ChainStale))?;
-    if best.height > m.not_after_height {
-        return Err(no(Reason::MandateExpired));
-    }
+    // --- liveness gates (one function, shared with SIGN: REQ-r17 §2) ---
+    let best = liveness_gate(s).map_err(no)?;
 
     // --- freshness witness (R13: two checks, tip and sequence) ---
     if m.freshness.required {
@@ -282,11 +294,11 @@ fn judge_checks(
     if fee > l.max_fee_abs {
         reasons.push(Reason::FeeAbs);
     }
-    // a rate cap too large to multiply is no cap at all; `max_fee_abs` still binds
-    if let Some(max_fee) = l.max_fee_rate.checked_mul(c.vsize_lower_bound) {
-        if fee > max_fee {
-            reasons.push(Reason::FeeRate);
-        }
+    // REQ-r17 §5 (F13): the mandate's validation bounds the rate, so the product does not overflow; if it ever
+    // did, that is a refusal — a cap is never skipped
+    let max_fee = l.max_fee_rate.checked_mul(c.vsize_lower_bound).ok_or_else(|| no(Reason::Overflow))?;
+    if fee > max_fee {
+        reasons.push(Reason::FeeRate);
     }
 
     // --- per-window caps ---

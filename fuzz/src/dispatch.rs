@@ -81,7 +81,7 @@ const OUT_CAP: usize = 1024 * 1024;
 
 const TAG: &[u8] = b"NOSGX-SEAL-V1";
 const AAD: &[u8] = b"tee-signer/envelope/v1";
-const ENVELOPE_VERSION: u16 = 2; // R14: the genesis anchor
+const ENVELOPE_VERSION: u16 = 3; // R17-S1: the judged mandate's hash in the sign record (2 = R14, the genesis anchor)
 /// `session::TPM_PROOF_MAX` (R13 L-06): the largest proof the decoder accepts — 4 + `MAX_ATTEST_LEN` + 64 = 580
 /// bytes (73 words; 576 before R13) — a longer deposit is refused at the deposit (`TPM_NONCE`).
 const PROOF_STORE: usize = 580;
@@ -179,6 +179,7 @@ pub struct Lj {
     pub psbt_hash: [u8; 32],
     pub txid: [u8; 32],
     pub seq: u64,
+    pub mandate_hash: [u8; 32],
     pub receipt: Vec<u8>,
 }
 
@@ -211,7 +212,7 @@ fn encode_env(e: &Env) -> Vec<u8> {
             enc.bytes(&s.encode());
         })
         .option(e.last_judged.as_ref(), |enc, l| {
-            enc.fixed(&l.psbt_hash).fixed(&l.txid).u64(l.seq).bytes(&l.receipt);
+            enc.fixed(&l.psbt_hash).fixed(&l.txid).u64(l.seq).fixed(&l.mandate_hash).bytes(&l.receipt);
         });
     enc.finish()
 }
@@ -246,7 +247,13 @@ fn decode_env_versioned(b: &[u8]) -> Option<(Env, Option<u16>)> {
         .ok()?;
     let last_judged = d
         .option(|d| {
-            Ok(Lj { psbt_hash: d.fixed()?, txid: d.fixed()?, seq: d.u64()?, receipt: d.bytes(limits::MAX_SMALL)? })
+            Ok(Lj {
+                psbt_hash: d.fixed()?,
+                txid: d.fixed()?,
+                seq: d.u64()?,
+                mandate_hash: d.fixed()?,
+                receipt: d.bytes(limits::MAX_SMALL)?,
+            })
         })
         .ok()?;
     d.finish().ok()?;
@@ -305,7 +312,7 @@ fn seal_env(env: &Env, advance_ops: bool) -> Vec<u8> {
         if advance_ops {
             s.bump_ops().expect("the model never reaches u64::MAX operations");
         }
-        s.bump_tpm();
+        s.bump_tpm().expect("the model never reaches u64::MAX on the counter");
     }
     seal_container(&encode_env(&e))
 }
@@ -972,6 +979,9 @@ impl H {
         let Ok(req) = SealedWith::decode(input, limits::MAX_HEADERS.saturating_mul(80)) else {
             return refused(r, &hi(), "HEADERS");
         };
+        if req.extra.is_some() {
+            return refused(r, &hi(), "HEADERS"); // R17 §6: a third field is refused, not ignored
+        }
         if req.data.len() % 80 != 0 {
             return refused(r, &hi(), "HEADERS");
         }
@@ -983,8 +993,18 @@ impl H {
             return refused(r, &c, "HEADERS");
         }
         let hs: Vec<[u8; 80]> = req.data.chunks_exact(80).map(|c| c.try_into().unwrap()).collect();
+        let chain_before = s.chain.clone();
         let res = apply_headers(&mut s, &hs);
         let best_height = s.chain.best.map(|b| b.height).unwrap_or(0);
+        if s.chain == chain_before {
+            // R17 §6: a batch that changed nothing returns no blob — nothing is sealed, nothing is adopted
+            return match res {
+                Ok(n) => {
+                    accepted(r, &HeadersResponse { sealed: Vec::new(), accepted: n, best_height }.encode(), "HEADERS")
+                }
+                Err(rf) => refused(r, &codes(&rf), "HEADERS"),
+            };
+        }
         env.state = Some(s);
         let sealed = seal_env(&env, false);
         match res {
@@ -1006,6 +1026,9 @@ impl H {
     fn check_apply(&mut self, input: &[u8], r: &Response) {
         let pi = || one(Reason::PolicyInvalid);
         let Ok(req) = SealedWith::decode(input, limits::MAX_MESSAGE) else { return refused(r, &pi(), "APPLY_MESSAGE") };
+        if req.extra.is_some() {
+            return refused(r, &pi(), "APPLY_MESSAGE"); // R17 §6: a third field is refused, not ignored
+        }
         let Ok(msg) = Message::decode(&req.data) else { return refused(r, &pi(), "APPLY_MESSAGE") };
         let opened = match &msg {
             Message::Anchor { .. } => self.open_stale(&req.sealed),
@@ -1090,6 +1113,7 @@ impl H {
                     psbt_hash: signer_core::sha256(&req.data),
                     txid: summary.txid,
                     seq: state.seq,
+                    mandate_hash: state.mandate.hash(),
                     receipt: receipt.clone(),
                 });
                 env.state = Some(state);
@@ -1122,6 +1146,9 @@ impl H {
     fn check_sign(&mut self, input: &[u8], r: &Response) {
         let pp = || one(Reason::PsbtParse);
         let Ok(req) = SealedWith::decode(input, limits::MAX_PSBT) else { return refused(r, &pp(), "SIGN") };
+        if req.extra.is_some() {
+            return refused(r, &pp(), "SIGN"); // R17 §6: a third field is refused, not ignored
+        }
         let (env, mut s) = match self.open_fresh(&req.sealed) {
             Ok(x) => x,
             Err(c) => return refused(r, &c, "SIGN"),
@@ -1134,8 +1161,31 @@ impl H {
         }
         s.activate_pending(); // R13: the same ordering as JUDGE
                               // the two-phase rule: only the PSBT this very blob was charged for, byte for byte
+                              // R17 §2 (F1), written out here and not taken from the core: SIGN refuses on the sealed liveness facts
+                              // JUDGE refuses on, in JUDGE's order
+        let live = if s.frozen {
+            Some(Reason::Frozen)
+        } else if !s.armed {
+            Some(Reason::FreshnessSeqBehind)
+        } else if s.chain.frozen {
+            Some(Reason::ChainReorg)
+        } else {
+            match s.chain.best {
+                None => Some(Reason::ChainStale),
+                Some(b) if b.height > s.mandate.not_after_height => Some(Reason::MandateExpired),
+                Some(_) => None,
+            }
+        };
+        if let Some(reason) = live {
+            return refused(r, &one(reason), "SIGN");
+        }
         let Some(lj) = env.last_judged.as_ref() else { return refused(r, &pp(), "SIGN") };
         if lj.psbt_hash != signer_core::sha256(&req.data) || lj.seq != s.seq {
+            return refused(r, &pp(), "SIGN");
+        }
+        // REQ-r17-S1: SIGN signs only under the mandate the judgement was made under, whatever operations lie
+        // between — an owner's update, a pending change matured by the activation above, anything else
+        if lj.mandate_hash != s.mandate.hash() {
             return refused(r, &pp(), "SIGN");
         }
         let Some(net) = network_from(env.network) else { return refused(r, &one(Reason::PolicyNetwork), "SIGN") };
@@ -1424,7 +1474,7 @@ impl H {
         // the injected state is sealed as given (bumped if TPM-bound)
         let env = open_env(&self.blob).expect("adopted");
         let want = state.map(|mut s| {
-            s.bump_tpm();
+            s.bump_tpm().expect("an injected counter below u64::MAX");
             s
         });
         assert_eq!(env.state, want, "F10 TEST_INIT: the sealed state is not the injected one");

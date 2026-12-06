@@ -727,7 +727,8 @@ impl SignResponse {
 /// `HEADERS` success payload.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeadersResponse {
-    /// Sealed blob (chain view advanced, or frozen).
+    /// Sealed blob (chain view advanced, or frozen). Empty when the batch changed nothing (R17): the blob the host
+    /// holds stays the current one.
     pub sealed: Vec<u8>,
     /// Headers newly on the main chain.
     pub accepted: u32,

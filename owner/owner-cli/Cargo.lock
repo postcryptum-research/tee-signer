@@ -3317,6 +3317,7 @@ dependencies = [
  "pbkdf2 0.12.2",
  "secp256k1",
  "sha2 0.10.9",
+ "zeroize",
 ]
 
 [[package]]

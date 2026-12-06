@@ -4,6 +4,7 @@
 # prints the verdict, and restores core/ with git. Refuses to start unless core/ is clean; checks that
 # core/ is clean at the end. Nothing is committed; nothing here ever reaches main.
 #   fuzz/injected-defects.sh            run every case
+#   ONLY='R17' fuzz/injected-defects.sh run the cases whose name matches the regex (a round's own cases)
 # The auditor re-runs this in a decorrelated clone (RESP-r10 C7). Cases are phase 1 (decoders); phase 2
 # adds the Σ-overflow guard (F7) and the C-R9-C freshness gate (F10); R12 adds the override bindings.
 set -uo pipefail
@@ -13,10 +14,11 @@ cd "$ROOT"
 rc=0
 gate() {
   (cd fuzz && cargo test -q --no-default-features --test replay 2>&1 \
-    | grep -E 'test result|fails its oracle|C-R10|C-R9|F10|Dec::|not reflexive|STATE_INVALID|POLICY_TOO_EXPENSIVE|R11|R12|ops|ARM_' | sed 's/^thread.*panicked at //' | sort -u | head -6)
+    | grep -E 'test result|fails its oracle|C-R10|C-R9|F10|Dec::|not reflexive|STATE_INVALID|POLICY_TOO_EXPENSIVE|R11|R12|R17|ops|ARM_' | sed 's/^thread.*panicked at //' | sort -u | head -6)
 }
 case_() { # <name> <file> <sed-expr> <text that must be present after the edit>
   local name=$1 file=$2 expr=$3 must=$4 out
+  if [ -n "${ONLY:-}" ] && ! [[ $name =~ $ONLY ]]; then return; fi
   echo "== $name"
   sed -i -E "$expr" "$file"
   if ! grep -qF -- "$must" "$file"; then echo "   the edit did not apply (expected: $must)"; git checkout -- core/ enclave/rcore/src/; rc=3; return; fi
@@ -164,6 +166,22 @@ case_ "R16 (issue #40): the usage list is not bounded at judge time (a 65th labe
 case_ "R16 (issue #41): a state of an older version number is decoded" \
   core/src/state.rs 's/^        if version != STATE_VERSION_WINDOW \{$/        if version != STATE_VERSION_WINDOW \&\& version != 3 {/' 'if version != STATE_VERSION_WINDOW && version != 3 {'
 
+# --- R17 (the re-audit of 2026-12-06): H-1 the class property, F1 the gate at SIGN, F3 the freeze after the
+# verification, F4 no activation on a frozen chain ---
+case_ "R17 H-1: the removal check dropped (a trusted entry removed is a tightening again)" \
+  core/src/mandate.rs 's/^        clear\(new\.destinations\.trusted\.iter\(\)\.any\(\|n\| n\.label == o\.label\)\);$/        let _ = o;/' '        let _ = o;'
+case_ "R17 H-1: the matcher equality relaxed (a narrower descriptor of the same kind is a tightening again)" \
+  core/src/mandate.rs 's/^                clear\(o\.matcher == n\.matcher\);$/                clear(core::mem::discriminant(\&o.matcher) == core::mem::discriminant(\&n.matcher));/' 'clear(core::mem::discriminant(&o.matcher) == core::mem::discriminant(&n.matcher));'
+case_ "R17 F1: SIGN no longer reads the liveness gate (a judged payout is signed after FREEZE)" \
+  enclave/rcore/src/ops.rs 's/^    if let Err\(r\) = liveness_gate\(&s\) \{$/    if let (Err(r), true) = (liveness_gate(\&s), false) {/' 'if let (Err(r), true) = (liveness_gate(&s), false) {'
+case_ "R17 F1: the gate's owner-freeze branch dropped (JUDGE and SIGN both)" \
+  core/src/judge.rs '/^pub fn liveness_gate/,/^}/s/^    if s\.frozen \{$/    if false \&\& s.frozen {/' 'if false && s.frozen {'
+case_ "R17 F3: the freeze back above the verification (one unverified header on a deep parent freezes)" \
+  core/src/headers.rs 's/^    let depth = best\.height\.saturating_sub\(fork_point\.height\);$/    let depth = best.height.saturating_sub(fork_point.height); if depth > max_reorg { state.chain.frozen = true; return Err(Reason::ChainReorg.into()); }/' 'if depth > max_reorg { state.chain.frozen = true; return Err(Reason::ChainReorg.into()); }'
+case_ "R17 F4: the frozen check on activation dropped (a pending mandate activates on a frozen chain)" \
+  core/src/state.rs 's/self\.pending\.as_ref\(\)\.filter\(\|_\| !self\.chain\.frozen\)/self.pending.as_ref().filter(|_| true)/' 'self.pending.as_ref().filter(|_| true)'
+case_ "R17 S1: SIGN no longer compares the judged mandate (a payout judged before a tightening is signed after it)" \
+  enclave/rcore/src/ops.rs 's/if lj\.mandate_hash != s\.mandate\.hash\(\) \{/if false \&\& lj.mandate_hash != s.mandate.hash() {/' 'if false && lj.mandate_hash != s.mandate.hash() {'
 
 echo "== core/ and enclave/rcore/src/ restored: $([ -z "$(git status --porcelain core/ enclave/rcore/src/)" ] && echo clean || echo 'DIRTY — check git status')"
 [ "$rc" = 0 ] && echo "== every injected defect was caught" || echo "== rc=$rc (1 = a defect was NOT caught; 3 = an edit did not apply)"

@@ -253,6 +253,40 @@ fn check_compare_pair(a: &Mandate, b: &Mandate) {
         assert_eq!(ab, Ok(Change::Tightening), "C-R10-5: equal mandates not Tightening");
         return;
     }
+    // R17 (H-1, REQ-r17 §1) — the class property, both directions: in a tightening no script changes its class and
+    // no class's caps rise. Stated here on the matchers themselves, not through `compare`'s own rule: every installed
+    // trusted entry has an entry of the same label in the new mandate whose matcher covers every script the installed
+    // one matches (so nothing falls into `unlisted`), with no cap higher; and the unlisted caps are not higher.
+    for (x, y, v, dir) in [(a, b, &ab, "a→b"), (b, a, &ba, "b→a")] {
+        if *v != Ok(Change::Tightening) {
+            continue;
+        }
+        for o in &x.destinations.trusted {
+            let n = y.destinations.trusted.iter().find(|n| n.label == o.label);
+            let ok = n.is_some_and(|n| {
+                let covers = match (&o.matcher, &n.matcher) {
+                    (Matcher::Address { script_pubkey: p }, Matcher::Address { script_pubkey: q }) => p == q,
+                    (
+                        Matcher::Descriptor { xpub: xo, branches: bo, gap: go },
+                        Matcher::Descriptor { xpub: xn, branches: bn, gap: gn },
+                    ) => xo == xn && bo.iter().all(|b| bn.contains(b)) && go <= gn,
+                    _ => false,
+                };
+                covers && n.max_per_tx <= o.max_per_tx && n.max_per_window <= o.max_per_window
+            });
+            assert!(
+                ok,
+                "R17 H-1 ({dir}): a Tightening takes scripts of the trusted entry {:?} out of their class or raises its caps; the mandates differ in {:?}",
+                o.label,
+                mandate_diff(x, y)
+            );
+        }
+        let (ou, nu) = (x.destinations.unlisted, y.destinations.unlisted);
+        assert!(
+            nu.max_per_tx <= ou.max_per_tx && nu.max_per_window <= ou.max_per_window,
+            "R17 H-1 ({dir}): a Tightening raises the unlisted caps"
+        );
+    }
     if ab == Ok(Change::Tightening) && ba == Ok(Change::Tightening) {
         panic!(
             "C-R10-5: two distinct mandates classify as mutual Tightening; they differ in {:?}\n a = {}\n b = {}",

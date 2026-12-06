@@ -13,6 +13,7 @@ One line per crate that reaches the enclave through `signer-core` (measured with
 | `secp256k1` | =0.29.1 | crates.io (rust-bitcoin) | ECDSA signing (RFC6979, low-s), pubkey derivation, receipt signatures | `alloc`, `lowmemory`; context randomization wired in R2 (C-R10c) |
 | `sha2` | =0.10.9 | crates.io (RustCrypto) | SHA-256 for canonical hashes and domain-separated digests | `force-soft` — and the build asserts no `cpuid` (C-R10a) |
 | `p256` | =0.13.2 | crates.io (RustCrypto) | verify owner / recovery / witness P-256 ECDSA signatures | `ecdsa`, `arithmetic` |
+| `zeroize` | =1.9.1 | crates.io (RustCrypto) | erase derived child keys after signing and the mnemonic's bit buffer (R17; in the closure before R17 through `p256`, named directly since) | `alloc` |
 
 ## Transitive (as locked)
 
