@@ -282,8 +282,10 @@ fn check_sequence(v: &[Verified], hwm: &Hwm, codes: &mut Vec<String>, notes: &mu
             hwm.seq
         ));
     }
+    // issue #23: one set of the log's txids, so the check is linear in the two lists
+    let in_log: std::collections::HashSet<&str> = v.iter().map(|r| r.txid.as_str()).collect();
     for t in &hwm.txids {
-        if !v.iter().any(|r| &r.txid == t) {
+        if !in_log.contains(t.as_str()) {
             codes.push("SEQ_REGRESSION".into());
             notes.push(format!("a previously verified receipt ({t}) is gone from the host's log"));
         }

@@ -708,9 +708,20 @@ fn btc_sat(v: &serde_json::Value) -> Result<u64> {
 }
 
 /// Whether a collateral URL names Intel's PCS (C-R5-2). The quote chain is verified to the pinned Intel root
-/// whatever served the collateral; this check is about where the tool is willing to ask.
+/// whatever served the collateral; this check is about where the tool is willing to ask. Issue #23: the host
+/// must END where Intel's does — the origin alone or the origin followed by a path — so a lookalike
+/// (`…intel.com.example.net`) or a userinfo form (`…intel.com@example.net`) is refused.
 fn pccs_is_intel_pcs(pccs: &str) -> bool {
-    pccs.starts_with("https://api.trustedservices.intel.com")
+    match pccs.strip_prefix("https://api.trustedservices.intel.com") {
+        Some(rest) => rest.is_empty() || rest.starts_with('/'),
+        None => false,
+    }
+}
+
+/// A counter from the (untrusted) status for DISPLAY: the number, or the words that it is absent — never 0
+/// (issue #23; the anchor's own counter comes from the attested proof, C-R9-D).
+fn counter_shown(v: &serde_json::Value) -> String {
+    v.as_u64().map_or_else(|| "a value the status does not report".to_string(), |n| n.to_string())
 }
 
 /// The mandate's next nonce from the one the (untrusted) daemon reports: `+ 1`, refused at the end of
@@ -3200,7 +3211,7 @@ fn main() -> Result<()> {
             if st["tpm_bound"].as_bool() == Some(true) {
                 println!(
                     "the state is already TPM-bound (expects {}); this anchor RE-PINS it",
-                    st["tpm_expected"].as_u64().unwrap_or(0)
+                    counter_shown(&st["tpm_expected"])
                 );
             }
             println!("enclave load {session}: boot challenge {challenge_hex}");
@@ -3232,7 +3243,7 @@ fn main() -> Result<()> {
             } else {
                 let st = sd.get("/v1/status")?;
                 if st["tpm_bound"].as_bool() == Some(true) && st["boot_armed"].as_bool() == Some(true) {
-                    println!("anchored: the state expects counter {} and this load is armed; restarts now need no owner while the TPM agrees", st["tpm_expected"].as_u64().unwrap_or(0));
+                    println!("anchored: the state expects counter {} and this load is armed; restarts now need no owner while the TPM agrees", counter_shown(&st["tpm_expected"]));
                 } else {
                     bail!("the enclave did not report tpm_bound + armed after the anchor was accepted");
                 }
@@ -3783,15 +3794,26 @@ mod rule9_tests {
         assert!(json_u64(&serde_json::json!("7"), "n").is_err());
     }
 
-    /// issue #23, the reproducer (committed before the fix): the prefix check takes a lookalike host for Intel's.
+    /// issue #23 (the reproducer, inverted by the fix): only Intel's origin, alone or with a path, is asked.
     #[test]
-    fn pccs_prefix_check_accepts_a_lookalike_host() {
+    fn pccs_check_refuses_a_lookalike_host() {
         assert!(pccs_is_intel_pcs("https://api.trustedservices.intel.com"));
-        assert!(
-            pccs_is_intel_pcs("https://api.trustedservices.intel.com.example.net"),
-            "the defect: a lookalike passes"
-        );
-        assert!(pccs_is_intel_pcs("https://api.trustedservices.intel.com@example.net/"), "the defect: userinfo passes");
+        assert!(pccs_is_intel_pcs("https://api.trustedservices.intel.com/"));
+        assert!(pccs_is_intel_pcs("https://api.trustedservices.intel.com/sgx/certification/v4"));
+        assert!(!pccs_is_intel_pcs("https://api.trustedservices.intel.com.example.net"));
+        assert!(!pccs_is_intel_pcs("https://api.trustedservices.intel.com@example.net/"));
+        assert!(!pccs_is_intel_pcs("https://api.trustedservices.intel.com:8443/"));
+        assert!(!pccs_is_intel_pcs("http://api.trustedservices.intel.com"));
+        assert!(!pccs_is_intel_pcs("https://global.acccache.azure.net/sgx/certification/v4"));
+    }
+
+    /// issue #23: a counter the status does not carry is shown as absent, never as 0.
+    #[test]
+    fn counter_shown_never_reads_an_absent_field_as_zero() {
+        assert_eq!(counter_shown(&serde_json::json!(2474)), "2474");
+        assert_eq!(counter_shown(&serde_json::json!(0)), "0");
+        assert!(!counter_shown(&serde_json::Value::Null).contains('0'));
+        assert!(!counter_shown(&serde_json::json!("7")).contains('7'));
     }
 
     #[test]
