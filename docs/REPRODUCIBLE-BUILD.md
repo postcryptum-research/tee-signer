@@ -64,7 +64,11 @@ What happens:
    was `ubuntu:22.04` by tag — the Intel SGX SDK and PSW packages at `2.28.100.1` / DCAP `1.25.100.1` from Intel's repository, whose signing key is
    checked against its recorded sha256 before apt trusts it, Rust `1.92.0` as the standalone installer of that release
    checked against its recorded sha256 (before the re-audit of 2026-12-06 it was installed by the `rustup` script fetched
-   at build time, pinned by version only), the crate
+   at build time, pinned by version only). **The repository key expires on 2027-03-20.** After that date apt refuses
+   the repository under this key, and when Intel extends or replaces the key the file served changes and the pinned
+   sha256 fails: either way the recipe then changes (the new key's sha256), and the build comparison shows that the
+   measurement does not move with it. Intel's repository is not a dated snapshot as the Ubuntu archive is, so a
+   rebuild of a published measurement after that date needs the recipe of that day, not this one. Then the crate
    closure fetched once with `--locked` so the build itself runs offline, `SOURCE_DATE_EPOCH` fixed.
    The image compiles the unsigned `enclave.so` and the daemon.
 2. A container signs the enclave with the key at `ENCLAVE_KEY` (generated on the spot if the file
