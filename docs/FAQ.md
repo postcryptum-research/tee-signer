@@ -209,7 +209,10 @@ docker exec tee-btcpay-tee-signer-1 signerd status --state-dir /var/lib/signerd 
 shows `installed: true`. Carry `status.json` back whenever you want the laptop's copy current.
 
 **7. Point BTCPay at the signer.** Plugin settings page: signerd URL `http://tee-signer:7390`
-(the sidecar's name in the stack), the token (in the sidecar's state volume: `docker exec
+(the sidecar's name in the stack — the only address a store may name unless the server's operator
+lists others: the environment variable `TEE_SIGNER_ALLOWED_URLS` of the BTCPay Server container,
+comma-separated `http(s)://host:port`; any other URL is not saved, and a redirect is never
+followed), the token (in the sidecar's state volume: `docker exec
 tee-btcpay-tee-signer-1 cat /var/lib/signerd/token`), minimum confirmations, a fallback fee
 rate. Enable the **TEE signer** payout processor for the store's on-chain payouts; use **Send
 through the enclave** for manual sends. Create a small pull payment and a payout: the processor

@@ -57,8 +57,8 @@ public class GreenfieldTeeSignerController : ControllerBase
     public async Task<IActionResult> ApiSettings(string storeId, [FromBody] ApiSettingsBody body)
     {
         if (await _stores.FindStore(storeId) is null) return NotFound();
-        if (string.IsNullOrWhiteSpace(body.SignerdUrl)) return UnprocessableEntity(new { error = "signerdUrl required" });
-        await _settings.Set(storeId, new TeeSignerSettings { SignerdUrl = body.SignerdUrl.Trim(), Token = (body.Token ?? "").Trim(), MinConfirmations = Math.Max(0, body.MinConfirmations), FallbackFeeRateSatVb = Math.Max(1, body.FallbackFeeRateSatVb) });
+        if (SignerdChecks.SignerdUrlError(body.SignerdUrl) is { } urlError) return UnprocessableEntity(new { error = urlError });
+        await _settings.Set(storeId, new TeeSignerSettings { SignerdUrl = body.SignerdUrl!.Trim(), Token = (body.Token ?? "").Trim(), MinConfirmations = Math.Max(0, body.MinConfirmations), FallbackFeeRateSatVb = Math.Max(1, body.FallbackFeeRateSatVb) });
         return Ok(new { saved = true });
     }
 

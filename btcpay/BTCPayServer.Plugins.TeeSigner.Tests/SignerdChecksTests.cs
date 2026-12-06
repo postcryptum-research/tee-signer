@@ -124,4 +124,12 @@ public class SignerdUrl
         Assert.Equal(System.Net.HttpStatusCode.Found, r!.StatusCode);
         second.Stop();
     }
+
+    [Fact]
+    public void ALongAnswerIsCut()
+    {
+        Assert.Equal("abc", SignerdChecks.Clip("abc", 3));
+        Assert.Equal("abc… (cut)", SignerdChecks.Clip("abcd", 3));
+        Assert.Equal("", SignerdChecks.Clip(null, 3));
+    }
 }
