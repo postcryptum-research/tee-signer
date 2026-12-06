@@ -1305,7 +1305,12 @@ fn override_check(
         regressions
             .push(format!("nonce {nonce} < {last_nonce} ({} owner messages undone)", last_nonce.saturating_sub(nonce)));
     }
-    let (mut seq_seen, mut ops_seen) = (last_seq, last_ops);
+    // What the message binds: the attested counts the owner has just been shown. The enclave reads them as a floor —
+    // it refuses a blob that remembers less (`check_override_bindings`) — so the floor is what the owner saw in THIS
+    // session, never an older record: with the record's counts here, a blob rolled back to anywhere between the
+    // record and the status would have been armed. The comparison above stays on the record (a passive status read
+    // must not hide a rollback); when the owner accepts a rollback below, these are the lower counts they accepted.
+    let (seq_seen, ops_seen) = (seq, ops);
     if !regressions.is_empty() {
         eprintln!("ROLLBACK SIGNATURE: {}. The enclave remembers less than you last saw: a rolled-back state. Do not {what} before you know why.", regressions.join("; "));
         if !investigated {
@@ -1317,12 +1322,10 @@ fn override_check(
         w.last_seen_seq = Some(seq);
         w.last_seen_ops = Some(ops);
         w.last_seen_nonce = Some(nonce);
-        seq_seen = seq;
-        ops_seen = ops;
     }
     // F2 (re-audit of 2026-12-06): `w` was read before the status, whose read raised the counts on disk; this
     // function writes `w` back, so it raises them here too — never lower than an attested status has shown. The
-    // comparison above and the bindings below still use what the owner saw BEFORE.
+    // comparison above still uses what the owner saw BEFORE.
     w.last_seen_seq = Some(seq.max(w.last_seen_seq.unwrap_or(0)));
     w.last_seen_ops = Some(ops.max(w.last_seen_ops.unwrap_or(0)));
     w.last_seen_nonce = Some(nonce.max(w.last_seen_nonce.unwrap_or(0)));
@@ -4264,7 +4267,7 @@ mod reaudit_r13 {
         let raised = read(&path);
         assert_eq!((raised.last_seen_ops, raised.last_seen_seq, raised.last_seen_nonce), (Some(9), Some(2), Some(4)));
         let b = override_check(&mut w, &path, &st, false, &None, "arm").expect("no regression, the policy of record");
-        assert_eq!((b.ops_seen, b.seq_seen), (7, 1), "the message binds what the owner saw BEFORE, as designed");
+        assert_eq!((b.ops_seen, b.seq_seen), (9, 2), "the message binds the attested counts just read");
         let after = read(&path);
         assert_eq!(
             (after.last_seen_ops, after.last_seen_seq, after.last_seen_nonce),
