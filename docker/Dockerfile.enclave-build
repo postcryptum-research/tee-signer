@@ -39,11 +39,16 @@ RUN printf 'Package: *\nPin: origin "snapshot.ubuntu.com"\nPin-Priority: 1001\n'
 # libtss2-dev + pkg-config: the daemon's `tss` TPM transport (REQ-r9, host side only — nothing of
 # libtss2 enters the enclave; gate 5 proves the measurement is unchanged by this line).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        build-essential ca-certificates curl gnupg python3 openssl binutils git pkg-config libtss2-dev \
+        build-essential ca-certificates curl gnupg python3 openssl binutils git pkg-config libtss2-dev xz-utils \
     && rm -rf /var/lib/apt/lists/*
 # Intel SGX repository, every package pinned to what the cluster runs (measured on sgx-node-3).
+# The repository key is checked against its sha256 (recorded 2026-12-06; fingerprint 1504 34D1 488B F803 08B6 9398
+# E5C7 F0FA 1C6C 6C3C, expires 2027-03-20) before apt trusts it: another key under the same URL fails the build.
+ARG INTEL_SGX_KEY_SHA256=92f96f84281031d889deb81060c44325f0481aee621ae47a15ae1df4431b4a23
 RUN mkdir -p /etc/apt/keyrings && \
-    curl -fsSL https://download.01.org/intel-sgx/sgx_repo/ubuntu/intel-sgx-deb.key | gpg --dearmor -o /etc/apt/keyrings/intel-sgx.gpg && \
+    curl -fsSL https://download.01.org/intel-sgx/sgx_repo/ubuntu/intel-sgx-deb.key -o /tmp/intel-sgx-deb.key && \
+    echo "${INTEL_SGX_KEY_SHA256}  /tmp/intel-sgx-deb.key" | sha256sum -c - && \
+    gpg --dearmor -o /etc/apt/keyrings/intel-sgx.gpg < /tmp/intel-sgx-deb.key && rm /tmp/intel-sgx-deb.key && \
     echo 'deb [arch=amd64 signed-by=/etc/apt/keyrings/intel-sgx.gpg] https://download.01.org/intel-sgx/sgx_repo/ubuntu jammy main' > /etc/apt/sources.list.d/intel-sgx.list && \
     apt-get update && apt-get install -y --no-install-recommends \
         libsgx-headers=2.28.100.1-jammy1 \
@@ -70,11 +75,19 @@ ARG SGX_SDK_SHA256=1f15a19c8f7674348546c235459fd090f2fcc91cb476a135158a734f83f03
 RUN curl -fsSL https://download.01.org/intel-sgx/sgx-linux/2.28/distro/ubuntu22.04-server/sgx_linux_x64_sdk_2.28.100.1.bin -o /tmp/sgx_sdk.bin && \
     echo "${SGX_SDK_SHA256}  /tmp/sgx_sdk.bin" | sha256sum -c - && \
     chmod +x /tmp/sgx_sdk.bin && echo yes | /tmp/sgx_sdk.bin --prefix=/opt/intel && rm /tmp/sgx_sdk.bin
-# Rust, pinned to the exact toolchain the dev host uses (rust-toolchain pin lives here, not in $HOME).
-ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
+# Rust, by content (F9 of the re-audit of 2026-12-06): the compiler decides the enclave's bytes, so it is the
+# standalone installer of the exact release, checked against its sha256 (recorded 2026-12-06 from
+# static.rust-lang.org) before it runs — not a script fetched at build time that resolves a version. The three
+# components are what rustup's minimal profile installs.
+ENV CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
 ARG RUST_TOOLCHAIN=1.92.0
-RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain ${RUST_TOOLCHAIN} --no-modify-path && \
-    rustc --version && cargo --version
+ARG RUST_DIST_SHA256=d2ccef59dd9f7439f2c694948069f789a044dc1addcc0803613232af8f88ee0c
+RUN curl -fsSL https://static.rust-lang.org/dist/rust-${RUST_TOOLCHAIN}-x86_64-unknown-linux-gnu.tar.xz -o /tmp/rust.tar.xz && \
+    echo "${RUST_DIST_SHA256}  /tmp/rust.tar.xz" | sha256sum -c - && \
+    mkdir /tmp/rust && tar -xJf /tmp/rust.tar.xz -C /tmp/rust --strip-components=1 && \
+    /tmp/rust/install.sh --prefix=/opt/cargo --components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu && \
+    rm -rf /tmp/rust /tmp/rust.tar.xz && \
+    rustc --version && cargo --version && rustc --version | grep -q "^rustc ${RUST_TOOLCHAIN} "
 # Sources: the TCB (core, enclave) and the untrusted daemon. The lockfiles are what pin the closure.
 WORKDIR /src
 COPY core /src/core
@@ -95,5 +108,5 @@ RUN gcc -O2 -Wall -o /src/host/dcap-quote-helper /src/docker/dcap-quote-helper.c
 # Manifest of everything that decides the measurement.
 # R13 L-02: the manifest names the base digest, the archive snapshot, the SDK installer's sha256 and the versions of
 # every toolchain package that decides the bytes (gcc, g++, binutils, libc6, make) — a second builder compares these first.
-RUN bash -c 'cd /src && { echo "image: tee-signer-build"; echo "base: ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb"; echo "apt snapshot: ${UBUNTU_SNAPSHOT}"; echo "ubuntu: $(. /etc/os-release && echo $VERSION)"; echo "gcc: $(gcc --version | head -1)"; echo "rust: $(rustc --version)"; dpkg -l | grep -E "^ii  (gcc|g\\+\\+|binutils|libc6|make|python3|openssl|libssl3|ca-certificates):?[a-z0-9]* " | awk "{print \$2\" \"\$3}"; dpkg -l | grep -E "^ii  libsgx" | awk "{print \$2\" \"\$3}"; echo "sdk: $(cat /opt/intel/sgxsdk/version.txt 2>/dev/null || echo 2.28.100.1)"; echo "sdk installer sha256: ${SGX_SDK_SHA256}"; echo "signerd features: sgx,tss"; dpkg -l | grep -E "^ii  libtss2-dev" | awk "{print \$2\" \"\$3}"; echo "SOURCE_DATE_EPOCH: $SOURCE_DATE_EPOCH"; } > /src/MANIFEST'
+RUN bash -c 'cd /src && { echo "image: tee-signer-build"; echo "base: ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb"; echo "apt snapshot: ${UBUNTU_SNAPSHOT}"; echo "ubuntu: $(. /etc/os-release && echo $VERSION)"; echo "gcc: $(gcc --version | head -1)"; echo "rust: $(rustc --version)"; dpkg -l | grep -E "^ii  (gcc|g\\+\\+|binutils|libc6|make|python3|openssl|libssl3|ca-certificates):?[a-z0-9]* " | awk "{print \$2\" \"\$3}"; dpkg -l | grep -E "^ii  libsgx" | awk "{print \$2\" \"\$3}"; echo "sdk: $(cat /opt/intel/sgxsdk/version.txt 2>/dev/null || echo 2.28.100.1)"; echo "sdk installer sha256: ${SGX_SDK_SHA256}"; echo "rust dist sha256: ${RUST_DIST_SHA256}"; echo "intel sgx repository key sha256: ${INTEL_SGX_KEY_SHA256}"; echo "signerd features: sgx,tss"; dpkg -l | grep -E "^ii  libtss2-dev" | awk "{print \$2\" \"\$3}"; echo "SOURCE_DATE_EPOCH: $SOURCE_DATE_EPOCH"; } > /src/MANIFEST'
 WORKDIR /src/enclave

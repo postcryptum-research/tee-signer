@@ -41,7 +41,7 @@ The recipe below uses the current commit; substitute the commit of the row you a
 ## What you need
 
 - an x86-64 Linux machine with Docker (BuildKit enabled), about 10 GB of disk and network access
-  for the image build (Intel's apt repository and SDK installer, rustup, crates.io). **No SGX
+  for the image build (Intel's apt repository and SDK installer, static.rust-lang.org, crates.io). **No SGX
   hardware is needed**: compiling, signing and measuring are offline operations of Intel's `sgx_sign`.
 - a fresh clone of this repository at the commit you want to verify (build from a fresh clone:
   the Docker context is the repository root, and a working tree full of `target/` directories only
@@ -61,7 +61,14 @@ What happens:
    (`ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb`), the Ubuntu archive read from
    the `snapshot.ubuntu.com` instant `20261201T000000Z` (so `gcc`, `binutils` and `libc` are the same on every rebuild),
    the SGX SDK installer checked against its recorded sha256 — R13, L-02 of the 2026-12-02 re-audit; before it the base
-   was `ubuntu:22.04` by tag — the Intel SGX SDK and PSW packages at `2.28.100.1` / DCAP `1.25.100.1`, Rust `1.92.0`, the crate
+   was `ubuntu:22.04` by tag — the Intel SGX SDK and PSW packages at `2.28.100.1` / DCAP `1.25.100.1` from Intel's repository, whose signing key is
+   checked against its recorded sha256 before apt trusts it, Rust `1.92.0` as the standalone installer of that release
+   checked against its recorded sha256 (before the re-audit of 2026-12-06 it was installed by the `rustup` script fetched
+   at build time, pinned by version only). **The repository key expires on 2027-03-20.** After that date apt refuses
+   the repository under this key, and when Intel extends or replaces the key the file served changes and the pinned
+   sha256 fails: either way the recipe then changes (the new key's sha256), and the build comparison shows that the
+   measurement does not move with it. Intel's repository is not a dated snapshot as the Ubuntu archive is, so a
+   rebuild of a published measurement after that date needs the recipe of that day, not this one. Then the crate
    closure fetched once with `--locked` so the build itself runs offline, `SOURCE_DATE_EPOCH` fixed.
    The image compiles the unsigned `enclave.so` and the daemon.
 2. A container signs the enclave with the key at `ENCLAVE_KEY` (generated on the spot if the file
