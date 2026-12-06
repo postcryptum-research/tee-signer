@@ -305,3 +305,40 @@ fn repin_after_freeze_through_a_mandate_update() {
     let mut s3 = s2.clone();
     assert_eq!(apply_headers(&mut s3, &[raw(&next)]).unwrap(), 1);
 }
+
+/// The re-audit of 2026-12-06, F3 (reproducer before the fix, REQ-r17): the deep-reorg freeze fired on the attachment
+/// point alone, before the header was verified. One 80-byte header with no proof of work, naming a parent deeper than
+/// `max_reorg`, froze the signer until the owner re-pinned. A freeze is the answer to a chain that would win, not to
+/// bytes that are not a chain.
+#[test]
+fn f3_an_invalid_header_on_a_deep_parent_does_not_freeze() {
+    let (base, cp) = regtest_state(2);
+    let main = chain_from(&cp, 5, cp.time, 100);
+    let mut s = base.clone();
+    apply_headers(&mut s, &main.iter().map(raw).collect::<Vec<_>>()).unwrap();
+    // a header on main[0] (depth 4 > 2) whose hash does not meet its target
+    let mut junk = mine(&main[0], main[0].time + 10, 700);
+    while junk.validate_pow(regtest_limit()).is_ok() {
+        junk.nonce = junk.nonce.checked_add(1).expect("half of all nonces fail the regtest limit");
+    }
+    let view = s.chain.clone();
+    let e = apply_headers(&mut s, &[raw(&junk)]).unwrap_err();
+    assert_eq!(e.0, vec![Reason::HeaderInvalid], "bytes that are not a header are refused as such");
+    assert!(!s.chain.frozen, "one unverified header must not freeze the signer");
+    assert_eq!(s.chain, view, "the chain view is untouched");
+}
+
+/// F3, the other half: a deep fork that is valid but has no more work than the best chain would not be adopted at any
+/// depth, so it is not a reorg and freezes nothing.
+#[test]
+fn f3_a_valid_deep_fork_with_less_work_does_not_freeze() {
+    let (base, cp) = regtest_state(2);
+    let main = chain_from(&cp, 5, cp.time, 100);
+    let mut s = base.clone();
+    apply_headers(&mut s, &main.iter().map(raw).collect::<Vec<_>>()).unwrap();
+    let short = chain_from(&main[0], 1, main[0].time, 800); // tip 102 against 105
+    let view = s.chain.clone();
+    assert_eq!(apply_headers(&mut s, &[raw(&short[0])]).unwrap(), 0);
+    assert!(!s.chain.frozen);
+    assert_eq!(s.chain, view);
+}
