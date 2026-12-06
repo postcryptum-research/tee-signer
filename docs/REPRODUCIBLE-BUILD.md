@@ -41,7 +41,7 @@ The recipe below uses the current commit; substitute the commit of the row you a
 ## What you need
 
 - an x86-64 Linux machine with Docker (BuildKit enabled), about 10 GB of disk and network access
-  for the image build (Intel's apt repository and SDK installer, rustup, crates.io). **No SGX
+  for the image build (Intel's apt repository and SDK installer, static.rust-lang.org, crates.io). **No SGX
   hardware is needed**: compiling, signing and measuring are offline operations of Intel's `sgx_sign`.
 - a fresh clone of this repository at the commit you want to verify (build from a fresh clone:
   the Docker context is the repository root, and a working tree full of `target/` directories only
