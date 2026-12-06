@@ -95,7 +95,7 @@ no SGX hardware is needed:
 
 ```sh
 git clone https://github.com/postcryptum-research/tee-signer.git && cd tee-signer
-git checkout 9139e49            # the source of the build the T2 node runs
+git checkout ed8f584            # the source of the build the T2 node runs
 SIGN=dev ENCLAVE_KEY=$PWD/out/dev-key.pem OUT=$PWD/out/build-1 docker/build-enclave.sh
 ```
 
@@ -103,7 +103,7 @@ The run ends with its verdict, and the `MRENCLAVE` line must equal the published
 
 ```
 build+gates: OK
-MRENCLAVE: 9a18d5a8e6f2fc1628bfe45543864592f6003a739ae67e75f515cefbc9ce47a5
+MRENCLAVE: b6cf8d05997cb271ad1a5cc6b00444cbd21d02da735d840071863bea6f6c54df
 ```
 
 The policy engine and its refusal vectors test on any machine with Rust:
@@ -142,13 +142,14 @@ adversaries, invariants and residual risks: [`docs/THREAT-MODEL.md`](docs/THREAT
 
 ## Status
 
-Signet only; nothing here has touched mainnet. Since 2026-11-21 the project's T2 node runs the
-ceremony-signed build from `main` at `9139e49`, DCAP-attested, its state anchored to a vTPM monotonic
-counter and re-armed by that counter after an unattended restart:
+Signet only; nothing here has touched mainnet. Since 2026-12-05 the project's T2 node runs the
+ceremony-signed build from `main` at `ed8f584`, DCAP-attested, its wallet bound from birth to a vTPM monotonic
+counter whose attestation key Microsoft's certificate chain vouches for, and re-armed by that counter after an
+unattended restart:
 
-`MRENCLAVE 9a18d5a8e6f2fc1628bfe45543864592f6003a739ae67e75f515cefbc9ce47a5`
+`MRENCLAVE b6cf8d05997cb271ad1a5cc6b00444cbd21d02da735d840071863bea6f6c54df`
 
-Every round so far, from the policy core (R1) to the fuzzing and its fixes (R10), merged only after an
+Every round so far, from the policy core (R1) to the usage-list bound (R16), merged only after an
 IMPL-PASS from an internal AI auditor answering a written request ([`docs/audit/`](docs/audit/PROTOCOL.md));
 the open conditions are tracked in [`docs/audit/CONDITIONS.md`](docs/audit/CONDITIONS.md). This is not a
 professional third-party audit; one comes before any mainnet funds. Deployments and their record:
