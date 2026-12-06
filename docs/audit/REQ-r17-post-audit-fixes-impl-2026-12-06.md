@@ -67,7 +67,10 @@ runner. The FAQ (EN, RU) and `POLICY.md` §5 give that as the step.
   although the reading refuses FROZEN"); `judge/seed-01`; `headers/seed-02`; the F4 test of the gate. The two older
   cases that the F3 and F4 changes sit next to (the deep-reorg freeze dropped; the timelock wait dropped) are still
   caught. The whole script is the auditor's to re-run in a decorrelated clone, as in R10. The S1 case (`R17 S1`, the
-  comparison switched off) is run on the head that carries it; its result is recorded below.
+  comparison switched off) is run on the head that carries it; its result on `bdcb332`: CAUGHT — by `dispatch/seed-34`, a seed older
+  than the finding that already ran JUDGE, a tightening, SIGN (the model and the enclave agreed in signing there,
+  which is why no oracle fired before the model stated the rule), and by S27; `R17 F1: SIGN no longer reads the
+  liveness gate`, run beside it, is still caught.
 
 ## 4. What the dev wants the auditor to look at twice
 
