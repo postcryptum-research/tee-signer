@@ -657,6 +657,17 @@ enum OwnerStep {
     TpmCertify(String),
 }
 
+/// The attestation key and the counter index's Name from a `tpm-info` file, for `init --tpm-info-file`. The file is
+/// the one `signerd tpm-info --out` writes — the daemon's answer under `"response"` — or the bare answer itself.
+/// (Until 2026-12-06 only the bare form was read, so `init` refused the file its own `tpm-info` had written; found by
+/// the first born-bound migration.) Host-relayed either way: the enclave proves both against the live TPM at INIT.
+fn genesis_from_tpm_info(text: &str) -> Result<(String, String)> {
+    let v: serde_json::Value = serde_json::from_str(text).context("tpm-info file: not JSON")?;
+    let v = v.get("response").unwrap_or(&v);
+    let get = |k: &str| v[k].as_str().map(str::to_string).ok_or_else(|| anyhow!("tpm-info file: {k}"));
+    Ok((get("ak_pk_hex")?, get("nv_name_hex")?))
+}
+
 /// A value given directly, or read (trimmed) from a carried file.
 /// `0x81000200` → a TPM handle (hex with `0x` only — a handle is never a decimal).
 #[cfg(feature = "tss")]
@@ -1513,11 +1524,7 @@ async fn main() -> Result<()> {
             let owner_pk = value_or_file(owner_pk, owner_pk_file, "--owner-pk or --owner-pk-file")?;
             let recovery_pk = value_or_file(recovery_pk, recovery_pk_file, "--recovery-pk or --recovery-pk-file")?;
             let genesis = match tpm_info_file {
-                Some(f) => {
-                    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(f)?)?;
-                    let get = |k: &str| v[k].as_str().map(str::to_string).ok_or_else(|| anyhow!("tpm-info file: {k}"));
-                    Some((get("ak_pk_hex")?, get("nv_name_hex")?))
-                }
+                Some(f) => Some(genesis_from_tpm_info(&std::fs::read_to_string(f)?)?),
                 None => None,
             };
             return owner_step(
@@ -1774,6 +1781,30 @@ mod persist_tests {
         d.persist(vec![7]).unwrap();
         assert!(d.signing_blocked().is_none(), "cleared by the first successful persist");
         let _ = std::fs::remove_dir_all(&scratch);
+    }
+}
+
+#[cfg(test)]
+mod tpm_info_file_tests {
+    //! `init --tpm-info-file` reads the file `tpm-info --out` writes (the answer under "response") and the bare answer.
+    use super::*;
+
+    #[test]
+    fn the_file_tpm_info_writes_and_the_bare_answer_both_parse() {
+        let bare = r#"{"ak_pk_hex":"04aa","counter":7,"nv_name_hex":"000bbb","nv_public_hex":"01","transport":"t"}"#;
+        let wrapped = format!(r#"{{"http_status":200,"ok":true,"response":{bare}}}"#);
+        let want = ("04aa".to_string(), "000bbb".to_string());
+        assert_eq!(genesis_from_tpm_info(bare).unwrap(), want);
+        assert_eq!(genesis_from_tpm_info(&wrapped).unwrap(), want);
+    }
+
+    #[test]
+    fn a_missing_field_is_refused_by_name_in_either_form() {
+        let e = genesis_from_tpm_info(r#"{"response":{"ak_pk_hex":"04aa"}}"#).unwrap_err().to_string();
+        assert!(e.contains("nv_name_hex"), "{e}");
+        let e = genesis_from_tpm_info(r#"{"nv_name_hex":"000bbb"}"#).unwrap_err().to_string();
+        assert!(e.contains("ak_pk_hex"), "{e}");
+        assert!(genesis_from_tpm_info("not json").is_err());
     }
 }
 
