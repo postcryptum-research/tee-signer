@@ -69,13 +69,10 @@ public class TeeSignerClient
 
     public record SignResult(SignOk? Ok, SignRefused? Refused);
 
-    /// <summary>C-R3-4: the enclave's account xpub must be the store's wallet. NBXplorer's scheme
-    /// string is the base58 xpub (P2WPKH in v1), possibly followed by a suffix; compare by prefix.</summary>
+    /// <summary>C-R3-4: the enclave's account xpub must be the store's wallet (the check itself is
+    /// <see cref="SignerdChecks.XpubMatches"/>, a pure function with its own tests).</summary>
     public static bool XpubMatches(StatusJson? status, string? walletScheme, string? walletFingerprint = null)
-        => status?.Xpub is not null && walletScheme is not null
-           && walletScheme.StartsWith(status.Xpub, StringComparison.Ordinal)
-           && (walletFingerprint is null || status.Fingerprint is null
-               || string.Equals(walletFingerprint, status.Fingerprint, StringComparison.OrdinalIgnoreCase));
+        => SignerdChecks.XpubMatches(status?.Xpub, status?.Fingerprint, walletScheme, walletFingerprint);
 
     /// <summary>The store wallet's master fingerprint as imported (`[fp/84'/coin'/0']xpub`), or null.</summary>
     public static string? WalletFingerprint(BTCPayServer.DerivationSchemeSettings scheme)
@@ -102,19 +99,21 @@ public class TeeSignerClient
             return new SignResult(JsonSerializer.Deserialize<SignOk>(body), null);
         if ((int)r.StatusCode == 422)
             return new SignResult(null, JsonSerializer.Deserialize<SignRefused>(body) ?? new SignRefused { Error = body });
-        throw new HttpRequestException($"signerd /v1/sign: {(int)r.StatusCode} {body}");
+        throw new HttpRequestException($"signerd /v1/sign: {(int)r.StatusCode} {SignerdChecks.Clip(body, 512)}");
     }
 
     public async Task<string> ReceiptsRaw(CancellationToken ct = default)
     {
         var r = await _http.GetAsync($"{_base}/v1/receipts", ct);
         r.EnsureSuccessStatusCode();
-        return await r.Content.ReadAsStringAsync(ct);
+        return SignerdChecks.Clip(await r.Content.ReadAsStringAsync(ct), 262_144);
     }
 }
 
 public class TeeSignerClientFactory
 {
+    /// <summary>The named HttpClient whose handler is <see cref="SignerdChecks.NewHandler"/> (Plugin.Execute).</summary>
+    public const string HttpClientName = "tee-signer";
     private readonly IHttpClientFactory _httpFactory;
     private readonly TeeSignerSettingsStore _store;
     public TeeSignerClientFactory(IHttpClientFactory httpFactory, TeeSignerSettingsStore store)
@@ -126,6 +125,9 @@ public class TeeSignerClientFactory
     {
         var s = await _store.Get(storeId);
         if (s is null || string.IsNullOrWhiteSpace(s.SignerdUrl)) return (null, null);
-        return (new TeeSignerClient(_httpFactory.CreateClient("tee-signer"), s), s);
+        // F5: a URL stored before the check existed, or allowed by a list the operator has since changed, builds
+        // no client — the settings come back alone, so the caller can say why
+        if (SignerdChecks.SignerdUrlError(s.SignerdUrl) is not null) return (null, s);
+        return (new TeeSignerClient(_httpFactory.CreateClient(HttpClientName), s), s);
     }
 }

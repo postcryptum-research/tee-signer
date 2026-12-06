@@ -89,6 +89,8 @@ public class UITeeSignerController : Controller
             vm.WalletXpub = scheme.AccountDerivation?.ToString();
         }
         var (client, _) = await _clients.For(storeId);
+        if (client is null && s is not null)
+            vm.Error = SignerdChecks.SignerdUrlError(s.SignerdUrl);
         if (client is not null)
         {
             try
@@ -129,7 +131,11 @@ public class UITeeSignerController : Controller
     {
         var store = await _stores.FindStore(storeId);
         if (store is null) return NotFound();
-        if (command == "save")
+        if (command == "save" && SignerdChecks.SignerdUrlError(vm.SignerdUrl) is { } urlError)
+        {
+            TempData.SetStatusMessageModel(new Abstractions.Models.StatusMessageModel { Severity = Abstractions.Models.StatusMessageModel.StatusSeverity.Error, Message = $"Not saved: {urlError}" });
+        }
+        else if (command == "save")
         {
             await _settings.Set(storeId, new TeeSignerSettings
             {
@@ -213,7 +219,7 @@ public class UITeeSignerController : Controller
         if (network is null || scheme is null) { vm.Error = "no BTC wallet on this store"; return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm); }
         if (scheme.IsHotWallet) { vm.Error = "the store wallet is HOT; tee-signer refuses"; return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm); }
         var (client, settings) = await _clients.For(storeId);
-        if (client is null || settings is null) { vm.Error = "tee-signer is not configured for this store"; return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm); }
+        if (client is null || settings is null) { vm.Error = settings is null ? "tee-signer is not configured for this store" : SignerdChecks.SignerdUrlError(settings.SignerdUrl) ?? "tee-signer is not configured for this store"; return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm); }
         TeeSignerClient.StatusJson status;
         try { status = await client.Status(ct); }
         catch (Exception e) { vm.Error = $"signerd status: {e.Message}"; return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm); }
