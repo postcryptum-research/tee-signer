@@ -141,17 +141,22 @@ what holds the daemon's bearer token and talks to the TPM, so its content is pin
   as the enclave build image; the nine Intel runtime packages by version from Intel's repository (it has no snapshot;
   apt checks each package against Intel's signed index). The four files of ours come from the build output.
 - **The claim:** `btcpay/docker/image-files.sh <image>` prints one line per file (sha256, mode, owner, path), and two
-  builds of the same build output agree on that whole list. Checked on the project's box: two `NO_CACHE=1` builds,
-  4264 lines each, the two lists identical (2026-12-06). The Docker image id is not a claim (layer metadata differs
-  between builds and machines). The build script writes the list next to the tarball
-  (`signerd-t2-image.files.sha256`).
+  builds of the same build output agree on that whole list. On record (2026-12-06, `ab044b0`): three `NO_CACHE=1` builds
+  on the project's box, 4264 lines each, the lists identical (sha256 of the list `78866651…498afb`); and the auditor's
+  build on another machine and Docker daemon (the topology note above) from his own build output — `signerd` and
+  `dcap-quote-helper` byte-identical to the box's, `enclave.signed.so` and `MANIFEST` his own by design (another
+  signing key). With those two lines left out the two machines' lists are identical: 4262 lines, sha256
+  `c3232abc3a8ff7b254d9a10edb7b59a2667b76ba2b3be582fb0015ee7f8eb3ee` on both — the base OS, the daemon and the quote
+  helper are the same bytes on both machines. The Docker image id is not a claim (layer metadata differs between builds
+  and machines). The build script writes the list next to the tarball (`signerd-t2-image.files.sha256`).
 - **Not on the node yet:** the image loaded on the T2 node on 2026-12-05 (`fe0d81878b21`, with `b6cf8d05…`) was
   built before this pin, from the `22.04` tag and the live archive of that day. Of that image only the four files of
   ours are established (re-hashed on the node; `signerd` and `dcap-quote-helper` rebuilt byte-identically by the
   auditor). The next image shipped to the node is a pinned one.
-- **Limits:** agreement was shown between two builds on one machine on one day; that the list stays the same on
-  another day and machine rests on the pins, and is checked the next time the image is built. Intel's repository
-  could in principle replace a package under the same version; apt would accept it if Intel signed it.
+- **Limits:** every build on record ran on one day; that the list stays the same on a later day rests on the pins
+  and is checked the next time the image is built. Both machines fetch the same pinned base image and snapshot, so a
+  fault upstream of the recipe is common to both. Intel's repository could in principle replace a package under the
+  same version; apt would accept it if Intel signed it.
 
 ## Caveats, stated
 
