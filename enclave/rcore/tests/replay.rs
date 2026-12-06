@@ -2249,6 +2249,45 @@ fn reaudit_1206_f1_sign_refuses_what_judge_refuses_for_liveness() {
         call(op::SIGN, &proto::SealedWith { sealed: sealed.to_vec(), data: psbt.clone(), extra: None }.encode())
     };
 
+    // the control: the judged blob, untouched, signs
+    let r = sign(&judged);
+    assert!(r.ok, "JUDGE then SIGN on the same blob: {:?}", r.reasons);
+
+    // REQ-r17 §6: a third request field is refused by SIGN, HEADERS and APPLY, not ignored
+    let third = Some(vec![1u8, 2, 3]);
+    let r = call(
+        op::SIGN,
+        &proto::SealedWith { sealed: judged.clone(), data: psbt.clone(), extra: third.clone() }.encode(),
+    );
+    assert!(!r.ok && r.reasons == vec!["PSBT_PARSE".to_string()], "SIGN with a third field: {:?}", r.reasons);
+    let one_more = mine(&main[4], main[4].time.checked_add(10).unwrap(), 300);
+    let r = call(
+        op::HEADERS,
+        &proto::SealedWith { sealed: judged.clone(), data: serialize(&one_more), extra: third.clone() }.encode(),
+    );
+    assert!(!r.ok && r.reasons == vec!["HEADER_INVALID".to_string()], "HEADERS with a third field: {:?}", r.reasons);
+    let mut un = Message::Unfreeze { enclave_id, nonce: 1, sig: [0; 64] };
+    owner.sign(&mut un);
+    let r = call(
+        op::APPLY_MESSAGE,
+        &proto::SealedWith { sealed: judged.clone(), data: un.encode(), extra: third }.encode(),
+    );
+    assert!(!r.ok && r.reasons == vec!["POLICY_INVALID".to_string()], "APPLY with a third field: {:?}", r.reasons);
+
+    // REQ-r17 §6: a batch that changes nothing returns no blob — a fork with no more work (accepted 0, the sealed
+    // field empty), and a refused batch (no payload at all)
+    let side = mine(&main[3], main[3].time.checked_add(10).unwrap(), 400); // height of main[4]: equal work
+    let r =
+        call(op::HEADERS, &proto::SealedWith { sealed: judged.clone(), data: serialize(&side), extra: None }.encode());
+    assert!(r.ok, "a fork with equal work: {:?}", r.reasons);
+    let hr = proto::HeadersResponse::decode(&r.payload).unwrap();
+    assert!(hr.sealed.is_empty() && hr.accepted == 0, "nothing changed, nothing sealed");
+    let mut odd = mine(&main[4], main[4].time.checked_add(10).unwrap(), 500);
+    odd.bits = CompactTarget::from_consensus(0x1d00_ffff);
+    let r =
+        call(op::HEADERS, &proto::SealedWith { sealed: judged.clone(), data: serialize(&odd), extra: None }.encode());
+    assert!(!r.ok && r.reasons == vec!["HEADER_INVALID".to_string()] && r.payload.is_empty(), "{:?}", r.reasons);
+
     // the deep-reorg freeze after the judgement: a fork from main[0] with more work (HEADERS does not advance the
     // operation count, so the session's counters do not tell the two blobs apart)
     let mut fork = Vec::new();
