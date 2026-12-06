@@ -355,9 +355,14 @@ impl Daemon {
         // durable (seal → persist → increment). A failure here leaves blob = N+1, counter = N: the
         // next call is STATE_STALE until the owner anchors — a pause, never a loss.
         if let Some(t) = self.tpm.as_mut() {
+            // F6 (re-audit of 2026-12-06): this is a failed persist, not a log line — the caller gets the error,
+            // `/healthz` is 503 and signing is refused until a state write succeeds, which here is the owner's anchor
             match t.increment() {
                 Ok(c) => tracing::debug!(counter = c, "tpm counter incremented"),
-                Err(e) => error!("tpm increment failed after persist: {e} — the enclave will refuse STATE_STALE until the owner anchors"),
+                Err(e) => {
+                    error!("tpm increment failed after persist: {e}");
+                    return Err(anyhow!("the state was written but the TPM counter could not be incremented ({e:#}): the enclave refuses STATE_STALE until the owner anchors (owner-cli anchor)"));
+                }
             }
         }
         Ok(())
