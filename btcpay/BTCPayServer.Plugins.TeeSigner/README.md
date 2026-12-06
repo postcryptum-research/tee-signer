@@ -16,6 +16,24 @@ It never holds a key; a malicious copy of it can only ask the enclave, which ans
 owner's mandate. Before building any PSBT, both signing paths check that the signer's xpub is the
 store's wallet (C-R3-4) and refuse by name otherwise.
 
+Three checks on the daemon's side of the plugin (the re-audit of 2026-12-06; `SignerdChecks.cs`, tested without
+BTCPay Server by `../BTCPayServer.Plugins.TeeSigner.Tests`):
+
+- **Where the daemon is.** A store's admin is a tenant of the server, so the signerd URL they set must be one the
+  server's *operator* allows: `http://tee-signer:7390` by default, or the comma-separated origins in the BTCPay
+  Server environment variable `TEE_SIGNER_ALLOWED_URLS` (`http(s)://host:port`, nothing more). Checked when the
+  setting is saved and again whenever a stored setting is used; a redirect is an answer and is never followed;
+  what the daemon answers is cut before it is shown or logged.
+- **Whose wallet it holds.** The xpub guard compares the whole key and the master fingerprint, both required on
+  both sides — import the store wallet as `[fingerprint/84'/1'/0']xpub`, as the FAQ says. It names a
+  misconfiguration; it is not a security boundary (the daemon is untrusted, the enclave signs only its own inputs).
+- **Never signed twice, also when the answer is unusable.** If the enclave signed but the returned PSBT does not
+  parse, does not finalize or is another transaction, the payouts are held `InProgress` under the id of the
+  transaction that was sent, the processor is switched off for them, and the log says so: settle or cancel them
+  by hand. Before, they were signed again every tick.
+
+Tests: `docker run --rm -v "$PWD/btcpay:/src" -w /src/BTCPayServer.Plugins.TeeSigner.Tests mcr.microsoft.com/dotnet/sdk:10.0 dotnet test`
+
 Build (no .NET on the host): `btcpay/docker/Dockerfile.plugin-build` — a `dotnet/sdk:10.0`
 container clones `btcpayserver` at `v2.4.7` and publishes this project. Install: the published
 `BTCPayServer.Plugins.TeeSigner.dll` under the BTCPay `Plugins/BTCPayServer.Plugins.TeeSigner/`

@@ -23,6 +23,8 @@ public class Plugin : BaseBTCPayServerPlugin
 
     public override void Execute(IServiceCollection services)
     {
+        // F5: every call to signerd goes through a handler that follows no redirect and uses no proxy
+        services.AddHttpClient(TeeSignerClientFactory.HttpClientName).ConfigurePrimaryHttpMessageHandler(SignerdChecks.NewHandler);
         services.AddSingleton<TeeSignerSettingsStore>();
         services.AddSingleton<TeeSignerClientFactory>();
         services.AddSingleton<TeePayoutProcessorFactory>();

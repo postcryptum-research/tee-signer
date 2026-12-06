@@ -71,3 +71,11 @@ jobs:
       - run: cd fuzz && cargo fmt --check
       - run: cd fuzz && cargo clippy --no-default-features --all-targets -- -D warnings
       - run: cd fuzz && cargo test --no-default-features
+
+  plugin-checks:
+    name: BTCPay plugin (pure checks)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      # the plugin's checks on the daemon's URL and on the xpub guard, without BTCPay Server (the re-audit of 2026-12-06, F5 and F10)
+      - run: docker run --rm -v "$PWD/btcpay:/src" -w /src/BTCPayServer.Plugins.TeeSigner.Tests mcr.microsoft.com/dotnet/sdk:10.0 dotnet test

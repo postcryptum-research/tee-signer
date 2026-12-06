@@ -213,7 +213,10 @@ docker exec tee-btcpay-tee-signer-1 signerd status --state-dir /var/lib/signerd 
 ноутбуке.
 
 **7. Укажите BTCPay на подписанта.** Страница настроек плагина: URL signerd
-`http://tee-signer:7390` (имя sidecar в стеке), токен (лежит в томе состояния sidecar:
+`http://tee-signer:7390` (имя sidecar в стеке — единственный адрес, который магазин может указать,
+пока оператор сервера не перечислил другие: переменная окружения `TEE_SIGNER_ALLOWED_URLS`
+контейнера BTCPay Server, через запятую, в виде `http(s)://host:port`; любой другой URL не
+сохраняется, перенаправления не выполняются), токен (лежит в томе состояния sidecar:
 `docker exec tee-btcpay-tee-signer-1 cat /var/lib/signerd/token`), минимум подтверждений, запасная
 ставка комиссии. Включите обработчик выплат **TEE signer** для on-chain-выплат магазина; для
 ручных отправок — **Send through the enclave**. Создайте небольшой pull payment и выплату:
