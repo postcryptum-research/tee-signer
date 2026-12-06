@@ -144,8 +144,9 @@ what holds the daemon's bearer token and talks to the TPM, so its content is pin
   builds of the same build output agree on that whole list. On record (2026-12-06, `ab044b0`): three `NO_CACHE=1` builds
   on the project's box, 4264 lines each, the lists identical (sha256 of the list `78866651…498afb`); and the auditor's
   build on another machine and Docker daemon (the topology note above) from his own build output — `signerd` and
-  `dcap-quote-helper` byte-identical to the box's, `enclave.signed.so` and `MANIFEST` his own by design (another
-  signing key). With those two lines left out the two machines' lists are identical: 4262 lines, sha256
+  `dcap-quote-helper` byte-identical to the box's; `enclave.signed.so` differs by the signing key (another MRSIGNER),
+  and `MANIFEST` only in its final `image: sha256:…` line, the enclave-build image's local id (layer metadata). With
+  those two lines left out the two machines' lists are identical: 4262 lines, sha256
   `c3232abc3a8ff7b254d9a10edb7b59a2667b76ba2b3be582fb0015ee7f8eb3ee` on both — the base OS, the daemon and the quote
   helper are the same bytes on both machines. The Docker image id is not a claim (layer metadata differs between builds
   and machines). The build script writes the list next to the tarball (`signerd-t2-image.files.sha256`).
