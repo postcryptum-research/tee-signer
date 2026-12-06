@@ -1782,6 +1782,42 @@ mod persist_tests {
         assert!(d.signing_blocked().is_none(), "cleared by the first successful persist");
         let _ = std::fs::remove_dir_all(&scratch);
     }
+
+    /// The re-audit of 2026-12-06, F6 (reproducer before the fix): the counter's increment failing after the blob
+    /// was written left blob = N+1 against counter = N — every later call is STATE_STALE until the owner anchors —
+    /// while the persist returned success and `/healthz` stayed green.
+    struct StuckCounter;
+    impl tpm::TpmTransport for StuckCounter {
+        fn describe(&self) -> String {
+            "test: a counter that cannot be incremented".into()
+        }
+        fn info(&mut self) -> Result<tpm::TpmInfo> {
+            Err(anyhow!("not used"))
+        }
+        fn certify(&mut self, _: &[u8; 32]) -> Result<signer_core::proto::TpmProof> {
+            Err(anyhow!("not used"))
+        }
+        fn increment(&mut self) -> Result<u64> {
+            Err(anyhow!("the TPM did not answer"))
+        }
+    }
+
+    #[test]
+    fn reaudit_1206_f6_a_counter_that_fell_behind_is_a_failed_persist() {
+        let scratch = std::env::temp_dir().join(format!("tee-signer-signerd-test-{}-f6", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).unwrap();
+        let mut d = daemon(scratch.clone());
+        d.tpm = Some(Box::new(StuckCounter));
+        assert!(d.persist(vec![1, 2, 3]).is_err(), "the state is one ahead of its counter: not a success");
+        assert_eq!(d.health().0, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(d.signing_blocked().is_some());
+        assert!(d.persist_error.as_deref().unwrap_or("").contains("anchor"), "the message names the way out");
+        // the blob itself is durable and in memory: the enclave moved, and the host kept that
+        assert_eq!(std::fs::read(d.sealed_path()).unwrap(), vec![1, 2, 3]);
+        assert_eq!(d.sealed, Some(vec![1, 2, 3]));
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
 }
 
 #[cfg(test)]
