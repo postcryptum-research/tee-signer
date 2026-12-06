@@ -1,6 +1,7 @@
 # Releases
 
-The owner's decision of 2026-12-06. The rules are the ones agreed for the sibling project agent-keys (its issue
+The owner's decision of 2026-12-06 (the first release is `v0.1.0`; no binary is attached to a release; the two
+numbers below — about six weeks, three days — are taken over as they stand). The rules are the ones agreed for the sibling project agent-keys (its issue
 #340), taken over with this project's own parts named. Each rule says what it saves.
 
 ## The rule in one line
@@ -69,4 +70,4 @@ every change and goes on between full audits regardless. A **full audit** reads 
 
 | Release | Commit | Full audit | Tracking issue | MRENCLAVE |
 |---|---|---|---|---|
-| — | — | 2026-12-06, of `daf2ba4`: High 1, Medium 5, Low and notes | #49 | the fixes change it; filled in at the tag |
+| `v0.1.0` (the first; not yet tagged) | filled in at the tag | 2026-12-06, of `daf2ba4`: High 1, Medium 5, Low and notes | #49 | the fixes change it; filled in at the tag |
