@@ -200,6 +200,10 @@ to be provably in the restrictive direction.
 | `timelockBlocks` | raised |
 | `network`, `wallet` | unchanged (a change is refused outright) |
 
+**A judgement ends with its policy (R17).** JUDGE records the hash of the mandate it judged under, and SIGN signs
+only while the mandate in force is that one. A payment judged before a tightening, or before a pending change
+matured, is not signed after it: SIGN answers `PSBT_PARSE` and the host judges again under the mandate in force.
+
 Nonce, owner rotation and recovery: `DESIGN.md §6–7`.
 
 ## 6. Refusal reasons (machine-readable, stable identifiers)

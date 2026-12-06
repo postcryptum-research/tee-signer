@@ -1111,6 +1111,10 @@ fn dispatch_seeds() -> Vec<Vec<u8>> {
             sign_last,
         ],
     ));
+    // S27 R17-S1 (the co-author's review of #50): a judgement does not survive a change of policy — a payout judged,
+    // the owner's tightening applied (the unlisted cap halved), SIGN on that blob refuses (PSBT_PARSE: the mandate in
+    // force is not the judged one); judged again under the new mandate, it signs
+    v.push(script(0, &[headers(3, 0, 0), judge_payout, apply(1, 0, 0, 0), sign_last, judge_payout, sign_last]));
     v
 }
 

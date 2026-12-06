@@ -81,7 +81,7 @@ const OUT_CAP: usize = 1024 * 1024;
 
 const TAG: &[u8] = b"NOSGX-SEAL-V1";
 const AAD: &[u8] = b"tee-signer/envelope/v1";
-const ENVELOPE_VERSION: u16 = 2; // R14: the genesis anchor
+const ENVELOPE_VERSION: u16 = 3; // R17-S1: the judged mandate's hash in the sign record (2 = R14, the genesis anchor)
 /// `session::TPM_PROOF_MAX` (R13 L-06): the largest proof the decoder accepts — 4 + `MAX_ATTEST_LEN` + 64 = 580
 /// bytes (73 words; 576 before R13) — a longer deposit is refused at the deposit (`TPM_NONCE`).
 const PROOF_STORE: usize = 580;
@@ -179,6 +179,7 @@ pub struct Lj {
     pub psbt_hash: [u8; 32],
     pub txid: [u8; 32],
     pub seq: u64,
+    pub mandate_hash: [u8; 32],
     pub receipt: Vec<u8>,
 }
 
@@ -211,7 +212,7 @@ fn encode_env(e: &Env) -> Vec<u8> {
             enc.bytes(&s.encode());
         })
         .option(e.last_judged.as_ref(), |enc, l| {
-            enc.fixed(&l.psbt_hash).fixed(&l.txid).u64(l.seq).bytes(&l.receipt);
+            enc.fixed(&l.psbt_hash).fixed(&l.txid).u64(l.seq).fixed(&l.mandate_hash).bytes(&l.receipt);
         });
     enc.finish()
 }
@@ -246,7 +247,13 @@ fn decode_env_versioned(b: &[u8]) -> Option<(Env, Option<u16>)> {
         .ok()?;
     let last_judged = d
         .option(|d| {
-            Ok(Lj { psbt_hash: d.fixed()?, txid: d.fixed()?, seq: d.u64()?, receipt: d.bytes(limits::MAX_SMALL)? })
+            Ok(Lj {
+                psbt_hash: d.fixed()?,
+                txid: d.fixed()?,
+                seq: d.u64()?,
+                mandate_hash: d.fixed()?,
+                receipt: d.bytes(limits::MAX_SMALL)?,
+            })
         })
         .ok()?;
     d.finish().ok()?;
@@ -1106,6 +1113,7 @@ impl H {
                     psbt_hash: signer_core::sha256(&req.data),
                     txid: summary.txid,
                     seq: state.seq,
+                    mandate_hash: state.mandate.hash(),
                     receipt: receipt.clone(),
                 });
                 env.state = Some(state);
@@ -1173,6 +1181,11 @@ impl H {
         }
         let Some(lj) = env.last_judged.as_ref() else { return refused(r, &pp(), "SIGN") };
         if lj.psbt_hash != signer_core::sha256(&req.data) || lj.seq != s.seq {
+            return refused(r, &pp(), "SIGN");
+        }
+        // REQ-r17-S1: SIGN signs only under the mandate the judgement was made under, whatever operations lie
+        // between — an owner's update, a pending change matured by the activation above, anything else
+        if lj.mandate_hash != s.mandate.hash() {
             return refused(r, &pp(), "SIGN");
         }
         let Some(net) = network_from(env.network) else { return refused(r, &one(Reason::PolicyNetwork), "SIGN") };

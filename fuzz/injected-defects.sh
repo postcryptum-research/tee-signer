@@ -180,6 +180,8 @@ case_ "R17 F3: the freeze back above the verification (one unverified header on 
   core/src/headers.rs 's/^    let depth = best\.height\.saturating_sub\(fork_point\.height\);$/    let depth = best.height.saturating_sub(fork_point.height); if depth > max_reorg { state.chain.frozen = true; return Err(Reason::ChainReorg.into()); }/' 'if depth > max_reorg { state.chain.frozen = true; return Err(Reason::ChainReorg.into()); }'
 case_ "R17 F4: the frozen check on activation dropped (a pending mandate activates on a frozen chain)" \
   core/src/state.rs 's/self\.pending\.as_ref\(\)\.filter\(\|_\| !self\.chain\.frozen\)/self.pending.as_ref().filter(|_| true)/' 'self.pending.as_ref().filter(|_| true)'
+case_ "R17 S1: SIGN no longer compares the judged mandate (a payout judged before a tightening is signed after it)" \
+  enclave/rcore/src/ops.rs 's/if lj\.mandate_hash != s\.mandate\.hash\(\) \{/if false \&\& lj.mandate_hash != s.mandate.hash() {/' 'if false && lj.mandate_hash != s.mandate.hash() {'
 
 echo "== core/ and enclave/rcore/src/ restored: $([ -z "$(git status --porcelain core/ enclave/rcore/src/)" ] && echo clean || echo 'DIRTY — check git status')"
 [ "$rc" = 0 ] && echo "== every injected defect was caught" || echo "== rc=$rc (1 = a defect was NOT caught; 3 = an edit did not apply)"

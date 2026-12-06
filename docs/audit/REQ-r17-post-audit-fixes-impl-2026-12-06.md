@@ -5,8 +5,10 @@
 on the pull request is the IMPL-PASS.
 
 **Commits on top of `daf2ba4`:** `cb7c88c` the reproducers (tests only, red); `b3b6ee6` the DESIGN REQ; then the core
-fixes, the shell/host/fuzz/docs commit, the vectors commit, this file. No state field is added or removed and the
-state version does not move; no message's wire format changes; no reason is added or renamed.
+fixes, the shell/host/fuzz/docs commit, the vectors commit, this file, then the supplement S1 (its reproducer, its
+DESIGN REQ and RESP, its fix). No state field is added or removed and the state version does not move; no message's
+wire format changes; no reason is added or renamed. **The sealed envelope's version moves 2 → 3** (S1: one field in
+the sign record); a build decodes its own version only, and this measurement starts a new wallet in any case.
 
 ## 1. What changed, by finding
 
@@ -14,6 +16,7 @@ state version does not move; no message's wire format changes; no reason is adde
 |---|---|---|
 | **H-1** | `mandate.rs` `compare`: every new entry in installed AND every installed entry in new, under the same label with `o.matcher == n.matcher`; caps may only go down. `matcher_tightening` is deleted | `core/tests/reaudit_1206.rs` `h1_*` (5); `vectors/r1/refuse-trusted-removal-pending-the-entry-cap-applies`; the fuzz oracle (§3) |
 | **F1** | `judge.rs` `pub fn liveness_gate(&State) -> Result<HeaderRec, Reason>`, called by `judge_checks` in place of its five inline checks (same order, same reasons) and by `sign_op` after `activate_pending`, before the `last_judged` comparison; a refusal returns no blob | `enclave/rcore/tests/replay.rs` `reaudit_1206_f1_*` (the control, the deep-reorg freeze, the owner's FREEZE); `f1_the_liveness_gate_branch_by_branch`; dispatcher seed S26 |
+| **F1, the sixth gate (S1)** | `REQ-r17s1-…`, the auditor's ruling in `RESP-r17s1-…` (the digest variant): `LastJudged.mandate_hash` = `Mandate::hash()` at JUDGE; `sign_op`, after `activate_pending`, refuses `PSBT_PARSE` when the mandate in force hashes to anything else. One comparison in place of the two rules first proposed; HEADERS clears nothing | `replay.rs` `reaudit_1206_f1_a_judgement_does_not_survive_a_change_of_policy` (the owner's tightening; a removal that matures; a new JUDGE on each blob refuses by the new cap; the control signs); dispatcher seed S27; an injected defect |
 | **F3** | `headers.rs` `apply_headers`: the freeze moved below the verification loop and the fork choice | `core/tests/headers.rs` `f3_*` (2); the existing deep-fork vector still freezes |
 | **F4** | `state.rs` `activate_pending`: the pending mandate is skipped while `chain.frozen`; the `from_checkpoint` branch is deleted; the owner rotation is unchanged | `f4_*` (3: no activation and the view kept; the rotation activates and the new owner re-pins, the old is `POLICY_SIG`; `POLICY_PENDING` → cancel → re-pin) |
 | **F13** | `bounds::MAX_FEE_RATE` = 1 000 000 in `validate`; in the judge a `None` product is `OVERFLOW` | `f13_*` |
@@ -63,7 +66,8 @@ runner. The FAQ (EN, RU) and `POLICY.md` §5 give that as the step.
   "trusted.len(1->0)"); `base--loosened-narrow-gap` ("trusted[0].matcher"); `dispatch/seed-42` ("F10 SIGN: accepted
   although the reading refuses FROZEN"); `judge/seed-01`; `headers/seed-02`; the F4 test of the gate. The two older
   cases that the F3 and F4 changes sit next to (the deep-reorg freeze dropped; the timelock wait dropped) are still
-  caught. The whole script is the auditor's to re-run in a decorrelated clone, as in R10.
+  caught. The whole script is the auditor's to re-run in a decorrelated clone, as in R10. The S1 case (`R17 S1`, the
+  comparison switched off) is run on the head that carries it; its result is recorded below.
 
 ## 4. What the dev wants the auditor to look at twice
 
@@ -79,6 +83,19 @@ runner. The FAQ (EN, RU) and `POLICY.md` §5 give that as the step.
    It now persists only a returned blob (four sites). A freeze still returns one.
 4. **`erase_xpriv` on a derived child** erases the copy `derive_priv` returned; the library's own temporaries inside
    `derive_priv` and `sign_ecdsa` are outside our reach, as for the account key (R13, L-05).
+
+## 4a. From the ruling on S1
+
+- **The median-time rule on a deep candidate — the direction, confirmed.** The laxer check can only help a header
+  be *accepted into a candidate*. With a full `recent` (`max_reorg` + 12) a fork point that leaves fewer than
+  eleven ancestors is deeper than `max_reorg`, so the only outcomes for that candidate are "no more work: ignored"
+  and "more work: freeze". A header's time is read by nothing else: `judge.rs` and `state.rs` use heights, and a
+  chain freeze is lifted only by the owner's re-pin (a signed mandate update), never by a header. So the weakness
+  eases a freeze and nothing else. Stated in `THREAT-MODEL.md` (the header feed). The same fewer-than-eleven
+  condition holds for the first ten headers after any checkpoint, on the direct path too — it is the checkpoint
+  design, not a property of forks, and no signature depends on it either.
+- **owner-cli binding the record's counts in Arm/Anchor** — not closed here; it waits for the auditor's reading of
+  pull request #51.
 
 ## 5. Observations, not fixed here (the cycle's rule: fixes of findings only)
 

@@ -80,6 +80,11 @@ deprecated). Therefore:
   known best is ignored, at any depth, and headers that fail a check are refused without a change of state;
   a verified chain with more work that forks deeper than `limits.maxReorg` freezes the signer until the owner
   re-pins.
+  A candidate that forks that deep is checked with fewer than eleven ancestors for the median-time rule (the sealed
+  state keeps `maxReorg` + 12 headers), so a header the network would reject for its timestamp alone could count
+  towards a freeze. It still needs valid proof of work and more work than the best chain, and the only outcome is
+  the freeze — the fail-closed direction; a header's time lifts no freeze and decides no signature. Where work is
+  cheap (signet, testnet — the row below) so is that freeze.
 
 ### V5 — owner-key thief
 

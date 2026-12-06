@@ -971,6 +971,7 @@ fn judge_op(input: &[u8]) -> Response {
                 psbt_hash: signer_core::sha256(&req.data),
                 txid: summary.txid,
                 seq: state.seq,
+                mandate_hash: state.mandate.hash(),
                 receipt: receipt.clone(),
             });
             env.state = Some(state);
@@ -1025,6 +1026,12 @@ fn sign_op(input: &[u8]) -> Response {
     // the two-phase rule: only the PSBT this very blob was charged for, byte for byte
     let Some(lj) = env.last_judged.as_ref() else { return refuse(Reason::PsbtParse.into()) };
     if lj.psbt_hash != signer_core::sha256(&req.data) || lj.seq != s.seq {
+        return refuse(Reason::PsbtParse.into());
+    }
+    // REQ-r17-S1: and only under the mandate it was judged under. SIGN checks no cap — the caps were JUDGE's — so a
+    // judgement must not outlive its policy: an owner's tightening applied since, or a pending change that matured in
+    // the `activate_pending` above, makes the mandate in force another one, and the host judges again.
+    if lj.mandate_hash != s.mandate.hash() {
         return refuse(Reason::PsbtParse.into());
     }
     let secp = secp();

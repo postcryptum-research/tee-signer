@@ -8,7 +8,7 @@ use signer_core::state::State;
 use zeroize::Zeroize;
 
 /// Envelope version.
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 /// Sealing AAD.
 pub const AAD: &[u8] = b"tee-signer/envelope/v1";
 
@@ -22,6 +22,10 @@ pub struct LastJudged {
     pub txid: [u8; 32],
     /// The state's sequence after the charge.
     pub seq: u64,
+    /// REQ-r17-S1: `Mandate::hash()` of the mandate the judgement was made under. SIGN signs only while the mandate
+    /// in force — after its own `activate_pending` — is this one, so a judgement ends with ANY change of policy:
+    /// an owner's update, a pending change that matures, or an operation that does not exist yet.
+    pub mandate_hash: [u8; 32],
     /// The receipt (canonical, unsigned) the judge produced.
     pub receipt: Vec<u8>,
 }
@@ -73,7 +77,7 @@ impl Envelope {
                 e.bytes(&s.encode());
             })
             .option(self.last_judged.as_ref(), |e, l| {
-                e.fixed(&l.psbt_hash).fixed(&l.txid).u64(l.seq).bytes(&l.receipt);
+                e.fixed(&l.psbt_hash).fixed(&l.txid).u64(l.seq).fixed(&l.mandate_hash).bytes(&l.receipt);
             });
         e.finish()
     }
@@ -98,6 +102,7 @@ impl Envelope {
                 psbt_hash: d.fixed()?,
                 txid: d.fixed()?,
                 seq: d.u64()?,
+                mandate_hash: d.fixed()?,
                 receipt: d.bytes(signer_core::proto::limits::MAX_SMALL)?,
             })
         })?;
