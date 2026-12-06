@@ -20,6 +20,8 @@ agree on, not two.
   `vX.Y.Z-pre-internal-audit` (an audit by the project's own auditing side) or `vX.Y.Z-pre-external-audit` /
   `vX.Y.Z-post-external-audit` (an audit by an outside party). Before the first release an audit names its commit
   and nothing is tagged.
+- **A tag is never moved.** Release and audit tags are annotated tags and are never deleted or re-pointed: a
+  mistake gets a new version. *Saves:* "the commit a full audit read" silently meaning another commit.
 - **By event, no calendar.** A release follows a closed full audit and nothing else. *Saves:* releases that are noise.
 - **The changelog is gathered at release time** from the merged pull requests, with a short hand-written head for a
   user. No file that every pull request edits. *Saves:* merge conflicts in a shared file.
@@ -31,7 +33,11 @@ A tag, and release notes that hold:
 1. the head for a user: what changed for someone running a store, and what they must do (a new measurement means a
    new build, a ceremony and a new wallet — `docs/FAQ.md`);
 2. the table: version, commit, MRENCLAVE and the `enclave.so` sha256 of the agreement builds
-   (`docs/REPRODUCIBLE-BUILD.md`), the state and mandate versions, the BTCPay Server version, the toolchain;
+   (`docs/REPRODUCIBLE-BUILD.md`), the state and mandate versions, the BTCPay Server version, the toolchain, and
+   the recipe's inputs from outside the tag, copied from the build's `MANIFEST`: the base image digest, the Ubuntu
+   snapshot instant, the sha256 of the SGX SDK installer, of the Rust installer and of Intel's repository key with
+   the key's expiry. A rebuild has a shelf life where an input is not an archive (Intel's repository is not); the
+   list shows which input moved when a later rebuild differs;
 3. which full audit read it: the commit, the date, the count of findings by severity, the issue that tracked the
    fixes, and every finding that was accepted rather than fixed, with its reason;
 4. what the release does **not** claim: the tier each claim holds in (T0/T1/T2), the networks it has run on, and —
@@ -52,7 +58,9 @@ every change and goes on between full audits regardless. A **full audit** reads 
   keeps meaning the product.
 - **What starts one:** once per generation of the enclave — after a new measurement has been deployed and run live,
   and before the next round of changes to `core/` or `enclave/` begins; where no new measurement comes, no later
-  than about six weeks of changes to the product code. Whichever comes first. *Saves:* the pile — an audit never
+  than about six weeks of changes to the product code. Whichever comes first. The measurement a fix cycle
+  produces belongs to the generation that was audited: deploying a release does not start a full audit; the next
+  design round that changes `core/` or `enclave/` does, or the six weeks. *Saves:* the pile — an audit never
   reads more than one generation, and it reads code that has already run.
 - **While it runs:** `main` goes on, but the product code is not touched until the report is in. Documents, tests,
   fuzzing and tools outside those paths continue. The bound is three days: if the report is not in by then, the
@@ -70,4 +78,4 @@ every change and goes on between full audits regardless. A **full audit** reads 
 
 | Release | Commit | Full audit | Tracking issue | MRENCLAVE |
 |---|---|---|---|---|
-| `v0.1.0` (the first; not yet tagged) | filled in at the tag | 2026-12-06, of `daf2ba4`: High 1, Medium 5, Low and notes | #49 | `4f3722033b6dc934bfa966e5ebd3cf62be6bae3c212f9ed698f1bc3ef26e6aef` (`enclave.so` sha256 `eede865e1190b98cc78b982ef0d8ec9d18f6ca061a0b22add03e587f2dc3f800`; built from `a9cd7f2`, agreement of 2026-12-06 in `docs/REPRODUCIBLE-BUILD.md`; not deployed yet) |
+| `v0.1.0` (the first) | the commit the tag `v0.1.0` names: the merge of this record (#54) on top of `939b898`, the last fix (#53) | 2026-12-06, of `daf2ba4`: High 1, Medium 5, Low and notes | #49 | `4f3722033b6dc934bfa966e5ebd3cf62be6bae3c212f9ed698f1bc3ef26e6aef` (`enclave.so` sha256 `eede865e1190b98cc78b982ef0d8ec9d18f6ca061a0b22add03e587f2dc3f800`; built from `a9cd7f2`, agreement of 2026-12-06 in `docs/REPRODUCIBLE-BUILD.md`; not deployed yet) |
