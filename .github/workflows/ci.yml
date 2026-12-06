@@ -22,6 +22,10 @@ jobs:
       - run: cd core && cargo fmt --check
       - run: cd core && cargo clippy --all-targets -- -D warnings
       - run: cd core && cargo test
+      # F12 of the re-audit of 2026-12-06: the mutation (hollow-test) suite — each guard switched off must make its
+      # vector fail — ran only by hand; a guard whose test went hollow now fails the check
+      - run: cd core && cargo clippy --all-targets --features hollow-test -- -D warnings
+      - run: cd core && cargo test --features hollow-test
 
   rcore-nosgx:
     name: rcore (nosgx replay tests)

@@ -26,6 +26,9 @@ sha2      = { version = "=0.10.9",  default-features = false, features = ["force
 p256      = { version = "=0.13.2",  default-features = false, features = ["ecdsa", "arithmetic"] }
 hmac      = { version = "=0.12.1",  default-features = false }
 pbkdf2    = { version = "=0.12.2",  default-features = false, features = ["hmac"] }
+# R17 (RESP-r17, ruling 2): named here for the two erasures in sign.rs and bip39.rs; already in the closure through p256,
+# and the shell names it too — the lock pins the one version
+zeroize   = { version = "=1.9.1",   default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 hex = "0.4"

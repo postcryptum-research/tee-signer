@@ -1305,7 +1305,12 @@ fn override_check(
         regressions
             .push(format!("nonce {nonce} < {last_nonce} ({} owner messages undone)", last_nonce.saturating_sub(nonce)));
     }
-    let (mut seq_seen, mut ops_seen) = (last_seq, last_ops);
+    // What the message binds: the attested counts the owner has just been shown. The enclave reads them as a floor —
+    // it refuses a blob that remembers less (`check_override_bindings`) — so the floor is what the owner saw in THIS
+    // session, never an older record: with the record's counts here, a blob rolled back to anywhere between the
+    // record and the status would have been armed. The comparison above stays on the record (a passive status read
+    // must not hide a rollback); when the owner accepts a rollback below, these are the lower counts they accepted.
+    let (seq_seen, ops_seen) = (seq, ops);
     if !regressions.is_empty() {
         eprintln!("ROLLBACK SIGNATURE: {}. The enclave remembers less than you last saw: a rolled-back state. Do not {what} before you know why.", regressions.join("; "));
         if !investigated {
@@ -1317,9 +1322,13 @@ fn override_check(
         w.last_seen_seq = Some(seq);
         w.last_seen_ops = Some(ops);
         w.last_seen_nonce = Some(nonce);
-        seq_seen = seq;
-        ops_seen = ops;
     }
+    // F2 (re-audit of 2026-12-06): `w` was read before the status, whose read raised the counts on disk; this
+    // function writes `w` back, so it raises them here too — never lower than an attested status has shown. The
+    // comparison above still uses what the owner saw BEFORE.
+    w.last_seen_seq = Some(seq.max(w.last_seen_seq.unwrap_or(0)));
+    w.last_seen_ops = Some(ops.max(w.last_seen_ops.unwrap_or(0)));
+    w.last_seen_nonce = Some(nonce.max(w.last_seen_nonce.unwrap_or(0)));
     // the policy: what the record expects against what the enclave attests it holds
     let diffs = reconcile_policy(w, st);
     let attested_digest = st["policy_digest"].as_str().unwrap_or("").to_string();
@@ -4227,6 +4236,83 @@ mod reaudit_r13 {
         let e =
             override_check(&mut w, &path, &st, true, &Some("00".repeat(32)), "arm").err().expect("refused").to_string();
         assert!(e.contains("is not the digest the enclave attests"), "{e}");
+    }
+
+    /// The re-audit of 2026-12-06, F2 (reproducer before the fix): `arm` and `anchor` read the record, then the
+    /// status — whose read raises the record's counts on disk — and `override_check` then wrote the copy it was
+    /// handed, read BEFORE the raise. The counts on disk went back to what the owner had seen earlier, so a state
+    /// rolled back to anything between the two readings was no longer a regression at the next arm.
+    #[test]
+    fn reaudit_1206_f2_the_override_does_not_lower_the_counts_the_status_read_raised() {
+        let (_, _, pk_hex) = identity();
+        let p = PolicyRecord {
+            mandate_hash: hex::encode([0xaa; 32]),
+            digest: hex::encode(signer_core::state::policy_digest_parts(
+                &[0xaa; 32],
+                false,
+                None,
+                None,
+                &OWNER,
+                &RECOVERY,
+                false,
+            )),
+            ..PolicyRecord::default()
+        };
+        let path = record_file(Some(p), 7, 1); // the owner last saw ops 7, seq 1, nonce 3
+        let now = attested([0xaa; 32], false, 9, 2, 4, true); // the enclave has moved on: ops 9, seq 2, nonce 4
+        let st = verify_status_attestation(&daemon_json(&now, "", false), &pk_hex).expect("verifies");
+        // the order of `arm`: the record first, then the status read (which notes it), then the check
+        let mut w = read(&path);
+        note_status(&path, &st).unwrap();
+        let raised = read(&path);
+        assert_eq!((raised.last_seen_ops, raised.last_seen_seq, raised.last_seen_nonce), (Some(9), Some(2), Some(4)));
+        let b = override_check(&mut w, &path, &st, false, &None, "arm").expect("no regression, the policy of record");
+        assert_eq!((b.ops_seen, b.seq_seen), (9, 2), "the message binds the attested counts just read");
+        let after = read(&path);
+        assert_eq!(
+            (after.last_seen_ops, after.last_seen_seq, after.last_seen_nonce),
+            (Some(9), Some(2), Some(4)),
+            "the record keeps the highest counts an attested status has shown"
+        );
+    }
+
+    /// F2's neighbour (the co-author's question on #51, the auditor's ruling of 2026-12-06): the enclave treats
+    /// `seq_seen`/`ops_seen` as a floor — it refuses a blob that remembers LESS (`state.rs` `check_override_bindings`).
+    /// The message carried the record's counts from before the status read, not the attested counts the owner has
+    /// just been shown, so the floor stood lower than what the owner saw: with the record at ops 7 and the attested
+    /// status at ops 9, a host could hand the arm a blob rolled back to ops 7 or 8 and the enclave would take it.
+    #[test]
+    fn reaudit_1206_f2_the_message_binds_the_counts_the_owner_has_just_read() {
+        let (_, _, pk_hex) = identity();
+        let p = PolicyRecord {
+            mandate_hash: hex::encode([0xaa; 32]),
+            digest: hex::encode(signer_core::state::policy_digest_parts(
+                &[0xaa; 32],
+                false,
+                None,
+                None,
+                &OWNER,
+                &RECOVERY,
+                false,
+            )),
+            ..PolicyRecord::default()
+        };
+        let path = record_file(Some(p), 7, 1); // the record: ops 7, seq 1
+        let now = attested([0xaa; 32], false, 9, 2, 4, true); // attested now: ops 9, seq 2
+        let st = verify_status_attestation(&daemon_json(&now, "", false), &pk_hex).expect("verifies");
+        // with and without the status read having noted the record first
+        for noted in [true, false] {
+            let mut w = read(&path);
+            if noted {
+                note_status(&path, &st).unwrap();
+            }
+            let b = override_check(&mut w, &path, &st, false, &None, "arm").expect("no regression");
+            assert_eq!(
+                (b.ops_seen, b.seq_seen),
+                (9, 2),
+                "the floor the enclave checks is what the owner has just been shown, not an older record"
+            );
+        }
     }
 
     /// F-04b, inverted: `initialised:false` with a record is a refusal, not a bypass; the record is untouched.

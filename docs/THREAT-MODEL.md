@@ -77,8 +77,14 @@ deprecated). Therefore:
   height, not wall time.
 - Host wall time is used for **nothing** that affects a signature. It may be logged.
 - The header feed can be **withheld** (DoS) but not **forged**; a fork with less work than the
-  known best is ignored; a reorg deeper than `limits.maxReorg` freezes the signer until the owner
+  known best is ignored, at any depth, and headers that fail a check are refused without a change of state;
+  a verified chain with more work that forks deeper than `limits.maxReorg` freezes the signer until the owner
   re-pins.
+  A candidate that forks that deep is checked with fewer than eleven ancestors for the median-time rule (the sealed
+  state keeps `maxReorg` + 12 headers), so a header the network would reject for its timestamp alone could count
+  towards a freeze. It still needs valid proof of work and more work than the best chain, and the only outcome is
+  the freeze — the fail-closed direction; a header's time lifts no freeze and decides no signature. Where work is
+  cheap (signet, testnet — the row below) so is that freeze.
 
 ### V5 — owner-key thief
 

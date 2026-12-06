@@ -355,9 +355,14 @@ impl Daemon {
         // durable (seal → persist → increment). A failure here leaves blob = N+1, counter = N: the
         // next call is STATE_STALE until the owner anchors — a pause, never a loss.
         if let Some(t) = self.tpm.as_mut() {
+            // F6 (re-audit of 2026-12-06): this is a failed persist, not a log line — the caller gets the error,
+            // `/healthz` is 503 and signing is refused until a state write succeeds, which here is the owner's anchor
             match t.increment() {
                 Ok(c) => tracing::debug!(counter = c, "tpm counter incremented"),
-                Err(e) => error!("tpm increment failed after persist: {e} — the enclave will refuse STATE_STALE until the owner anchors"),
+                Err(e) => {
+                    error!("tpm increment failed after persist: {e}");
+                    return Err(anyhow!("the state was written but the TPM counter could not be incremented ({e:#}): the enclave refuses STATE_STALE until the owner anchors (owner-cli anchor)"));
+                }
             }
         }
         Ok(())
@@ -572,8 +577,10 @@ async fn feed_once(shared: &Shared) -> Result<u32> {
             let sealed = d.sealed()?;
             let r = d.call_fresh(op::HEADERS, &proto::SealedWith { sealed, data: bytes, extra: None }.encode())?;
             let hr = proto::HeadersResponse::decode(&r.payload).ok();
-            if let Some(hr) = &hr {
-                d.persist(hr.sealed.clone())?; // accepted fork, or a chain freeze: both are state
+            // accepted fork, or a chain freeze: both are state. R17: a batch that changed nothing comes back with no
+            // blob (or with no payload at all when refused) — nothing to persist, no counter increment for a probe
+            if let Some(hr) = hr.as_ref().filter(|h| !h.sealed.is_empty()) {
+                d.persist(hr.sealed.clone())?;
             }
             if r.ok {
                 let accepted = hr.map(|h| h.accepted).unwrap_or(0);
@@ -610,12 +617,16 @@ async fn feed_once(shared: &Shared) -> Result<u32> {
         let r = d.call_fresh(op::HEADERS, &proto::SealedWith { sealed, data: bytes, extra: None }.encode())?;
         if r.ok {
             let hr = proto::HeadersResponse::decode(&r.payload).map_err(|_| anyhow!("headers response"))?;
-            d.persist(hr.sealed)?;
+            if !hr.sealed.is_empty() {
+                d.persist(hr.sealed)?; // R17: no blob when the batch changed nothing
+            }
             total = total.saturating_add(hr.accepted);
             info!(accepted = hr.accepted, best = hr.best_height, "headers");
         } else {
             if let Ok(hr) = proto::HeadersResponse::decode(&r.payload) {
-                d.persist(hr.sealed)?; // a chain freeze is a state change the host must keep
+                if !hr.sealed.is_empty() {
+                    d.persist(hr.sealed)?; // a chain freeze is a state change the host must keep
+                }
             }
             return Err(anyhow!("headers refused: {:?}", r.reasons));
         }
@@ -1396,7 +1407,8 @@ async fn h_headers(
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string(), vec![]),
     };
     let payload = proto::HeadersResponse::decode(&r.payload).ok();
-    if let Some(hr) = &payload {
+    // R17: a blob comes back only when the chain view changed (headers adopted, or a freeze)
+    if let Some(hr) = payload.as_ref().filter(|h| !h.sealed.is_empty()) {
         if let Err(e) = d.persist(hr.sealed.clone()) {
             return err(StatusCode::INTERNAL_SERVER_ERROR, format!("persist: {e}"), vec![]);
         }
@@ -1780,6 +1792,42 @@ mod persist_tests {
         std::fs::create_dir_all(&d.state_dir).unwrap();
         d.persist(vec![7]).unwrap();
         assert!(d.signing_blocked().is_none(), "cleared by the first successful persist");
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    /// The re-audit of 2026-12-06, F6 (reproducer before the fix): the counter's increment failing after the blob
+    /// was written left blob = N+1 against counter = N — every later call is STATE_STALE until the owner anchors —
+    /// while the persist returned success and `/healthz` stayed green.
+    struct StuckCounter;
+    impl tpm::TpmTransport for StuckCounter {
+        fn describe(&self) -> String {
+            "test: a counter that cannot be incremented".into()
+        }
+        fn info(&mut self) -> Result<tpm::TpmInfo> {
+            Err(anyhow!("not used"))
+        }
+        fn certify(&mut self, _: &[u8; 32]) -> Result<signer_core::proto::TpmProof> {
+            Err(anyhow!("not used"))
+        }
+        fn increment(&mut self) -> Result<u64> {
+            Err(anyhow!("the TPM did not answer"))
+        }
+    }
+
+    #[test]
+    fn reaudit_1206_f6_a_counter_that_fell_behind_is_a_failed_persist() {
+        let scratch = std::env::temp_dir().join(format!("tee-signer-signerd-test-{}-f6", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).unwrap();
+        let mut d = daemon(scratch.clone());
+        d.tpm = Some(Box::new(StuckCounter));
+        assert!(d.persist(vec![1, 2, 3]).is_err(), "the state is one ahead of its counter: not a success");
+        assert_eq!(d.health().0, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(d.signing_blocked().is_some());
+        assert!(d.persist_error.as_deref().unwrap_or("").contains("anchor"), "the message names the way out");
+        // the blob itself is durable and in memory: the enclave moved, and the host kept that
+        assert_eq!(std::fs::read(d.sealed_path()).unwrap(), vec![1, 2, 3]);
+        assert_eq!(d.sealed, Some(vec![1, 2, 3]));
         let _ = std::fs::remove_dir_all(&scratch);
     }
 }
