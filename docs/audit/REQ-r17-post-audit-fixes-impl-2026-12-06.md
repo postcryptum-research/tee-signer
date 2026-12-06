@@ -56,7 +56,13 @@ runner. The FAQ (EN, RU) and `POLICY.md` §5 give that as the step.
 - **Injected defects** (`fuzz/injected-defects.sh`, six new): the removal check dropped; the matcher equality relaxed
   to "same kind"; the gate's call removed from `sign_op`; the gate's owner-freeze branch removed; the freeze moved back
   above the verification; the frozen check on activation removed. The script takes `ONLY=<regex>` to run one round's
-  cases. **Result of `ONLY='R17|F6: the deep-reorg|F4: the timelock'`: recorded below when the run ends.**
+  cases. **Result of `ONLY='R17|F6: the deep-reorg|F4: the timelock'`
+  on `4495cc3` (2026-12-06): every one of the eight cases CAUGHT by the replay gate, `core/` and `enclave/rcore/src/`
+  restored clean** — the six new ones by, in order: the seed pair `base--loosened-no-trusted` (the class oracle,
+  "trusted.len(1->0)"); `base--loosened-narrow-gap` ("trusted[0].matcher"); `dispatch/seed-42` ("F10 SIGN: accepted
+  although the reading refuses FROZEN"); `judge/seed-01`; `headers/seed-02`; the F4 test of the gate. The two older
+  cases that the F3 and F4 changes sit next to (the deep-reorg freeze dropped; the timelock wait dropped) are still
+  caught. The whole script is the auditor's to re-run in a decorrelated clone, as in R10.
 
 ## 4. What the dev wants the auditor to look at twice
 
