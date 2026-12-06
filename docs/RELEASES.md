@@ -70,4 +70,4 @@ every change and goes on between full audits regardless. A **full audit** reads 
 
 | Release | Commit | Full audit | Tracking issue | MRENCLAVE |
 |---|---|---|---|---|
-| `v0.1.0` (the first; not yet tagged) | filled in at the tag | 2026-12-06, of `daf2ba4`: High 1, Medium 5, Low and notes | #49 | the fixes change it; filled in at the tag |
+| `v0.1.0` (the first; not yet tagged) | filled in at the tag | 2026-12-06, of `daf2ba4`: High 1, Medium 5, Low and notes | #49 | `4f3722033b6dc934bfa966e5ebd3cf62be6bae3c212f9ed698f1bc3ef26e6aef` (`enclave.so` sha256 `eede865e1190b98cc78b982ef0d8ec9d18f6ca061a0b22add03e587f2dc3f800`; built from `a9cd7f2`, agreement of 2026-12-06 in `docs/REPRODUCIBLE-BUILD.md`; not deployed yet) |
