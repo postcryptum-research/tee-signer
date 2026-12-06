@@ -41,7 +41,7 @@ recover). Freeze is `state.freeze()` — unauthenticated, fail-closed.
 
 ```sh
 cargo test                            # unit + vectors + transitions
-cargo test --features hollow-test     # + the mutation suite: each guard removed ⇒ its vector goes green
+cargo test --features hollow-test     # + the mutation suite: each guard removed ⇒ its vector goes green; CI runs it on every pull request
 cargo clippy --all-targets -- -D warnings
 TEE_VECTORS_OUT=../vectors/r1 cargo test --test vectors   # (re)write the JSON vectors
 ```
