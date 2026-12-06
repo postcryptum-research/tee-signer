@@ -163,7 +163,8 @@ New here? Start with [`docs/HOW_IT_WORKS.md`](docs/HOW_IT_WORKS.md), the idea on
 order: [`THREAT-MODEL.md`](docs/THREAT-MODEL.md) (compromise) · [`DESIGN.md`](docs/DESIGN.md) (components,
 key lifecycle, signing flow, the block clock) · [`POLICY.md`](docs/POLICY.md) (the mandate, field by field,
 and the refusal reasons) · [`CONTINUITY.md`](docs/CONTINUITY.md) (accidents and recovery) ·
-[`audit/PROTOCOL.md`](docs/audit/PROTOCOL.md) (the review every enclave change goes through).
+[`audit/PROTOCOL.md`](docs/audit/PROTOCOL.md) (the review every enclave change goes through) ·
+[`RELEASES.md`](docs/RELEASES.md) (what a release is: a full audit's commit plus its fixes).
 
 ## License
 
