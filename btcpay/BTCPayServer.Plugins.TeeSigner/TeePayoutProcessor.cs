@@ -96,7 +96,7 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
         var (client, settings) = await _clients.For(PayoutProcessorSettings.StoreId);
         if (client is null || settings is null)
         {
-            _log.LogWarning("tee-signer: store {Store} has no signer configured", PayoutProcessorSettings.StoreId);
+            _log.LogWarning("tee-signer: store {Store} has no signer configured{Why}", PayoutProcessorSettings.StoreId, settings is null ? "" : $": {SignerdChecks.SignerdUrlError(settings.SignerdUrl)}");
             return;
         }
         var blob = GetBlob(PayoutProcessorSettings);
@@ -200,13 +200,45 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
             }
             return;
         }
-        var signed = PSBT.Parse(result.Ok!.Psbt, Network.NBitcoinNetwork);
-        if (!signed.TryFinalize(out var errors))
+        // F11 of the re-audit of 2026-12-06: from here the enclave HAS signed and charged the mandate's window, so
+        // nothing below hands the payouts back to be signed again. If what came back does not parse, does not
+        // finalize, or is not the transaction that was sent, the payouts are held InProgress under the id of the
+        // transaction that was sent for signing (every input is the wallet's own P2WPKH, so that id does not depend
+        // on the signatures) and the processor is switched off for them: the next tick signs nothing for them, and
+        // a person looks at it. Before, this path returned and the same payouts were signed again every tick.
+        var sentTxid = psbt.GetGlobalTransaction().GetHash();
+        Transaction? tx = null;
+        string failure = "";
+        try
         {
-            _log.LogError("tee-signer: finalize failed: {Err}", string.Join(";", errors.Select(e => e.ToString())));
+            var signed = PSBT.Parse(result.Ok!.Psbt, Network.NBitcoinNetwork);
+            if (!signed.TryFinalize(out var errors))
+                failure = "finalize failed: " + string.Join(";", errors.Select(e => e.ToString()));
+            else
+            {
+                tx = signed.ExtractTransaction();
+                if (tx.GetHash() != sentTxid) { failure = $"the daemon returned transaction {tx.GetHash()}, not the one sent"; tx = null; }
+            }
+        }
+        catch (Exception e) { failure = "the signed PSBT is unusable: " + e.Message; tx = null; }
+        if (tx is null)
+        {
+            foreach (var (payout, _) in destinations)
+            {
+                var pb = payout.GetBlob(_serializer);
+                pb.DisableProcessor(TeePayoutProcessorFactory.ProcessorName);
+                payout.SetBlob(pb, _serializer);
+                payout.State = PayoutState.InProgress;
+                _handler.SetProofBlob(payout, new PayoutTransactionOnChainBlob
+                {
+                    Accounted = true,
+                    TransactionId = sentTxid,
+                    Candidates = new HashSet<uint256> { sentTxid }
+                });
+            }
+            _log.LogError("tee-signer: the enclave signed (seq {Seq}) but {Failure}; the payouts are held InProgress under {Txid} and are NOT signed again — check the daemon and settle or cancel them by hand", result.Ok!.Seq, SignerdChecks.Clip(failure, 512), sentTxid);
             return;
         }
-        var tx = signed.ExtractTransaction();
         var txHash = tx.GetHash();
         foreach (var (payout, _) in destinations)
         {
