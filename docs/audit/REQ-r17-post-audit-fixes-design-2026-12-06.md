@@ -1,6 +1,6 @@
 # REQ-r17 — the fixes of the full re-audit of 2026-12-06 in `core/` and `enclave/` — DESIGN — 2026-12-06
 
-**Status:** sent to the auditor 2026-12-06 for a DESIGN review. No `core/` or `enclave/` code is written; the branch
+**Status:** sent to the auditor 2026-12-06 for a DESIGN review. Tracked in issue #49. No `core/` or `enclave/` code is written; the branch
 `r17-post-audit-fixes` holds this file and the reproducers (`cb7c88c`, tests only, red on `main`).
 
 **Source.** The full re-audit of `main` at `daf2ba4` (two lines, the session auditor's and the independent one):
