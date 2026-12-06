@@ -4273,6 +4273,45 @@ mod reaudit_r13 {
         );
     }
 
+    /// F2's neighbour (the co-author's question on #51, the auditor's ruling of 2026-12-06): the enclave treats
+    /// `seq_seen`/`ops_seen` as a floor — it refuses a blob that remembers LESS (`state.rs` `check_override_bindings`).
+    /// The message carried the record's counts from before the status read, not the attested counts the owner has
+    /// just been shown, so the floor stood lower than what the owner saw: with the record at ops 7 and the attested
+    /// status at ops 9, a host could hand the arm a blob rolled back to ops 7 or 8 and the enclave would take it.
+    #[test]
+    fn reaudit_1206_f2_the_message_binds_the_counts_the_owner_has_just_read() {
+        let (_, _, pk_hex) = identity();
+        let p = PolicyRecord {
+            mandate_hash: hex::encode([0xaa; 32]),
+            digest: hex::encode(signer_core::state::policy_digest_parts(
+                &[0xaa; 32],
+                false,
+                None,
+                None,
+                &OWNER,
+                &RECOVERY,
+                false,
+            )),
+            ..PolicyRecord::default()
+        };
+        let path = record_file(Some(p), 7, 1); // the record: ops 7, seq 1
+        let now = attested([0xaa; 32], false, 9, 2, 4, true); // attested now: ops 9, seq 2
+        let st = verify_status_attestation(&daemon_json(&now, "", false), &pk_hex).expect("verifies");
+        // with and without the status read having noted the record first
+        for noted in [true, false] {
+            let mut w = read(&path);
+            if noted {
+                note_status(&path, &st).unwrap();
+            }
+            let b = override_check(&mut w, &path, &st, false, &None, "arm").expect("no regression");
+            assert_eq!(
+                (b.ops_seen, b.seq_seen),
+                (9, 2),
+                "the floor the enclave checks is what the owner has just been shown, not an older record"
+            );
+        }
+    }
+
     /// F-04b, inverted: `initialised:false` with a record is a refusal, not a bypass; the record is untouched.
     #[test]
     fn finding_2026_12_02_04b_uninitialised_or_unattested_status_is_refused_and_the_record_untouched() {
