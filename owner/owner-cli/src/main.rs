@@ -1320,6 +1320,12 @@ fn override_check(
         seq_seen = seq;
         ops_seen = ops;
     }
+    // F2 (re-audit of 2026-12-06): `w` was read before the status, whose read raised the counts on disk; this
+    // function writes `w` back, so it raises them here too — never lower than an attested status has shown. The
+    // comparison above and the bindings below still use what the owner saw BEFORE.
+    w.last_seen_seq = Some(seq.max(w.last_seen_seq.unwrap_or(0)));
+    w.last_seen_ops = Some(ops.max(w.last_seen_ops.unwrap_or(0)));
+    w.last_seen_nonce = Some(nonce.max(w.last_seen_nonce.unwrap_or(0)));
     // the policy: what the record expects against what the enclave attests it holds
     let diffs = reconcile_policy(w, st);
     let attested_digest = st["policy_digest"].as_str().unwrap_or("").to_string();
