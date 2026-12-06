@@ -6,6 +6,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use sha2::Sha512;
+use zeroize::Zeroize;
 
 const WORDLIST: &str = include_str!("bip39-english.txt");
 
@@ -38,7 +39,9 @@ pub fn mnemonic(entropy: &[u8; 32]) -> String {
             out.push(' ');
         }
         out.push_str(w.get(idx).copied().unwrap_or("?"));
+        idx.zeroize(); // REQ-r17 §5 (F8): eleven bits of the entropy
     }
+    bits.zeroize(); // REQ-r17 §5 (F8): the entropy, one bit a byte; the caller erases the string it gets (L-05)
     out
 }
 

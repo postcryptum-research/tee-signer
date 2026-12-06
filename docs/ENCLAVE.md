@@ -84,6 +84,12 @@ blob's `last_judged` names this PSBT's txid and the blob's `seq`. So:
   transaction but altered hints (which could change which inputs are classified as own) is a new
   request and needs a new `judge`;
 - the hollow-test `commit_before_sign` (core) plus this rule (shell) together close I11.
+- `sign` re-reads the liveness gates `judge` refuses on, from the blob it is handed (R17, `liveness_gate` in
+  `core/src/judge.rs`, one function for both): the owner's freeze (`FROZEN`), the rollback disarm
+  (`FRESHNESS_SEQ_BEHIND`), the deep-reorg freeze (`CHAIN_REORG`), no best header (`CHAIN_STALE`), the mandate's
+  expiry (`MANDATE_EXPIRED`). A payout judged before any of them is not signed after it. The freshness witness is
+  not repeated: its token is the host's input and would replay unchanged; what it leaves in the state is the
+  disarm, which is read. `sign` takes no third request field and refuses one that is present.
 
 ## 4a. The seq-fork — what stateless ecalls cost on SGX1, stated (auditor objection, R2)
 
@@ -254,7 +260,7 @@ min-difficulty rule and the walk-back to the last non-min-difficulty header), an
 greater than the median of the previous 11 (a header-validity rule consuming only header
 timestamps; **no policy decision — window, timelock, validity, freshness — consults any time**;
 all of those are heights). Forks are chosen by cumulative work (the `bitcoin` crate's `Work`);
-a reorg deeper than `maxReorg` freezes (`CHAIN_REORG`). The checkpoint's target and the period's
+a reorg deeper than `maxReorg` freezes (`CHAIN_REORG`) — only after the offered chain passed every check and has strictly more work than the best one (R17): bytes that are not a valid chain are `HEADER_INVALID`, a fork that would not win is ignored, and neither freezes. A batch that changes nothing returns no blob. The checkpoint's target and the period's
 first timestamp are part of the mandate's checkpoint (`chain.checkpoint` gains `bits` and
 `periodStartTime`) so the verifier never needs headers before the checkpoint. There is no
 future-time rule (no clock). Signet's cheap PoW and regtest's absent PoW are labeled at `status`.

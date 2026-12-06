@@ -77,7 +77,8 @@ deprecated). Therefore:
   height, not wall time.
 - Host wall time is used for **nothing** that affects a signature. It may be logged.
 - The header feed can be **withheld** (DoS) but not **forged**; a fork with less work than the
-  known best is ignored; a reorg deeper than `limits.maxReorg` freezes the signer until the owner
+  known best is ignored, at any depth, and headers that fail a check are refused without a change of state;
+  a verified chain with more work that forks deeper than `limits.maxReorg` freezes the signer until the owner
   re-pins.
 
 ### V5 — owner-key thief

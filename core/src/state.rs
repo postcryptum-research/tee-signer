@@ -390,12 +390,14 @@ impl State {
     }
 
     /// REQ-r9 (C-R9-B): the one place the expected counter moves by `+1` — called by the shell's
-    /// single seal helper for every blob it seals, never per path. Saturating: a counter at
-    /// `u64::MAX` can never be matched again, which is a refusal, not a wrap.
-    pub fn bump_tpm(&mut self) {
+    /// single seal helper for every blob it seals, never per path. `None` when it cannot advance
+    /// (REQ-r17 §6): the seal is refused, as for the operation count — never wrapped, never saturated.
+    #[must_use]
+    pub fn bump_tpm(&mut self) -> Option<()> {
         if let Some(t) = self.tpm.as_mut() {
-            t.expected = t.expected.saturating_add(1);
+            t.expected = t.expected.checked_add(1)?;
         }
+        Some(())
     }
 
     /// Canonical bytes for sealing.

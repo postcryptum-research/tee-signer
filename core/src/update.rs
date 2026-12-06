@@ -42,6 +42,10 @@ pub fn parse_p256_pubkey(bytes: &[u8; 65]) -> Option<p256::ecdsa::VerifyingKey> 
 }
 
 /// Verify a raw `r ‖ s` (64 bytes) P-256 ECDSA signature over a 32-byte digest.
+///
+/// A high-S signature is accepted (kept on purpose, RESP-r17 ruling 3): the owner's hardware keys (PIV, TPM) do not
+/// normalise S, so refusing it would refuse valid owner signatures; replay is stopped by the nonce every message
+/// carries and the state consumes, and nothing compares signature bytes for identity.
 pub fn verify_p256(pk: &[u8; 65], digest: &[u8; 32], sig: &[u8; 64]) -> bool {
     let Some(vk) = parse_p256_pubkey(pk) else { return false };
     let Ok(sig) = p256::ecdsa::Signature::from_slice(sig) else { return false };

@@ -155,8 +155,9 @@ pub fn apply_headers(state: &mut State, raw: &[[u8; 80]]) -> Result<u32, Refusal
         // The previous period's bits (REQ-r17 §5, L-2): where minimum-difficulty blocks exist the fork point may be
         // one, so walk back as Core does (`GetNextWorkRequired`) — past minimum-difficulty headers, stopping at the
         // period's first header — and take the bits found there. A walk that leaves `recent` before it ends has no
-        // answer: the batch is refused. Elsewhere every header of a period carries its bits.
-        period_bits = if p.allow_min_difficulty_blocks {
+        // answer: the batch is refused. Elsewhere every header of a period carries its bits (and where nothing
+        // retargets, regtest, the period's bits are never read).
+        period_bits = if p.allow_min_difficulty_blocks && !p.no_pow_retargeting {
             let limit = p.max_attainable_target.to_compact_lossy().to_consensus();
             let mut found = None;
             for r in state.chain.recent[..=fork_index].iter().rev() {

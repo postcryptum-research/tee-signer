@@ -118,10 +118,10 @@ caps the fee burn below the outflow budget.
 | `window.maxOutflow` | upper bound on the sum of net outflows in a window |
 | `maxFeeAbs` | fee = Σ all inputs − Σ all outputs, absolute bound **per transaction** |
 | `maxFeePerWindow` | optional; sum of fees over the window. Absent = bounded only by `window.maxOutflow` (fee ∈ net outflow, see `destinations`) |
-| `maxFeeRate` | sat/vB against a **lower-bound** vsize computed in-enclave from the input/output types (own P2WPKH exact, foreign inputs at P2TR key-path size, shortest DER signatures). Lower bound is the conservative direction: the computed rate is never below the real one, so the check can only refuse more. Liveness note (auditor): a fair fee on a transaction larger than the estimate can be over-refused; set `maxFeeRate` with that in mind, `maxFeeAbs` is the hard backstop |
+| `maxFeeRate` | sat/vB against a **lower-bound** vsize computed in-enclave from the input/output types (own P2WPKH exact, foreign inputs at P2TR key-path size, shortest DER signatures). Lower bound is the conservative direction: the computed rate is never below the real one, so the check can only refuse more. Liveness note (auditor): a fair fee on a transaction larger than the estimate can be over-refused; set `maxFeeRate` with that in mind, `maxFeeAbs` is the hard backstop. At most 1 000 000 sat/vB (R17): a larger value is not a valid mandate, so the rate check is never skipped |
 | `maxInputs`, `maxOutputs` | sizes the fixed enclave heap; refuse above |
 | `ownIndexGap` | an own output may use an index up to `own_index_bound + gap` on its branch; using it raises the bound |
-| `maxReorg` | a reorg deeper than this freezes the signer until the owner re-pins the checkpoint |
+| `maxReorg` | a verified chain with more work that forks deeper than this freezes the signer until the owner re-pins the checkpoint |
 
 ### `rules`
 
@@ -148,7 +148,9 @@ earlier period is refused (`POLICY_INVALID`) rather than trusted on the owner's 
 root of trust for that recovery (`THREAT-MODEL.md`, V5 ∧ frozen). **While frozen, any policy update that does not
 re-pin the checkpoint is refused `CHAIN_REORG`** (REQ-r10-O01): a tightening would be a no-op and a loosening would
 park in `pending` for ever, since the block height cannot advance while the chain is frozen. A pending update queued
-before the freeze must be cancelled first (`Cancel`, owner or recovery key); then the re-pin.
+before the freeze must be cancelled first (`Cancel`, owner or recovery key); then the re-pin. A pending mandate does
+not activate while the chain is frozen, even when its height has come (R17): the freeze ends by the re-pin alone. A
+pending owner rotation whose height has come does activate, so the re-pin is the new owner's to sign.
 
 ### `freshness`
 

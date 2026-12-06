@@ -572,8 +572,10 @@ async fn feed_once(shared: &Shared) -> Result<u32> {
             let sealed = d.sealed()?;
             let r = d.call_fresh(op::HEADERS, &proto::SealedWith { sealed, data: bytes, extra: None }.encode())?;
             let hr = proto::HeadersResponse::decode(&r.payload).ok();
-            if let Some(hr) = &hr {
-                d.persist(hr.sealed.clone())?; // accepted fork, or a chain freeze: both are state
+            // accepted fork, or a chain freeze: both are state. R17: a batch that changed nothing comes back with no
+            // blob (or with no payload at all when refused) — nothing to persist, no counter increment for a probe
+            if let Some(hr) = hr.as_ref().filter(|h| !h.sealed.is_empty()) {
+                d.persist(hr.sealed.clone())?;
             }
             if r.ok {
                 let accepted = hr.map(|h| h.accepted).unwrap_or(0);
@@ -610,12 +612,16 @@ async fn feed_once(shared: &Shared) -> Result<u32> {
         let r = d.call_fresh(op::HEADERS, &proto::SealedWith { sealed, data: bytes, extra: None }.encode())?;
         if r.ok {
             let hr = proto::HeadersResponse::decode(&r.payload).map_err(|_| anyhow!("headers response"))?;
-            d.persist(hr.sealed)?;
+            if !hr.sealed.is_empty() {
+                d.persist(hr.sealed)?; // R17: no blob when the batch changed nothing
+            }
             total = total.saturating_add(hr.accepted);
             info!(accepted = hr.accepted, best = hr.best_height, "headers");
         } else {
             if let Ok(hr) = proto::HeadersResponse::decode(&r.payload) {
-                d.persist(hr.sealed)?; // a chain freeze is a state change the host must keep
+                if !hr.sealed.is_empty() {
+                    d.persist(hr.sealed)?; // a chain freeze is a state change the host must keep
+                }
             }
             return Err(anyhow!("headers refused: {:?}", r.reasons));
         }
@@ -1396,7 +1402,8 @@ async fn h_headers(
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string(), vec![]),
     };
     let payload = proto::HeadersResponse::decode(&r.payload).ok();
-    if let Some(hr) = &payload {
+    // R17: a blob comes back only when the chain view changed (headers adopted, or a freeze)
+    if let Some(hr) = payload.as_ref().filter(|h| !h.sealed.is_empty()) {
         if let Err(e) = d.persist(hr.sealed.clone()) {
             return err(StatusCode::INTERNAL_SERVER_ERROR, format!("persist: {e}"), vec![]);
         }

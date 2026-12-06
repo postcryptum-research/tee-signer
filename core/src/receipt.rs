@@ -87,7 +87,9 @@ impl Receipt {
         e.finish()
     }
 
-    /// Strict decode.
+    /// Strict decode. Both versions are read (kept on purpose, RESP-r17 ruling 3): the owner's monitor reads the
+    /// receipt logs of earlier wallets with this decoder; the enclave decodes only a receipt it encoded itself, which
+    /// is the current version.
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut d = Dec::new(bytes);
         let version = d.u16()?;
