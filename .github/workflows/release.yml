@@ -1,0 +1,37 @@
+name: release
+
+# The tag is in the pull request: releases/<tag>.md declares it, the pull request is agreed like any other, and this
+# workflow places the tag on the merge commit. Nobody tags by hand. An existing tag is never moved (docs/RELEASES.md).
+on:
+  push:
+    branches: [main]
+    paths: ["releases/**"]
+
+permissions:
+  contents: write
+
+concurrency: release
+
+jobs:
+  tag:
+    name: place the declared tag
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+      - name: tag the merge commit
+        id: t
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          scripts/release-tag.sh --apply "$GITHUB_SHA" | tee -a "$GITHUB_OUTPUT"
+      - name: push the tag
+        if: steps.t.outputs.tag != ''
+        run: git push origin "refs/tags/${{ steps.t.outputs.tag }}"
+      - name: publish the release notes (a release tag only; no binary is attached)
+        if: steps.t.outputs.tag != '' && !contains(steps.t.outputs.tag, '-')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ steps.t.outputs.tag }}" --verify-tag --title "${{ steps.t.outputs.tag }}" --notes-file "releases/${{ steps.t.outputs.tag }}.md"
