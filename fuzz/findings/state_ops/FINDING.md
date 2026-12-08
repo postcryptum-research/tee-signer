@@ -51,8 +51,8 @@ the same core round as the O01 deploy and the `timelock_blocks` cap question (RE
 
 ## F-2026-12-09-01 — a due pending mandate stays pending on an accepted operation while the chain is frozen: the harness's rule and REQ-r17 §4 disagree (F4)
 
-**Status:** RESOLVED — **ruled a stale oracle by the auditor, 2026-12-09, benign, not a defect in `core/`** (relayed
-ruling in the session record; verified by him at `62b27fb`: `activate_pending`'s `!self.chain.frozen` guard is the
+**Status:** RESOLVED — **ruled a stale oracle by the auditor, 2026-12-09, benign, not a defect in `core/`** (the
+ruling's text is quoted at the end of this entry; verified by him at `62b27fb`: `activate_pending`'s `!self.chain.frozen` guard is the
 deliberate REQ-r17 §4 rule he passed on 2026-12-06, and `liveness_gate` refuses to sign while the chain is frozen).
 The oracle now asserts that rule positively (`state_invariants`: while `before.chain.frozen`, the pending mandate and
 the installed mandate are unchanged and the freeze stays, on every accepted operation but a cancel or a recovery; no
@@ -90,9 +90,11 @@ in `core/`. Nothing here lets a mandate install early, and nothing signs: the di
 one, and it is the behaviour R17's own vector asserts (frozen with a matured pending → `POLICY_PENDING` on the re-pin,
 cancel, then re-pin).
 
-**Why an hour of fuzzing after R17 did not show it.** Not established. The sequence needs four specific steps in
-order (queue, advance past the timelock, freeze the chain, an accepted plain operation); I have not checked whether
-the post-R17 runs covered `state_ops` for an hour.
+**Why it did not show earlier (the co-author's check, review of PR #61).** The freeze step has been in the harness
+since 2026-11-21 (`c4701e3`) and the core rule since 2026-12-06 (`d052103`), so every smoke since R17 could have hit
+it; it passed on six pushes to `main` and on #60's first two commits. The sequence needs four specific steps in order
+(queue, advance past the timelock, freeze the chain, an accepted plain operation): rare per 60 seconds, not new.
+Whether an hour-long run of `state_ops` was made after R17 I have not checked.
 
 **Possible refinement (a proposal — an oracle change is the auditor's ruling):** in `state_invariants`, when
 `before.chain.frozen`, replace both "must have activated" assertions for the pending **mandate** by the R17 rule
@@ -100,3 +102,23 @@ stated positively: the pending mandate is unchanged and the installed mandate is
 operation except a cancel or recovery (`Effect::Clears`); the pending-owner assertions stay as they are. With it this
 reproducer moves to `regressions/state_ops/` and passes; **injected defect** to prove the refined oracle still bites:
 the frozen check removed from `activate_pending` (R17's own) must fire it.
+
+
+**The ruling, as the auditor sent it to the dev session on 2026-12-09 (quoted; there is no separate RESP file — the
+round changed no `core/` or enclave code):**
+
+> RULING — F-2026-12-09-01 is a STALE ORACLE, benign. Core holds the due pending mandate back while frozen by a
+> deliberate R17 §4 guard (verified at ref); state_invariants still encodes the pre-R17 model ("nothing may hold it
+> back") and fires a false positive against correct behavior. NOT a core defect. […] it's a harness fix matching an
+> already-passed rule.
+>
+> PROCESS — do the REFINEMENT in the same PR (#61) […] assert R17's rule positively when before.chain.frozen
+> (pending mandate held; pending-owner assertions unchanged — the frozen filter is mandate-only, confirmed at ref);
+> injected-defect = remove the `!self.chain.frozen` filter from activate_pending so the oracle goes red without the
+> guard (non-vacuity); reproducer → regressions/ as a positive "frozen-holds-back-due-pending is correct" test.
+
+**Evidence for the refinement** (build box, `d86204b`, stable 1.92.0): the replay gate passes on the clean tree (8
+tests); with the guard removed it fails on this reproducer at the new assertion, "F4: a pending mandate activated or
+changed while the chain was frozen (REQ-r17 §4)" (left `None`, right the queued loosening). The co-author ran both
+directions independently on `state_ops` alone, with the same result, and noted a smaller form of the same rule
+(treat a due pending as not due while frozen); the auditor ruled for the form with its own assertion text.
