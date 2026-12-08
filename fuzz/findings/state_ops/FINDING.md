@@ -51,10 +51,18 @@ the same core round as the O01 deploy and the `timelock_blocks` cap question (RE
 
 ## F-2026-12-09-01 — a due pending mandate stays pending on an accepted operation while the chain is frozen: the harness's rule and REQ-r17 §4 disagree (F4)
 
-**Status:** OPEN — reported to the auditor; nothing changed in `core/` or in the harness. Found by the `state_ops`
+**Status:** RESOLVED — **ruled a stale oracle by the auditor, 2026-12-09, benign, not a defect in `core/`** (relayed
+ruling in the session record; verified by him at `62b27fb`: `activate_pending`'s `!self.chain.frozen` guard is the
+deliberate REQ-r17 §4 rule he passed on 2026-12-06, and `liveness_gate` refuses to sign while the chain is frozen).
+The oracle now asserts that rule positively (`state_invariants`: while `before.chain.frozen`, the pending mandate and
+the installed mandate are unchanged and the freeze stays, on every accepted operation but a cancel or a recovery; no
+policy update is accepted; the pending-owner assertions are unchanged). The reproducer lives in
+`regressions/state_ops/REG-2026-12-09-01-harness-due-pending-held-while-chain-frozen` and passes. **Injected defect**
+(the guard removed from `activate_pending`): the refined oracle fires on this same reproducer. Originally: OPEN —
+reported to the auditor; nothing changed in `core/` or in the harness. Found by the `state_ops`
 target in CI's 60-second smoke on PR #60 (2026-12-09, run 48183043233, one worker; the PR changes `fuzz/run.sh` and
 its test only, and its previous commit passed the same job — the run is not deterministic).
-**Reproducer:** `F-2026-12-09-01-due-pending-held-while-chain-frozen` (32 bytes, sha1 `ed3e17af…`, the artifact the
+**Reproducer:** `F-2026-12-09-01-due-pending-held-while-chain-frozen` at the time (32 bytes, sha1 `ed3e17af…`, the artifact the
 smoke wrote). Four records of `[kind, flags, a, b, …]` per `src/structured.rs`:
 
 | Record | Step | What it does |
