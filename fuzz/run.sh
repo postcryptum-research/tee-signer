@@ -3,7 +3,15 @@
 # Limits per target: -max_len from the proto bounds the type lives under, -malloc_limit_mb BELOW the bound
 # (an allocating untrusted length is a V2 DoS finding, RESP-r10), -timeout, -rss_limit. The corpus dir is the
 # first argument to libFuzzer (new inputs land there); regressions are read, never written. Logs: fuzz-*.log.
-# Laptop only — never the shared box or the node (REQ-r10 §4). Nothing built here ships.
+# Where: the build box, in this project's own directory (~/tee-signer-fuzz) — the owner's ruling of 2026-12-09,
+# which replaces "laptop only" (REQ-r10 §4): the laptop ran out of memory under builds. Never the node. The box is
+# shared, so the run is polite by construction:
+#   - a check before the start: memory for every worker (jobs x 1024 MB, the -rss_limit) plus a reserve, free
+#     disk, and a load average below the core count — otherwise exit 3, nothing started;
+#   - everything, the build included, under `nice -n 19` (and idle I/O class where ionice exists);
+#   - a watch every FUZZ_WATCH_SECS (30): available memory below the floor, or disk below its floor, stops OUR
+#     process group and exits 4. Only this run is ever stopped — no other process is touched.
+# Nothing built here ships.
 set -euo pipefail
 NIGHTLY=nightly-2026-06-21
 cd "$(dirname "$0")"
@@ -21,6 +29,29 @@ case "$t" in
   dispatch)                               maxlen=16384; malloc=64 ;;   # a mode byte + 16 eight-byte steps, or a raw request carrying a blob
   *) echo "unknown target $t"; exit 2 ;;
 esac
+# --- resources (the box is shared) -----------------------------------------------------------------------------
+# FUZZ_MEMINFO / FUZZ_LOADAVG name the files read (the test points them at its own); the floors are in MB.
+meminfo=${FUZZ_MEMINFO:-/proc/meminfo}; loadavg=${FUZZ_LOADAVG:-/proc/loadavg}
+reserve_mb=${FUZZ_RESERVE_MB:-2048}; floor_mb=${FUZZ_FLOOR_MB:-1024}; disk_floor_mb=${FUZZ_DISK_FLOOR_MB:-2048}
+mem_avail_mb() { awk '/^MemAvailable:/ {printf "%d", $2/1024; f=1} END {if (!f) print -1}' "$meminfo"; }
+disk_avail_mb() { df -Pm . | awk 'NR==2 {print $4}'; }
+case "$jobs" in ''|*[!0-9]*|0) echo "jobs must be a positive number, got '$jobs'"; exit 2 ;; esac
+need_mb=$(( jobs * 1024 + reserve_mb ))
+have_mb=$(mem_avail_mb)
+if [ "$have_mb" -lt 0 ]; then echo "REFUSED: cannot read MemAvailable from $meminfo"; exit 3; fi
+if [ "$have_mb" -lt "$need_mb" ]; then
+  echo "REFUSED: $have_mb MB available, $jobs worker(s) need $need_mb MB (1024 each + $reserve_mb reserve)"; exit 3
+fi
+disk_mb=$(disk_avail_mb)
+if [ "$disk_mb" -lt "$disk_floor_mb" ]; then echo "REFUSED: $disk_mb MB free on disk, floor $disk_floor_mb MB"; exit 3; fi
+cores=${FUZZ_CORES:-$(nproc)}
+load=$(awk '{printf "%d", $1}' "$loadavg")
+if [ "$(( load + jobs ))" -gt "$cores" ]; then
+  echo "REFUSED: load average $load plus $jobs worker(s) exceeds $cores core(s)"; exit 3
+fi
+echo "resources: $have_mb MB available (need $need_mb), $disk_mb MB disk, load $load of $cores cores, $jobs worker(s)"
+[ "${FUZZ_PREFLIGHT_ONLY:-0}" = 1 ] && exit 0
+
 dirs=("corpus/$t"); flags=()                      # first dir = where libFuzzer writes new inputs
 [ -d "seeds/$t" ] && dirs+=("seeds/$t")            # hand-written seeds (tests/replay.rs write_seeds), read-only here
 [ -d "regressions/$t" ] && dirs+=("regressions/$t")
@@ -32,6 +63,24 @@ mkdir -p "corpus/$t"
 # jobs=1: a single foreground process; the exit code is the crash status (CI smoke).
 if [ "$jobs" -gt 1 ] || [ "${FUZZ_IGNORE_CRASHES:-0}" = 1 ]; then flags+=("-fork=$jobs"); fi   # -ignore_crashes needs fork mode
 [ "${FUZZ_IGNORE_CRASHES:-0}" = 1 ] && flags+=("-ignore_crashes=1")
-exec cargo "+$NIGHTLY" fuzz run --fuzz-dir . "$t" "${dirs[@]}" -- \
+cmd=(cargo "+$NIGHTLY" fuzz run --fuzz-dir . "$t" "${dirs[@]}" -- \
   -max_len="$maxlen" -timeout=10 -rss_limit_mb=1024 -malloc_limit_mb="$malloc" \
-  -max_total_time="$secs" -print_final_stats=1 "${flags[@]}"
+  -max_total_time="$secs" -print_final_stats=1 "${flags[@]}")
+# the test replaces the fuzzer with a plain command to exercise the watch without a build
+[ -n "${FUZZ_TEST_CMD:-}" ] && read -r -a cmd <<<"$FUZZ_TEST_CMD"
+polite=(nice -n 19); command -v ionice >/dev/null 2>&1 && polite+=(ionice -c 3)
+# own session = own process group: the watch and a Ctrl-C stop the fuzzer and its workers, and nothing else
+setsid "${polite[@]}" "${cmd[@]}" &
+pid=$!
+stop() { kill -TERM -- "-$pid" 2>/dev/null || true; }
+trap 'stop; wait "$pid" 2>/dev/null; exit 130' INT TERM
+while kill -0 "$pid" 2>/dev/null; do
+  sleep "${FUZZ_WATCH_SECS:-30}" & wait $! || true
+  kill -0 "$pid" 2>/dev/null || break
+  have_mb=$(mem_avail_mb); disk_mb=$(disk_avail_mb)
+  if [ "$have_mb" -lt "$floor_mb" ] || [ "$disk_mb" -lt "$disk_floor_mb" ]; then
+    echo "STOPPED by the resource watch: $have_mb MB available (floor $floor_mb), $disk_mb MB disk (floor $disk_floor_mb)"
+    stop; wait "$pid" 2>/dev/null || true; exit 4
+  fi
+done
+wait "$pid"   # the fuzzer's own exit code: with jobs=1 it is the crash status (CI smoke)
