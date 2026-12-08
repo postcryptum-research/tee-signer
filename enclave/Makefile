@@ -90,6 +90,10 @@ Crypto_Library_Name := sgx_tcrypto
 Enclave_C_Files := Enclave/Enclave.c
 Enclave_Include_Paths := -IEnclave -I$(SGX_SDK)/include -I$(SGX_SDK)/include/tlibc
 Enclave_C_Flags := $(Enclave_Include_Paths) -nostdinc -fvisibility=hidden -fpie -ffunction-sections -fdata-sections $(MITIGATION_CFLAGS) -fstack-protector-strong
+# Our own C in the enclave (Enclave.c, a forwarder) builds with warnings as errors (#57). The edger8r-generated
+# Enclave_t.c keeps the flags above: it is Intel's generator's output, not ours to make warning-free, and its
+# cleanliness must not decide whether the enclave builds. Warning flags change no generated code.
+Enclave_Own_C_Flags := -Werror -Wsign-conversion -Wformat-truncation=2 -Wstringop-overflow=4
 Enclave_Security_Link_Flags := -Wl,-z,relro,-z,now,-z,noexecstack
 # librcore.a sits inside the group right after -lsgx_tstdc (malloc/free/memalign/abort come from there).
 # No --allow-multiple-definition, ever (gate 3).
@@ -167,7 +171,7 @@ Enclave/Enclave_t.o: Enclave/Enclave_t.c Enclave/Enclave_t.h
 	@$(CC) $(SGX_COMMON_CFLAGS) $(Enclave_C_Flags) -c $< -o $@
 	@echo "CC   <=  $<"
 Enclave/%.o: Enclave/%.c Enclave/Enclave_t.h
-	@$(CC) $(SGX_COMMON_CFLAGS) $(Enclave_C_Flags) -c $< -o $@
+	@$(CC) $(SGX_COMMON_CFLAGS) $(Enclave_C_Flags) $(Enclave_Own_C_Flags) -c $< -o $@
 	@echo "CC   <=  $<"
 # depends on the phony `rcore` so a changed Rust core always relinks (an mtime race left a stale .so once)
 $(Enclave_Name): Enclave/Enclave_t.o $(Enclave_C_Objects) rcore
@@ -224,6 +228,10 @@ gates: $(Enclave_Name)
 	@if ! grep -q "<TCSNum>1</TCSNum>" $(Enclave_Config_File) || ! grep -q "<TCSPolicy>1</TCSPolicy>" $(Enclave_Config_File); then \
 	    echo "FATAL: TCSNum/TCSPolicy changed — session::ensure() must become a proper once-init first (enclave/rcore/src/session.rs), then move this gate"; exit 1; \
 	fi
+	@echo "GATE 9: no text formatting and no unbounded string copy linked into $(Enclave_Name) (#57)"
+	@if ! nm $(Enclave_Name) | grep -q ' rcore_call$$'; then echo "FATAL: $(Enclave_Name) has no symbol table to check"; exit 1; fi
+	@s=$$(nm $(Enclave_Name) | awk '{print $$NF}' | grep -E -x 'v?sn?printf|v?asprintf|strn?cpy|stpn?cpy|strn?cat|gets|v?sscanf' | LC_ALL=C sort -u | tr '\n' ' '); \
+	if [ -n "$$s" ]; then echo "FATAL: $(Enclave_Name) links $$s: whatever pulled it in (our C, a crate's C, generated code) formats or copies text inside the enclave"; exit 1; fi
 	@echo "GATES: all passed"
 
 clean:

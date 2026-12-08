@@ -304,6 +304,12 @@ future-time rule (no clock). Signet's cheap PoW and regtest's absent PoW are lab
    fails (gate 8; CI runs the same check). `session::ensure()` draws the session id and the boot
    challenge with a plain load/store on first use and rests on the runtime admitting one ecall at a
    time; a config that admits more must first make `ensure()` a proper once-init.
+7. **No text formatting and no unbounded string copy in the enclave** (gate 9, #57): `nm enclave.so` names
+   no `sprintf`/`snprintf` family, no `strcpy`/`strncpy`/`stpcpy`, no `strcat`/`strncat`, no `gets`, no
+   `sscanf` — whoever would pull one in: our C, a crate's C (`secp256k1-sys`), the generated bridge. The
+   gate first checks that the symbol table is there (`rcore_call`), so it cannot pass on a stripped file.
+   Our own C in the enclave, `Enclave/Enclave.c`, is a forwarder of the one ecall and builds with `-Werror`;
+   `scripts/c-surface.sh` (CI) keeps it one, and keeps the repository's C at the two files it lists.
 
 **Arithmetic (R11, C-EXT1-1).** `enclave/rcore/Cargo.toml` is the root manifest of the enclave build
 (gate 3), so its profiles govern `signer-core` compiled into the enclave as well: the SafeMath lints of
