@@ -6,7 +6,7 @@
  * enclaves and cannot share a process with the loaded application enclave, and the attestation key
  * initialised in QE3 is lost if target_info and get_quote happen in different processes.
  * az-dcap-client logs to stdout unless told otherwise, which would corrupt the stream.
- * Build: gcc -O2 -o dcap-quote-helper dcap-quote-helper.c -ldl */
+ * Build: docker/Dockerfile.enclave-build (warnings are errors); checks: scripts/c-surface.sh, scripts/quote-helper-test.sh */
 #include <dlfcn.h>
 #include <errno.h>
 #include <stdint.h>
@@ -51,9 +51,9 @@ int main(void) {
     uint8_t *quote = calloc(1, qsize);
     if (!quote) return 1;
     r = fgq(report, qsize, quote);
-    if (r != 0) { fprintf(stderr, "sgx_qe_get_quote: 0x%x\n", r); return 1; }
-    uint8_t len[4] = { qsize & 0xff, (qsize >> 8) & 0xff, (qsize >> 16) & 0xff, (qsize >> 24) & 0xff };
-    if (fwrite(len, 1, 4, stdout) != 4 || fwrite(quote, 1, qsize, stdout) != qsize) return 1;
-    fflush(stdout);
-    return 0;
+    if (r != 0) { fprintf(stderr, "sgx_qe_get_quote: 0x%x\n", r); free(quote); return 1; }
+    uint8_t len[4] = { (uint8_t)(qsize & 0xff), (uint8_t)((qsize >> 8) & 0xff), (uint8_t)((qsize >> 16) & 0xff), (uint8_t)(qsize >> 24) };
+    int ok = fwrite(len, 1, 4, stdout) == 4 && fwrite(quote, 1, qsize, stdout) == qsize && fflush(stdout) == 0;
+    free(quote);
+    return ok ? 0 : 1;
 }

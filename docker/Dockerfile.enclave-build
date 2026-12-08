@@ -104,7 +104,9 @@ RUN bash -o pipefail -c 'source /opt/intel/sgxsdk/environment && cd /src/host/si
 # The DCAP quote helper (untrusted host side): a separate process, as the sibling projects learned
 # on DCsv3 — the quoting library cannot share a process with the application enclave.
 COPY docker/dcap-quote-helper.c /src/docker/dcap-quote-helper.c
-RUN gcc -O2 -Wall -o /src/host/dcap-quote-helper /src/docker/dcap-quote-helper.c -ldl
+# Warnings are errors here (#57); scripts/quote-helper-test.sh reads this line and builds with the same flags in CI.
+ARG HELPER_CFLAGS="-O2 -Wall -Wextra -Werror -Wformat=2 -Wformat-security -Wconversion -Wsign-conversion -Wshadow -Wstringop-overflow=4 -fstack-protector-strong -D_FORTIFY_SOURCE=2"
+RUN gcc $HELPER_CFLAGS -o /src/host/dcap-quote-helper /src/docker/dcap-quote-helper.c -ldl
 # Manifest of everything that decides the measurement.
 # R13 L-02: the manifest names the base digest, the archive snapshot, the SDK installer's sha256 and the versions of
 # every toolchain package that decides the bytes (gcc, g++, binutils, libc6, make) — a second builder compares these first.
