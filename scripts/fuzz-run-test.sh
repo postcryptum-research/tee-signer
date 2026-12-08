@@ -8,7 +8,8 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 RUN="$ROOT/fuzz/run.sh"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fail=0
-mem() { printf 'MemTotal:       64000000 kB\nMemAvailable:   %d kB\n' "$(( $1 * 1024 ))" > "$T/meminfo"; }
+# written beside and moved over: the watch reads this file once a second and must never see it half-written
+mem() { printf 'MemTotal:       64000000 kB\nMemAvailable:   %d kB\n' "$(( $1 * 1024 ))" > "$T/meminfo.new"; mv "$T/meminfo.new" "$T/meminfo"; }
 load() { echo "$1 0.00 0.00 1/100 1" > "$T/loadavg"; }
 # expect <name> <wanted exit code> <wanted text> -- <env and command>
 expect() {
