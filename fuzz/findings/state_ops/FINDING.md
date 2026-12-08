@@ -48,3 +48,47 @@ message is verified against the owner after activation.
 `Arm`/`Anchor` accepted right after the activation height, the old owner's refused `POLICY_SIG`. One
 `signer-core` change ⇒ an impl REQ, IMPL-PASS, a new MRENCLAVE with the next ceremony build — a candidate to ride
 the same core round as the O01 deploy and the `timelock_blocks` cap question (REQ-r10 pass (i) §4).
+
+## F-2026-12-09-01 — a due pending mandate stays pending on an accepted operation while the chain is frozen: the harness's rule and REQ-r17 §4 disagree (F4)
+
+**Status:** OPEN — reported to the auditor; nothing changed in `core/` or in the harness. Found by the `state_ops`
+target in CI's 60-second smoke on PR #60 (2026-12-09, run 48183043233, one worker; the PR changes `fuzz/run.sh` and
+its test only, and its previous commit passed the same job — the run is not deterministic).
+**Reproducer:** `F-2026-12-09-01-due-pending-held-while-chain-frozen` (32 bytes, sha1 `ed3e17af…`, the artifact the
+smoke wrote). Four records of `[kind, flags, a, b, …]` per `src/structured.rs`:
+
+| Record | Step | What it does |
+|---|---|---|
+| `00 20 fd ff …` | kind 0, flag 32 | the owner's loosening update: accepted, pending at `best + timelock` |
+| `09 00 14 …` | kind 9, a = 20 | the verified chain advances 161 blocks: the pending is due |
+| `0a …` | kind 10 | the chain view is frozen (as after a deep reorg) |
+| `ff 00 0a …` | kind 3 (255 mod 12), no flags | the owner's honest `Rearm`: accepted |
+
+**What fires.** `state_invariants` (`src/structured.rs:567`): "F4: a due pending mandate did not activate on an
+accepted operation". The harness's timelock model, in its own words there: "a pending is due iff `best >=
+activation_height`, and nothing else may install it early or hold it back".
+
+**Against the design of record.** REQ-r17 §4 (DESIGN-PASS of 2026-12-06, in `core/` since R17): "While
+`chain.frozen`, the pending **mandate** does not activate … The freeze ends only by the owner's signed re-pin". The
+code does what that text says (`State::activate_pending`, `core/src/state.rs`: the pending mandate is filtered by
+`!self.chain.frozen`; the pending owner rotation still activates). So in this sequence the core holds the pending
+back **by design**, and the harness's rule "nothing may hold it back" predates that design: the R17 commit updated
+the projection the harness signs against (it calls `activate_pending` itself) but not this invariant, which never
+reads `chain.frozen`. The last assertion of the same function ("a pending update stayed pending past its activation
+height after an accepted operation") has the same gap and would fire next.
+
+**The dev's reading (for the auditor's ruling, not a verdict):** an oracle that the design has outgrown, not a defect
+in `core/`. Nothing here lets a mandate install early, and nothing signs: the direction is the held-back, fail-closed
+one, and it is the behaviour R17's own vector asserts (frozen with a matured pending → `POLICY_PENDING` on the re-pin,
+cancel, then re-pin).
+
+**Why an hour of fuzzing after R17 did not show it.** Not established. The sequence needs four specific steps in
+order (queue, advance past the timelock, freeze the chain, an accepted plain operation); I have not checked whether
+the post-R17 runs covered `state_ops` for an hour.
+
+**Possible refinement (a proposal — an oracle change is the auditor's ruling):** in `state_invariants`, when
+`before.chain.frozen`, replace both "must have activated" assertions for the pending **mandate** by the R17 rule
+stated positively: the pending mandate is unchanged and the installed mandate is unchanged on every accepted
+operation except a cancel or recovery (`Effect::Clears`); the pending-owner assertions stay as they are. With it this
+reproducer moves to `regressions/state_ops/` and passes; **injected defect** to prove the refined oracle still bites:
+the frozen check removed from `activate_pending` (R17's own) must fire it.
