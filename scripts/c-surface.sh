@@ -5,6 +5,9 @@
 #      family, no strcpy/strcat family, no memcpy/memmove, no gets, no alloca, no `+= ...printf(`, no `sizeof ... -` (a size argument
 #      computed by subtraction is how `size_t - int` wraps);
 #   3. enclave/Enclave/Enclave.c stays a forwarder: no array, no call but rcore_call.
+# What check 2 does not see: a size written as `N - off` or `cap - off` with a macro or a variable on the left.
+# With every formatting and copying call banned there is nothing left to pass such a size to, short of a
+# hand-written formatter; the helper's sanitizer run (scripts/quote-helper-test.sh) is the net under that.
 # Comments are stripped by the compiler before the search, so a comment neither trips nor hides anything.
 # Usage: scripts/c-surface.sh [repo-root]      (scripts/c-surface-test.sh proves each check refuses)
 set -euo pipefail
