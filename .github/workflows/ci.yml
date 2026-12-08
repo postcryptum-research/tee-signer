@@ -46,6 +46,7 @@ jobs:
       # #57: the gate's own cases first — it must refuse each defect it exists for — then the tree
       - run: scripts/c-surface-test.sh
       - run: scripts/c-surface.sh
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cppcheck
       - run: scripts/quote-helper-test.sh
 
   rcore-nosgx:

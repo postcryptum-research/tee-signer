@@ -344,11 +344,11 @@ Build rules the lab paid for (all enforced by the Makefile, each with a check; t
     copies is Rust behind the one ecall; our C in the enclave is `Enclave.c`, eleven lines that forward the
     ecall's arguments. The rule is held by tools, not by review: `scripts/c-surface.sh` in CI (the tracked
     C sources are exactly `Enclave.c` and the untrusted `docker/dcap-quote-helper.c`; no `sprintf`/`strcpy`
-    family, no size computed as `sizeof − offset`; `Enclave.c` has no array and no call but `rcore_call`;
+    family, no `memcpy`, no size computed as `sizeof − offset`; `Enclave.c` has no array and no call but `rcore_call`;
     `scripts/c-surface-test.sh` proves each refusal), `-Werror` on both files, the Makefile's gate 9 (no
     such symbol linked into `enclave.so`, which also covers `secp256k1-sys` and the generated bridge),
     `enclave/rcore/tests/ecall_edge.rs` for the one place a host-supplied length meets a raw pointer, and
-    for the helper `scripts/quote-helper-test.sh`: `gcc -fanalyzer`, `clang-tidy`, and a run under
+    for the helper `scripts/quote-helper-test.sh`: `gcc -fanalyzer`, `cppcheck`, `clang-tidy`, and a run under
     AddressSanitizer and UBSan at the largest quote it accepts. If C in the enclave ever becomes
     unavoidable it is a REQ, with one bounded appender instead of raw accumulation.
 

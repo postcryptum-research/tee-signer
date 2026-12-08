@@ -2,7 +2,7 @@
 # The C surface of the repository, held by a tool (#57). Three checks, each fails the build:
 #   1. the tracked C/C++ sources are exactly the two listed here — new C arrives only by editing this list;
 #   2. none of them accumulates formatted text into a buffer or copies a string unbounded: no sprintf/snprintf
-#      family, no strcpy/strcat family, no gets, no alloca, no `+= ...printf(`, no `sizeof ... -` (a size argument
+#      family, no strcpy/strcat family, no memcpy/memmove, no gets, no alloca, no `+= ...printf(`, no `sizeof ... -` (a size argument
 #      computed by subtraction is how `size_t - int` wraps);
 #   3. enclave/Enclave/Enclave.c stays a forwarder: no array, no call but rcore_call.
 # Comments are stripped by the compiler before the search, so a comment neither trips nor hides anything.
@@ -19,7 +19,7 @@ FOUND=$(git ls-files | grep -Ei '\.(c|cc|cpp|cxx|c\+\+|h|hh|hpp|hxx|inl)$' | LC_
 $(diff <(echo "$ALLOWED") <(echo "$FOUND") | grep '^[<>]' || true)"
 
 code() { gcc -fpreprocessed -dD -E -P "$1"; }     # the file without its comments; includes are not expanded
-BANNED='\b(v?sn?printf|v?asprintf|strn?cpy|stpn?cpy|strn?cat|gets|alloca|v?s?scanf)[[:space:]]*\('
+BANNED='\b(mem(p?cpy|move)|v?sn?printf|v?asprintf|strn?cpy|stpn?cpy|strn?cat|gets|alloca|v?s?scanf)[[:space:]]*\('
 for f in $ALLOWED; do
     c=$(code "$f")
     if hit=$(grep -nE "$BANNED" <<<"$c"); then fail "$f: a banned call: $hit"; fi

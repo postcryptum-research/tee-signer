@@ -26,6 +26,8 @@ add "$H" 'static void f(char*d,const char*s){strcpy(d,s);}'
 refuses "strcpy" "a banned call"
 add "$H" 'static void f(char*d,const char*s){strncat (d,s,4);}'
 refuses "strncat, with a space before the parenthesis" "a banned call"
+add "$H" 'static void f(uint8_t*b,size_t o,const uint8_t*s,size_t n){memcpy(b+o,s,n);}'
+refuses "memcpy at an offset, the length unchecked against what is left" "a banned call"
 add "$H" '/* snprintf(buf + off, sizeof(buf) - off) in a comment is not code */'
 scripts/c-surface.sh "$T/r" >/dev/null && ok "a comment does not trip the gate" || bad "comment"; reset
 echo 'int x;' > enclave/Enclave/extra.c; git add -A

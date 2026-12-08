@@ -29,7 +29,7 @@ static int read_all(int fd, void *buf, size_t n) {
     return 1;
 }
 int main(void) {
-    setenv("AZDCAP_DEBUG_LOG_LEVEL", "FATAL", 0);
+    if (setenv("AZDCAP_DEBUG_LOG_LEVEL", "FATAL", 0) != 0) return 1; /* or the client logs into the stream */
     void *lib = dlopen("libsgx_dcap_ql.so.1", RTLD_NOW);
     if (!lib) { fprintf(stderr, "dlopen: %s\n", dlerror()); return 1; }
     pfn_pol fpol = (pfn_pol)dlsym(lib, "sgx_qe_set_enclave_load_policy");
@@ -41,8 +41,7 @@ int main(void) {
     uint8_t ti[512] = {0};
     unsigned int r = fti(ti);
     if (r != 0) { fprintf(stderr, "sgx_qe_get_target_info: 0x%x\n", r); return 1; }
-    if (fwrite(ti, 1, sizeof ti, stdout) != sizeof ti) return 1;
-    fflush(stdout);
+    if (fwrite(ti, 1, sizeof ti, stdout) != sizeof ti || fflush(stdout) != 0) return 1;
     uint8_t report[432] = {0};
     if (read_all(0, report, sizeof report) != 1) { fprintf(stderr, "report read failed\n"); return 1; }
     uint32_t qsize = 0;

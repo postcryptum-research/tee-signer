@@ -93,7 +93,7 @@ Enclave_C_Flags := $(Enclave_Include_Paths) -nostdinc -fvisibility=hidden -fpie 
 # Our own C in the enclave (Enclave.c, a forwarder) builds with warnings as errors (#57). The edger8r-generated
 # Enclave_t.c keeps the flags above: it is Intel's generator's output, not ours to make warning-free, and its
 # cleanliness must not decide whether the enclave builds. Warning flags change no generated code.
-Enclave_Own_C_Flags := -Werror -Wsign-conversion -Wstringop-overflow=4
+Enclave_Own_C_Flags := -Werror -Wsign-conversion -Wformat-truncation=2 -Wstringop-overflow=4
 Enclave_Security_Link_Flags := -Wl,-z,relro,-z,now,-z,noexecstack
 # librcore.a sits inside the group right after -lsgx_tstdc (malloc/free/memalign/abort come from there).
 # No --allow-multiple-definition, ever (gate 3).

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # docker/dcap-quote-helper.c under the tools (#57): the release flag set with warnings as errors, gcc's static
-# analyzer, clang-tidy where it is installed (CI), and a run under AddressSanitizer + UBSan against a stand-in for
+# analyzer, cppcheck and clang-tidy where they are installed (CI has both), and a run under AddressSanitizer + UBSan against a stand-in for
 # libsgx_dcap_ql — the largest quote the helper accepts, the sizes it must refuse, a report that arrives one byte
 # at a time and one that ends early. The stand-in is generated here, in a temporary directory: it is a test
 # fixture, never built into anything, and is why it is not a tracked C file (scripts/c-surface.sh).
@@ -15,6 +15,10 @@ FLAGS=$(sed -n 's/^ARG HELPER_CFLAGS="\(.*\)"$/\1/p' "$ROOT/docker/Dockerfile.en
 case " $FLAGS " in *" -Werror "*) ;; *) bad "HELPER_CFLAGS lacks -Werror";; esac
 
 gcc $FLAGS -fanalyzer -o "$T/helper" "$SRC" -ldl && ok "builds clean with the release flags and gcc -fanalyzer" || bad "release flags / analyzer"
+if command -v cppcheck >/dev/null; then
+    cppcheck --quiet --enable=warning,portability --error-exitcode=1 --inline-suppr "$SRC" 2>"$T/cppcheck" && ok "cppcheck (warning, portability)" || { cat "$T/cppcheck"; bad "cppcheck"; }
+elif [ -n "${CI:-}" ]; then bad "cppcheck is not installed on the CI runner"
+else echo "  SKIP cppcheck (not installed here; CI runs it)"; fi
 if command -v clang-tidy >/dev/null; then
     clang-tidy --quiet --warnings-as-errors='*' \
         --checks='-*,bugprone-*,cert-*,clang-analyzer-*,-bugprone-easily-swappable-parameters,-cert-err33-c,-clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling' \
