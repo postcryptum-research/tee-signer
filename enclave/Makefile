@@ -228,9 +228,11 @@ gates: $(Enclave_Name)
 	@if ! grep -q "<TCSNum>1</TCSNum>" $(Enclave_Config_File) || ! grep -q "<TCSPolicy>1</TCSPolicy>" $(Enclave_Config_File); then \
 	    echo "FATAL: TCSNum/TCSPolicy changed — session::ensure() must become a proper once-init first (enclave/rcore/src/session.rs), then move this gate"; exit 1; \
 	fi
+# Names as a C file would link them: the plain form, the fortified form a _FORTIFY_SOURCE build calls instead
+# (__sprintf_chk, __strcpy_chk, ...) and the wide-character form (swprintf, wcscpy, wcscat).
 	@echo "GATE 9: no text formatting and no unbounded string copy linked into $(Enclave_Name) (#57)"
 	@if ! nm $(Enclave_Name) | grep -q ' rcore_call$$'; then echo "FATAL: $(Enclave_Name) has no symbol table to check"; exit 1; fi
-	@s=$$(nm $(Enclave_Name) | awk '{print $$NF}' | grep -E -x 'v?sn?printf|v?asprintf|strn?cpy|stpn?cpy|strn?cat|gets|v?sscanf' | LC_ALL=C sort -u | tr '\n' ' '); \
+	@s=$$(nm $(Enclave_Name) | awk '{print $$NF}' | grep -E -x '(__)?(v?sn?printf|v?asprintf|v?swprintf|strn?cpy|stpn?cpy|strn?cat|wcsn?cpy|wcsn?cat|gets|v?sscanf)(_chk)?' | LC_ALL=C sort -u | tr '\n' ' '); \
 	if [ -n "$$s" ]; then echo "FATAL: $(Enclave_Name) links $$s: whatever pulled it in (our C, a crate's C, generated code) formats or copies text inside the enclave"; exit 1; fi
 	@echo "GATES: all passed"
 

@@ -4,6 +4,8 @@
 # libsgx_dcap_ql — the largest quote the helper accepts, the sizes it must refuse, a report that arrives one byte
 # at a time and one that ends early. The stand-in is generated here, in a temporary directory: it is a test
 # fixture, never built into anything, and is why it is not a tracked C file (scripts/c-surface.sh).
+# The compiler here is the runner's; the image builds the helper with its own, older gcc and the same flags, so
+# the image build (docker/Dockerfile.enclave-build) stays the -Werror check that decides.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SRC=$ROOT/docker/dcap-quote-helper.c
