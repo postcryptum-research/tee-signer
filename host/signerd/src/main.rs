@@ -15,6 +15,9 @@
 mod enclave;
 mod replay;
 mod tpm;
+// REQ-r18: the model is used by its tests until the transports are wired to it (the enclave side waits for its pass)
+#[cfg_attr(not(test), allow(dead_code))]
+mod tpm_chain;
 #[cfg(feature = "tss")]
 mod tpm_tss;
 
