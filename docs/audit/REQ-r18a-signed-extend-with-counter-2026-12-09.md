@@ -48,12 +48,12 @@ sessions; r_A used; the index deleted and re-created; **the unspent authorisatio
 index has its own Name, the same after re-creation, so the command hash still matches. Hence: every authorisation
 over the unwritten Name that exists unspent is a way to start the index again.
 
-**The rule.** The enclave signs over the unwritten Name in two operations and nowhere else:
+**The rule** (as first amended; §3b narrows it to `INIT` alone). The enclave signs over the unwritten Name in:
 
 | Operation | Why one authorisation |
 |---|---|
 | `INIT` of a wallet born bound, with the session nonce handed in | `INIT` creates the seed, so K: one authorisation per K by construction. The keys-only blob is sealed expecting v₀ = SHA-256(0³² ‖ r₀); `INSTALL` opens it only against an attestation of v₀ and issues an ordinary (written-Name) authorisation |
-| the owner's `Anchor` | attended; bound to this load's boot challenge; one per message (break-test) |
+| ~~the owner's `Anchor`~~ | **withdrawn, §3b** |
 
 `tpm-setup` changes order: the index is defined after `INIT`, since its policy names K.
 
@@ -63,6 +63,40 @@ instead of replacing it; it rests on another hardware property (a re-created cou
 than the chain does (a session nonce is used once); and the fallback for a TPM that cannot define the chain index is
 then the same code with the chain absent, not a second code path. Its price: one more NV write and attestation per
 operation, and one more point where a crash leaves the state for the owner's `Anchor`. Question 1 below.
+
+## 3b. Correction after the co-author's second review: `INIT` only, and what the pair is not
+
+**The two attestations are not one reading.** The nonce shows each is younger than the nonce, not that both values
+held at one moment: the enclave's nonce has no age limit, and a waiting enclave process can hold one, with one
+attestation taken early and the other late. The co-author's review shows the first draft of §3 signing twice that
+way with the counter in place. So: **the claim against a fan-out and against a rollback rests on the chain alone.
+The counter is kept as a coarse net for the case the chain fails outright (K extracted, a TPM that does not enforce
+the policy) against a root who did not prepare; no check may lean on the two values holding together.**
+
+**The owner's `Anchor` issues no first-extend authorisation.** With the above, the table of §3 loses its second row.
+The sequence that breaks it, found while working out the message format:
+
+1. root tells the owner the index is unwritten while it is written at v (**an unwritten index cannot be attested**:
+   `probe-unwritten-attest.sh`, physical TPM, both the 32-byte and the size-0 certify are refused with
+   `TPM_RC_NV_UNINITIALIZED`; so the owner has only the host's word);
+2. the owner's `Anchor` on blob S yields child A expecting (c + 1, SHA-256(0³² ‖ r_A)), its authorisation unspent;
+3. in a second process S is judged: child C expects (c + 1, SHA-256(v ‖ r_C)); extend, increment, **signature 1**;
+4. root re-creates the index and spends A's authorisation: the index is at A's value and the counter at A's count;
+   A opens, is judged and signed: **signature 2**. The counter does not tell the two apart.
+
+**So the first-extend authorisation is issued by `INIT` alone**, and what follows from it:
+
+| Case | Behaviour |
+|---|---|
+| A wallet born bound with a chain | the only kind that has one |
+| `Anchor` on a state with a chain | needs the chain's attestation (the index is written); the child expects SHA-256(attested value ‖ r), an ordinary authorisation. An `Anchor` that names no chain is refused (no downgrade) |
+| `Anchor` on an unbound or counter-only state | as today: binds or re-pins the counter; adds no chain |
+| The chain index deleted | no authorisation can ever write the new one: the wallet does not open on this server again. Funds are recovered from the seed, as when the server is lost. Root can already do as much by deleting the blob |
+| A counter-only binding | exists only as the owner's stated choice (the co-author's condition): the attested card and the status say which binding the wallet has, and the owner's tool refuses a card without a chain unless that tier is asked for in writing, with a standing warning |
+
+Condition c2 of `RESP-r18` §5 narrows accordingly: one function signs over the unwritten Name, callable from `INIT`
+only. Break-test 7 becomes: no call but `INIT` returns a signature over the unwritten Name; the sequence above is
+run and gives one signature.
 
 ## 3a. Rules the implementation must state and test (from the same review)
 
