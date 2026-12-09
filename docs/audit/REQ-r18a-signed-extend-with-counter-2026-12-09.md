@@ -1,8 +1,7 @@
 # REQ-r18a — option 5 keeps the counter: an amendment to REQ-r18, and the shape of the implementation — DESIGN — 2026-12-09
 
 **Status:** DESIGN-PASS (`RESP-r18` §5): the pass of option 5 is amended to this design, with conditions c1–c5.
-(`RESP-r18`); working out its implementation showed one hole in it as written, closed here. No `core/` or `enclave/`
-code is written.
+Working out the implementation of REQ-r18's option 5 showed one hole in it as written, closed here.
 
 ## 1. The hole in option 5 as passed: a return to birth
 
