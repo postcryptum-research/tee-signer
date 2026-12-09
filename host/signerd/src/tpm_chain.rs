@@ -130,7 +130,8 @@ impl ChainIndex {
     /// (raw r ‖ s) its signature over this session's nonce and this very command. The session is consumed whether
     /// the command succeeds or not.
     pub fn extend(&mut self, id: u32, key: &[u8; 65], sig: &[u8; 64], data: &[u8]) -> Result<[u8; 32]> {
-        let at = self.sessions.iter().position(|(i, _)| *i == id).ok_or_else(|| anyhow!("TPM_RC_VALUE: no such session"))?;
+        let at =
+            self.sessions.iter().position(|(i, _)| *i == id).ok_or_else(|| anyhow!("TPM_RC_VALUE: no such session"))?;
         let (_, nonce) = self.sessions.swap_remove(at);
         if policy_signed_digest(&key_name(key)?) != self.policy {
             bail!("TPM_RC_POLICY_FAIL: the key is not the one the index's policy names");
@@ -160,7 +161,10 @@ mod tests {
     #[test]
     fn key_name_matches_a_physical_tpm() {
         let pk: [u8; 65] = h("042890d692efcab1b3d6015e143b9962705fa48fe8b6b940c273f72e485f8ab069a7cd38a0eacebb3edb7393d481ee3c790804ba39bf16e2bb4213f5daed8e3e1a");
-        assert_eq!(key_name(&pk).unwrap(), h::<34>("000b5dee8555287c49baf5084da1b3c096a72f4c7b292fb9a4445a9d5867a3a60edb"));
+        assert_eq!(
+            key_name(&pk).unwrap(),
+            h::<34>("000b5dee8555287c49baf5084da1b3c096a72f4c7b292fb9a4445a9d5867a3a60edb")
+        );
     }
 
     /// Captured from the same TPM, one authorised first extend at index 0x01800263: key Name → policy → the two
