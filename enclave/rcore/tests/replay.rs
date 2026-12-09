@@ -2798,11 +2798,11 @@ fn r18_of_eight_siblings_one_signs() {
         assert!(!r.ok && r.reasons == vec!["STATE_STALE"], "no extend, no signature ({i}): {:?}", r.reasons);
     }
 
-    // break-test 1 — root spends sibling 3's authorisation, then every other one it holds
+    // break-test 1 — root spends sibling 3's authorisation: that sibling, and no other, opens and signs
     assert!(tpm.chain.extend(&children[3].1.clone(), &children[3].2.clone()));
     let mut signed = Vec::new();
-    for round in 0..2 {
-        for (i, (child, s, auth)) in children.iter().enumerate() {
+    let mut try_all = |tpm: &Tpm2, signed: &mut Vec<usize>| {
+        for (i, (child, _, _)) in children.iter().enumerate() {
             call(op::TEST_RESET_SESSION, &[]);
             let r = tpm.fresh(op::SIGN, &with(child, &payout(u32::try_from(i).unwrap())));
             if r.ok {
@@ -2810,13 +2810,18 @@ fn r18_of_eight_siblings_one_signs() {
             } else {
                 assert_eq!(r.reasons, vec!["STATE_STALE"], "sibling {i}: {:?}", r.reasons);
             }
-            if round == 0 && i != 3 {
-                // the TPM takes the sibling's authorisation — and lands on a value no blob expects
-                assert!(tpm.chain.extend(s, auth), "a live authorisation is still the TPM's to accept");
-            }
         }
+    };
+    try_all(&tpm, &mut signed);
+    assert_eq!(signed, vec![3], "exactly one of the eight siblings signs");
+    // root then spends the seven authorisations it still holds, one by one, trying every sibling after each: the
+    // TPM takes them — they are K's, over live sessions — and each lands on a value no blob expects
+    for i in [0usize, 1, 2, 4, 5, 6, 7] {
+        assert!(tpm.chain.extend(&children[i].1.clone(), &children[i].2.clone()), "a live authorisation is accepted");
+        let mut more = Vec::new();
+        try_all(&tpm, &mut more);
+        assert!(more.is_empty(), "after spending sibling {i}'s authorisation nothing signs: {more:?}");
     }
-    assert_eq!(signed, vec![3], "exactly one sibling signed, before any other authorisation was spent; none after");
 
     // replaying the spent authorisations, in new sessions, moves nothing
     let at = tpm.chain.value;
