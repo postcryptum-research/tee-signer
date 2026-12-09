@@ -39,6 +39,7 @@ pub mod receipt;
 pub mod sign;
 pub mod state;
 pub mod tpm_attest;
+pub mod tpm_chain;
 pub mod update;
 pub mod wallet;
 
