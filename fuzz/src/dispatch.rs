@@ -83,8 +83,9 @@ const TAG: &[u8] = b"NOSGX-SEAL-V1";
 const AAD: &[u8] = b"tee-signer/envelope/v1";
 const ENVELOPE_VERSION: u16 = 4; // REQ-r18: the genesis anchor's chain (3 = R17-S1, the judged mandate's hash; 2 = R14)
 /// `session::TPM_PROOF_MAX` (R13 L-06): the largest proof the decoder accepts — 4 + `MAX_ATTEST_LEN` + 64 = 580
-/// bytes (73 words; 576 before R13) — a longer deposit is refused at the deposit (`TPM_NONCE`).
-const PROOF_STORE: usize = 580;
+/// bytes (73 words; 576 before R13) — a longer deposit is refused at the deposit (`TPM_NONCE`). REQ-r18: the one
+/// deposit also carries the chain's attestation — 580 + the option byte + 580 = 1161 bytes.
+const PROOF_STORE: usize = 1161;
 
 /// The known op codes, for the raw mode's selector and the dictionary.
 pub const OPS: [u32; 14] = [
