@@ -69,9 +69,12 @@ Limits (`run.sh`): `-max_len` from the `proto` bound the type lives under, `-mal
 that bound (an untrusted length that drives an allocation is itself a V2 DoS finding), `-timeout=10`,
 `-rss_limit_mb=1024`. Fuzzing is host-side `std` code and needs no SGX.
 
-**Where runs happen (the owner's ruling of 2026-12-09).** On the build box, in this project's own directory
-`~/tee-signer-fuzz` (a clone plus the corpus) — never on the node. This replaces REQ-r10 §4's "laptop only": the
-laptop ran out of memory under builds. The box is shared with other projects, so `run.sh` is built not to starve it:
+**Where runs happen (the owner's rulings of 2026-12-09).** On the dev laptop, or on the build box in this project's
+own directory `~/tee-signer-fuzz` (a clone plus the corpus) — never on the node. Fuzzing wants processor cores and
+little memory (a worker is capped at 1024 MB and has peaked under 400 MB); the laptop has idle cores and scarce
+memory, the box the reverse. So the laptop is the usual place for runs, and the product's builds — what ran the
+laptop out of memory — stay on the box. Both machines are shared with other work, so `run.sh` is built not to starve
+either:
 
 - **before the start** it refuses (exit 3) unless there is memory for every worker (1024 MB each, the
   `-rss_limit`) plus a 2048 MB reserve and 2048 MB of free disk. A busy box is **not** a reason to refuse (the owner, 2026-12-09:

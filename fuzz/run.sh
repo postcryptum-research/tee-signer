@@ -3,9 +3,11 @@
 # Limits per target: -max_len from the proto bounds the type lives under, -malloc_limit_mb BELOW the bound
 # (an allocating untrusted length is a V2 DoS finding, RESP-r10), -timeout, -rss_limit. The corpus dir is the
 # first argument to libFuzzer (new inputs land there); regressions are read, never written. Logs: fuzz-*.log.
-# Where: the build box, in this project's own directory (~/tee-signer-fuzz) — the owner's ruling of 2026-12-09,
-# which replaces "laptop only" (REQ-r10 §4): the laptop ran out of memory under builds. Never the node. The box is
-# shared, so the run is polite by construction:
+# Where (the owner's rulings of 2026-12-09): the dev laptop, or the build box in this project's own directory
+# (~/tee-signer-fuzz). Never the node. Fuzzing wants processor cores and little memory (a worker is capped at
+# 1024 MB and has peaked under 400): the laptop has idle cores and scarce memory, the box the reverse — so the
+# laptop is the usual place, and what ran it out of memory was builds, which stay on the box. Either machine is
+# shared with other work, so the run is polite by construction:
 #   - a check before the start: memory for every worker (jobs x 1024 MB, the -rss_limit) plus a reserve, and
 #     free disk — otherwise exit 3, nothing started;
 #   - everything, the build included, under `nice -n 19` (and idle I/O class where ionice exists). A busy box is
