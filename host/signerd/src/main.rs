@@ -862,6 +862,9 @@ struct StatusJson {
     tpm_bound: bool,
     /// REQ-r9: the counter value the blob expects — read without a proof, possibly stale (§2.6).
     tpm_expected: u64,
+    /// REQ-r18: the chain index the state is bound to and the value it expects there (absent: the counter alone).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tpm_chain: Option<serde_json::Value>,
     /// REQ-r9: the last proof verified in this enclave load was fresh.
     tpm_last_fresh: bool,
     /// REQ-r12: the operation count of the loaded blob (every sealing op but the header feed advances it).
@@ -929,6 +932,9 @@ async fn h_status(AxState(s): AxState<Shared>, headers: HeaderMap) -> axum::resp
             auto_arm: st.auto_arm,
             tpm_bound: st.tpm_bound,
             tpm_expected: st.tpm_expected,
+            tpm_chain: st
+                .tpm_chain
+                .map(|(h, v)| serde_json::json!({ "handle": format!("0x{h:08x}"), "value": hex::encode(v) })),
             tpm_last_fresh: st.tpm_last_fresh,
             ops: st.ops,
             policy_digest: hex::encode(st.policy_digest),
