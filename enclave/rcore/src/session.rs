@@ -269,6 +269,12 @@ pub fn chain_nonce_take() -> Option<[u8; 32]> {
     Some(out)
 }
 
+/// REQ-r18: is a session nonce deposited for this call? (A look, not a take.)
+pub fn chain_nonce_live() -> bool {
+    ensure();
+    CHAIN_NONCE_LIVE.load(Ordering::Acquire)
+}
+
 /// REQ-r18: forget a deposited session nonce. Called after every operation that is not itself a deposit, so a nonce
 /// serves the one call it was deposited for and a refused call leaves nothing for a later seal to sign over.
 pub fn chain_nonce_clear() {

@@ -392,6 +392,24 @@ fn open_full_fresh(sealed: &[u8]) -> Result<(Envelope, State), Response> {
     Ok((env, state))
 }
 
+/// REQ-r18: an operation that will seal a state with a chain refuses at its door when no session nonce was
+/// deposited for it (`TPM_NONCE`) — before it judges, charges or raises any mark of this load. `seal_or` checks
+/// again when it takes the nonce; this is the early refusal that leaves the load as it was.
+fn session_nonce_ready(chain: bool) -> Result<(), Response> {
+    if chain && !session::chain_nonce_live() {
+        session::tpm_set_last_fresh(false);
+        return Err(refuse(Reason::TpmNonce.into()));
+    }
+    Ok(())
+}
+
+/// `open_full_fresh` for an operation that seals: with the early refusal of `session_nonce_ready`.
+fn open_full_fresh_to_seal(sealed: &[u8]) -> Result<(Envelope, State), Response> {
+    let (env, state) = open_full_fresh(sealed)?;
+    session_nonce_ready(state.chain_handle().is_some())?;
+    Ok((env, state))
+}
+
 /// R13 rule 1: the anchor identity a blob is armed under (zeros for an unanchored one).
 fn anchor_id(s: &State) -> [u8; 32] {
     s.tpm.as_ref().map(|t| t.identity_digest()).unwrap_or([0; 32])
@@ -689,6 +707,9 @@ fn install(input: &[u8]) -> Response {
     if env.state.is_some() {
         return refuse(Reason::PolicyPending.into()); // already installed: use APPLY_MESSAGE
     }
+    if let Err(r) = session_nonce_ready(env.genesis.as_ref().is_some_and(|g| g.chain.is_some())) {
+        return r;
+    }
     match env.genesis.as_ref() {
         // R14 (C-R13-4): a wallet born bound installs only on a live proof that the counter still stands where the
         // keys-only blob expects it (birth + 1) — once the lineage has written, the retained INIT blob is
@@ -949,8 +970,9 @@ fn apply_message(input: &[u8]) -> Response {
     // the owner's value as the lower bound (C3). Every other message needs the proof like any state
     // change.
     let opened = match &msg {
-        Message::Anchor { .. } => open_full_stale(&req.sealed),
-        _ => open_full_fresh(&req.sealed),
+        Message::Anchor { .. } => open_full_stale(&req.sealed)
+            .and_then(|(e, s)| session_nonce_ready(s.chain_handle().is_some()).map(|()| (e, s))),
+        _ => open_full_fresh_to_seal(&req.sealed),
     };
     let (mut env, s) = match opened {
         Ok(x) => x,
@@ -1003,7 +1025,7 @@ fn apply_message(input: &[u8]) -> Response {
 }
 
 fn freeze(input: &[u8]) -> Response {
-    let (mut env, mut s) = match open_full_fresh(input) {
+    let (mut env, mut s) = match open_full_fresh_to_seal(input) {
         Ok(x) => x,
         Err(r) => return r,
     };
@@ -1024,7 +1046,7 @@ fn headers(input: &[u8]) -> Response {
     if req.data.len() % 80 != 0 {
         return refuse(Reason::HeaderInvalid.into());
     }
-    let (mut env, mut s) = match open_full_fresh(&req.sealed) {
+    let (mut env, mut s) = match open_full_fresh_to_seal(&req.sealed) {
         Ok(x) => x,
         Err(r) => return r,
     };
@@ -1074,7 +1096,7 @@ fn judge_op(input: &[u8]) -> Response {
         Ok(r) => r,
         Err(_) => return refuse(Reason::PsbtParse.into()),
     };
-    let (mut env, mut s) = match open_full_fresh(&req.sealed) {
+    let (mut env, mut s) = match open_full_fresh_to_seal(&req.sealed) {
         Ok(x) => x,
         Err(r) => return r,
     };
