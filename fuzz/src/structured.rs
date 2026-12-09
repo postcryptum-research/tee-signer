@@ -553,12 +553,33 @@ enum Effect {
 
 /// The invariants every accepted operation leaves behind. `before` is the state as it was (nothing
 /// activated). The timelock model is the harness's own: a pending is due iff `best >= activation_height`,
-/// and nothing else may install it early or hold it back.
+/// and nothing else may install it early or hold it back — with the one exception the design names
+/// (REQ-r17 §4): while the chain is frozen by a deep reorg the pending MANDATE does not activate, due or not;
+/// it leaves only by a cancel or a recovery. The pending owner rotation is not held (F-2026-12-09-01).
 fn state_invariants(before: &State, after: &State, nonce_consumed: bool, effect: Effect) {
     assert!(after.mandate.validate().is_ok(), "F4: the installed mandate is invalid");
     let best = before.chain.best.map(|b| b.height).unwrap_or(0);
     if let Some(p) = &before.pending {
-        if best >= p.activation_height {
+        if before.chain.frozen {
+            // REQ-r17 §4, asserted positively: frozen holds the pending mandate where it is, and with it in flight
+            // no policy update is accepted (the re-pin that ends the freeze answers POLICY_PENDING until a cancel)
+            assert!(
+                !matches!(effect, Effect::Installs | Effect::Queues),
+                "F4: a policy update was accepted while the chain was frozen with a mandate pending (REQ-r17 §4)"
+            );
+            if effect != Effect::Clears {
+                assert_eq!(
+                    after.pending.as_ref(),
+                    Some(p),
+                    "F4: a pending mandate activated or changed while the chain was frozen (REQ-r17 §4)"
+                );
+                assert_eq!(
+                    after.mandate, before.mandate,
+                    "F4: the installed mandate changed while the chain was frozen with a mandate pending (REQ-r17 §4)"
+                );
+                assert!(after.chain.frozen, "F4: the freeze ended with a mandate still pending (REQ-r17 §4)");
+            }
+        } else if best >= p.activation_height {
             match effect {
                 Effect::Queues => assert!(
                     after.pending.as_ref().is_some_and(|q| q != p),
@@ -631,7 +652,8 @@ fn state_invariants(before: &State, after: &State, nonce_consumed: bool, effect:
         before.nonce + u64::from(nonce_consumed),
         "F4: nonce moved by other than exactly one per accepted owner message"
     );
-    if let (Some(b), Some(p)) = (after.chain.best, &after.pending) {
+    // (not while frozen: REQ-r17 §4 holds a due pending mandate there, asserted above)
+    if let (Some(b), Some(p)) = (after.chain.best, after.pending.as_ref().filter(|_| !after.chain.frozen)) {
         assert!(
             b.height < p.activation_height,
             "F4: a pending update stayed pending past its activation height after an accepted operation"
