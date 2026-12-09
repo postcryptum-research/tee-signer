@@ -3,11 +3,11 @@
 **Date:** 2026-12-09
 **Auditor:** security-audit-playbook (standing auditor)
 **REQ:** `docs/audit/REQ-r18-tpm-fanout-options-2026-12-09.md`
-**Verdict:** the finding is confirmed, **HIGH**. **DESIGN-PASS for option 5** (fourth message, after the second TPM
+**Verdict:** the finding is confirmed, **HIGH**. **DESIGN-PASS for option 5 as amended by REQ-r18a** (§5; fourth message, after the second TPM
 implementation). The enclave code may be written on a branch; it merges only after an IMPL-PASS at the delivered
 commit.
 
-**How this file came to be.** The auditor answered in four session messages on 2026-12-09; the dev records them
+**How this file came to be.** The auditor answered in five session messages on 2026-12-09; the dev records them
 here in substance, relayed, so that the ruling the issue and the documentation cite can be opened. The auditor read
 the code, the documents and the probe scripts himself; he did not run the reproducer (no Rust build in his session).
 
@@ -85,3 +85,27 @@ the enclave code; the gate is split:
 code, no measurement mixed in; K used for nothing else; constant-time, deterministic (RFC 6979) ECDSA; the signed
 structure fixed so that no signature of K is valid as a Bitcoin sighash or as a card or identity signature. The
 node's migration to `v0.1.0` stays on hold until the IMPL-PASS and the owner's go.
+
+## 5. The pass amended to REQ-r18a (fifth message, on `e8e6e12`)
+
+**The DESIGN-PASS is amended to the design of `REQ-r18a`: the counter and the chain, with its §3 and §3a.** The
+auditor records the miss as his own: he passed option 5 as written, replacing the counter, without re-grading what
+the counter protected (the rollback to genesis through the kept keys-only blob, R14). He verified rows 9 and 10 of
+probe 2 himself.
+
+- **The counter stays** (question 1), as load-bearing and not only as a second net: it rests on another hardware
+  property than the chain, and the fallback without a chain is today's code.
+- **§3 and §3a are in the pass; break-tests 6–10 are IMPL-PASS evidence** (question 2).
+- **Two attestations over one nonce** (question 3). No composite attestation is to be built by hand.
+
+**Conditions carried to the IMPL-PASS, added to those of §4:**
+
+| | Condition |
+|---|---|
+| c1 | a bound state opens only on BOTH attestations (counter equal and chain equal), both carrying the one nonce the enclave issued for the call; either mismatch refuses; the counter stays a hard `STATE_STALE` gate |
+| c2 | the signature over the unwritten Name is structural: one function, callable from `INIT` and `Anchor` only, refusing in any other context |
+| c3 | before signing: the session nonce present, exactly 32 bytes, expiration 0; otherwise refused and nothing signed |
+| c4 | "not orderly" is run, not read: define the chain index, reset the TPM, the value is retained. Added to the break-tests |
+| c5 | one seal, one r, `seal_or` the single site; the owner's tool refuses to anchor a state with equal counts and another chain value without an explicit override |
+
+The enclave code may be written on the branch. The node's migration to `v0.1.0` stays on hold.
