@@ -154,12 +154,20 @@ attestation must name the pinned index, carry that nonce as `extraData`, verify 
 certify `counter == expected`; otherwise `TPM_REQUIRED` / `TPM_PARSE` / `TPM_NONCE` / `TPM_INDEX` /
 `TPM_SIG` / `STATE_STALE`. Every seal stores `expected + 1` (one helper, `seal_or`), and the host increments
 the counter after persisting the blob. A fresh proof also arms the load (§4b's pause satisfied by the
-counter instead of the owner): an unattended restart with the bound kept. The pure reads `status`, `policy`,
+counter instead of the owner): an unattended restart. **The per-window bound is NOT kept against root
+(issue #63, open — below).** The pure reads `status`, `policy`,
 `report` need no proof and are labeled possibly stale. The `Anchor` message is the attended override and
 the one message that opens a blob without a proof: a rolled-back or desynchronised blob can be re-anchored
 only by the owner (signature, next nonce, this load's challenge, `seq_seen`, and since R12 `ops_seen` and the
-owner's `expected_policy` — the policy first, `ARM_POLICY_MISMATCH`). Honest scope: the bound holds
-against root inside the VM; against the provider who owns a virtual TPM it reverts to the hot float. **R13 (F-2026-12-02-02, the auditor's PoC):**
+owner's `expected_policy` — the policy first, `ARM_POLICY_MISMATCH`). Honest scope, corrected 2026-12-09 (issue #63, HIGH, open): the counter stops a **rollback** by root inside the VM — an
+older blob against a counter that has moved on is `STATE_STALE` — and against the provider who owns a virtual TPM even that
+reverts to the hot float. It does **not** stop a **fan-out**: the proof says the counter equals the value a blob expects,
+and every child sealed from one parent expects the same value, parent + 1. Root can therefore judge k payouts from one
+parent blob, restarting between them with the counter untouched (the parent stays fresh, and its proof arms each load),
+increment once, and sign all k — each within the per-transaction caps, all charged against the parent's one window.
+Until the fix, the per-window caps are **not enforced against root** on a TPM-bound wallet: the loss bound is the hot
+float, as without a counter; what remains is the per-transaction caps, the destination classes and the monitor's
+detection (§4a). This document said "the bound holds against root inside the VM" until that date; it did not. **R13 (F-2026-12-02-02, the auditor's PoC):**
 once a load has verified a proof of an anchored lineage, a blob WITHOUT an anchor is refused `TPM_REQUIRED` like a
 missing proof (rule 4) and `INSTALL` refuses `INSTALL_AFTER_ANCHOR` (rule 3; and `STATE_ROLLBACK` when the operation
 mark is above zero) — the keys-only INIT blob the host kept cannot start a second, unanchored lineage inside that

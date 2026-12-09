@@ -145,7 +145,9 @@ adversaries, invariants and residual risks: [`docs/THREAT-MODEL.md`](docs/THREAT
 Signet only; nothing here has touched mainnet. Since 2026-12-05 the project's T2 node runs the
 ceremony-signed build from `main` at `ed8f584`, DCAP-attested, its wallet bound from birth to a vTPM monotonic
 counter whose attestation key Microsoft's certificate chain vouches for, and re-armed by that counter after an
-unattended restart:
+unattended restart. **Open finding ([#63](https://github.com/postcryptum-research/tee-signer/issues/63), HIGH,
+2026-12-09): on a TPM-bound wallet root on the server can exceed the per-window cap without a rollback; until the
+fix the bound against root is the hot wallet's balance.** The node's build:
 
 `MRENCLAVE b6cf8d05997cb271ad1a5cc6b00444cbd21d02da735d840071863bea6f6c54df`
 

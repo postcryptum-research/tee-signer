@@ -254,8 +254,12 @@ Payouts resume. A reboot at night is a pause until your morning, never a loss.
 project's node does not yet):* a physical TPM on your own server, or the virtual TPM of a
 Trusted-Launch VM. The enclave checks the TPM's counter against the value it sealed last and arms
 itself when they agree, so a restart no longer waits for you; the pause above stays the fallback
-whenever the counter disagrees. Against root inside the server the counter cannot be turned back;
-against the cloud provider, who owns a virtual TPM, the protection is the same as without one. How to
+whenever the counter disagrees. Against root inside the server the counter cannot be turned back,
+so an old state is refused. **Known gap (issue #63, open since 2026-12-09):** root can still get around the
+per-window limit without turning anything back, by having several payouts approved from the same saved state
+before the counter moves; until the fix, treat the hot wallet's balance as what root can take, with or without a
+TPM. The per-payment limits and the allowed destinations still apply to every payment.
+Against the cloud provider, who owns a virtual TPM, the protection is the same as without one. How to
 set it up: ["How do I put a TPM in front of the signer?"](#how-do-i-put-a-tpm-in-front-of-the-signer-r9)
 below.
 
