@@ -321,7 +321,7 @@ mod tests {
         let (handle, nonce, v) = (0x0180_0263u32, [4u8; 32], [6u8; 32]);
         let sign = |a: &[u8]| -> [u8; 64] {
             let s: p256::ecdsa::Signature = ak.sign_prehash(&crate::sha256(a)).unwrap();
-            <[u8; 64]>::try_from(s.to_bytes().as_slice()).unwrap()
+            s.to_bytes().into()
         };
         let written = chain_name(handle, &k.policy(), true);
         let good = build_nv_attest_bytes(&[0; 34], &nonce, &written, &v);

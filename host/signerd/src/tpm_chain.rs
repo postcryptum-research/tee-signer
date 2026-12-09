@@ -203,7 +203,7 @@ mod tests {
         fn authorise(&self, nonce: &[u8; 32], index: &Name, data: &[u8]) -> [u8; 64] {
             let d = sha(&[&to_sign(nonce, &nv_extend_cphash(index, data).unwrap())]);
             let s: p256::ecdsa::Signature = self.0.sign_prehash(&d).unwrap();
-            <[u8; 64]>::try_from(s.to_bytes().as_slice()).unwrap()
+            s.to_bytes().into()
         }
     }
 
