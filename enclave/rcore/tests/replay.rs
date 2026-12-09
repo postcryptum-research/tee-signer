@@ -1404,7 +1404,7 @@ fn override_sees_every_operation_r12() {
     forged.frozen = !forged.frozen; // R13 (F-2026-12-02-04): the whole response is under the signature
     assert!(
         !verify_digest_secp(&secp, &st0.identity_pk, &forged.attest_digest(), &forged.attest_sig),
-        "frozen is covered directly (status-attest/v2); before R13 only the digest carried it"
+        "frozen is covered directly (status-attest/v3); before R13 only the digest carried it"
     );
     for (what, forged) in [
         ("mandate_hash", {

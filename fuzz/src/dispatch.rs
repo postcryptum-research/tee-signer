@@ -1951,14 +1951,14 @@ impl H {
 }
 
 /// The model's own reading of the status attestation (R13, F-2026-12-02-04): the identity key signs
-/// `domain_digest("tee-signer/status-attest/v2", <the canonical response minus its trailing 64-byte signature>)`.
+/// `domain_digest("tee-signer/status-attest/v3", <the canonical response minus its trailing 64-byte signature>)`.
 /// The domain is a literal here and the body is cut from the canonical bytes, not taken from `attest_digest()`, so a
 /// collapsed domain constant or a digest over a subset of the response in `core/` turns the gate red
 /// (`fuzz/injected-defects.sh`, the R12/R13 status-attestation cases).
 fn status_attest_digest(s: &StatusResponse) -> [u8; 32] {
     let bytes = s.encode();
     let body_len = bytes.len().checked_sub(64).expect("a status carries its 64-byte signature last");
-    signer_core::domain_digest("tee-signer/status-attest/v2", &bytes[..body_len])
+    signer_core::domain_digest("tee-signer/status-attest/v3", &bytes[..body_len])
 }
 
 /// `TEE_FUZZ_TRACE=1`: print every call's verdict (seed review; never set in CI).

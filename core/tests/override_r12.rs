@@ -145,7 +145,7 @@ fn policy_digest_moves_with_every_named_field_and_no_other() {
     assert_eq!(t.policy_digest(), p, "chain, window, counts and the own-index bound are not policy");
 }
 
-/// §2.6 + REQ-r15: the current version (4) round-trips `ops`, the TPM anchor as an option and the window ring.
+/// §2.6 + REQ-r15: the current version (5) round-trips `ops`, the TPM anchor as an option (REQ-r18: with its chain) and the window ring.
 /// REQ-r16 §2 (issue #41): a build decodes its own version only — a well-formed version-3, -2 or -1 blob is refused,
 /// and so is the current body under any other version number.
 #[test]
@@ -193,8 +193,15 @@ fn state_encoding_roundtrips_and_other_versions_are_refused() {
     v2_tail.extend_from_slice(&3u64.to_le_bytes());
     assert!(State::decode(&body(2, &v2_tail)).is_err(), "a well-formed version-2 blob is refused");
     assert!(State::decode(&body(1, &[])).is_err(), "a well-formed version-1 blob is refused");
+    // REQ-r18: version 4 is this body without the anchor's chain option (one byte, after tag ‖ key ‖ Name ‖ counter)
+    let mut v4_tail = anchor_and_ops.to_vec();
+    assert_eq!(v4_tail.remove(108), 0, "the state under test has no chain");
+    let mut as_v4 = v4[..w_end.checked_add(16).unwrap()].to_vec();
+    as_v4[..2].copy_from_slice(&4u16.to_le_bytes());
+    as_v4.extend_from_slice(&v4_tail);
+    assert!(State::decode(&as_v4).is_err(), "a well-formed version-4 blob is refused");
     // the current body under every other version number
-    for version in [0u16, 1, 2, 3, 5, u16::MAX] {
+    for version in [0u16, 1, 2, 3, 4, 6, u16::MAX] {
         let mut b = v4.clone();
         b[..2].copy_from_slice(&version.to_le_bytes());
         assert!(State::decode(&b).is_err(), "version {version} is refused");

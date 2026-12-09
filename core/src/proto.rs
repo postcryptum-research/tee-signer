@@ -500,7 +500,7 @@ pub struct StatusResponse {
     /// `policy_digest` from attested fields alone.
     pub pending_owner_pk: Option<[u8; 65]>,
     /// REQ-r12 §2.8, R13 (F-2026-12-02-04): the identity key's signature over `attest_digest()` — the WHOLE
-    /// response under `status-attest/v2`; the owner's tool decodes the attested bytes, verifies this, and reads
+    /// response under `status-attest/v3`; the owner's tool decodes the attested bytes, verifies this, and reads
     /// nothing else (`STATUS_UNATTESTED` otherwise).
     pub attest_sig: [u8; 64],
 }

@@ -1746,7 +1746,7 @@ fn WalletRecord_policy_fresh(
 /// REQ-r12 §2.8, R13 (F-2026-12-02-04): the one door a relayed status passes when a record exists. The daemon is
 /// root's; the only thing it relays that is believed is `attested_hex` — the enclave's encoded `StatusResponse`.
 /// It is decoded, its signature verified under the record's identity key over the WHOLE structure
-/// (`status-attest/v2`), its identity key compared with the record's, and its policy digest recomputed from its
+/// (`status-attest/v3`), its identity key compared with the record's, and its policy digest recomputed from its
 /// own fields (`STATUS_DIGEST_MISMATCH` if the enclave does not add up). What comes back is a JSON value built
 /// from the decoded structure alone — the same field names the daemon uses, so every display, record update and
 /// comparison downstream reads attested data without knowing it; the daemon's own fields are not read. The

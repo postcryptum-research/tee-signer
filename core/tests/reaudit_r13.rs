@@ -76,7 +76,7 @@ fn the_identity_card_v2_binds_both_keys_and_a_v1_card_does_not_decode() {
     assert_ne!(c.encode(), other_owner.encode(), "the bytes bind the owner key");
     assert_ne!(c.digest(), other_owner.digest());
     assert_eq!(
-        IDENTITY_DOMAIN, "tee-signer/identity/v3",
+        IDENTITY_DOMAIN, "tee-signer/identity/v4",
         "R14: the card is v3; a v2 or v1 card never verifies under it"
     );
     let bytes = c.encode();
@@ -141,7 +141,7 @@ fn status() -> StatusResponse {
 #[test]
 fn every_status_field_is_under_the_attestation() {
     let base = status();
-    assert_eq!(STATUS_ATTEST_DOMAIN, "tee-signer/status-attest/v2");
+    assert_eq!(STATUS_ATTEST_DOMAIN, "tee-signer/status-attest/v3");
     assert_eq!(StatusResponse::decode(&base.encode()).expect("decodes"), base, "roundtrip");
     let d0 = base.attest_digest();
     type Mutation = (&'static str, fn(&mut StatusResponse));
