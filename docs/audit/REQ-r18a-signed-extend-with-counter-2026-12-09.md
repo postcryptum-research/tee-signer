@@ -94,6 +94,16 @@ The sequence that breaks it, found while working out the message format:
 | The chain index deleted | no authorisation can ever write the new one: the wallet does not open on this server again. Funds are recovered from the seed, as when the server is lost. Root can already do as much by deleting the blob |
 | A counter-only binding | exists only as the owner's stated choice (the co-author's condition): the attested card and the status say which binding the wallet has, and the owner's tool refuses a card without a chain unless that tier is asked for in writing, with a standing warning |
 
+**Two notes from the co-author's review of the implementation:**
+
+- **"One per K" has a second configuration.** A build with the `test-init` feature takes a seed from the request,
+  so there one K gets a first authorisation at every call. The release build has the feature off, under the `nm`
+  gate of the enclave build (`docs/ENCLAVE.md`); that gate now carries "one per K" too.
+- **The cost of the fourth row is a product cost, and the owner's to accept.** It is also the outcome without an
+  attacker when the chain index is lost: re-provisioned on the same TPM, or the TPM cleared. (A replaced TPM was
+  already a recovery before this change: a bound state accepts no `Anchor` that names another attestation key.)
+  It gets a row in the failure table when the documents change with the fix.
+
 Condition c2 of `RESP-r18` §5 narrows accordingly: one function signs over the unwritten Name, callable from `INIT`
 only. Break-test 7 becomes: no call but `INIT` returns a signature over the unwritten Name; the sequence above is
 run and gives one signature.
