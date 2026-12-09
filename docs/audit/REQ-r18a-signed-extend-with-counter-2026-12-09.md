@@ -39,26 +39,48 @@ child against two attestations over one nonce.
 | Delete and re-create the chain index, then walk it to a sibling | no stored authorisation is accepted (probe 2); the enclave signs only inside a seal on a blob proven fresh on both objects |
 | Delete and re-create, then a sibling of the **first** bound blob | see §3 |
 
-## 3. The first extension
+## 3. The first extension: issued in two places only (the co-author's rule)
 
-The index must be written once before it can be certified, and only K can write it. The first authorisation is
-emitted by **the operation that binds the state**: the owner's `Anchor`, or the `INSTALL` of a wallet born bound. Its
-child expects v₁ = SHA-256(0³² ‖ r₀). No sealed bound state ever expects "unwritten".
+The co-author's review of #66 found the same gap independently and gave the tighter closure; it replaces this
+section's first draft, which let `INSTALL` issue the first authorisation and then leaned on the counter.
 
-**A constant first extension was considered and rejected:** if the enclave signed a fixed first value on request,
-root could re-create the index, write that value again, and then use a sibling's still-live authorisation: the first
-bound blob would fan out.
+**Measured (probe 2, row 9, physical TPM):** two authorisations for the first extend, r_A and r_B, in two live
+sessions; r_A used; the index deleted and re-created; **the unspent authorisation for r_B is accepted.** An unwritten
+index has its own Name, the same after re-creation, so the command hash still matches. Hence: every authorisation
+over the unwritten Name that exists unspent is a way to start the index again.
 
-**Uniqueness of the binding operation's child:**
+**The rule.** The enclave signs over the unwritten Name in two operations and nowhere else:
 
-- **`Anchor`** carries this load's boot challenge and passes the operation mark once: one child per load, and a
-  later load has another challenge.
-- **`INSTALL` of a born-bound wallet** can be repeated across restarts while the counter stands at birth + 1, giving
-  lineages A, B with r₀ᴬ, r₀ᴮ and live authorisations for both. Root extends with r₀ᴬ, later re-creates the index and
-  extends with r₀ᴮ. Both lineages open in turn, **but only one can ever sign**: a judgement's child expects counter
-  birth + 3, signing it needs the index at that child's value, and reaching it for a second lineage needs that
-  lineage's r₀ authorisation a second time, which died with its session when it was first used. The break-test of §6
-  is written for exactly this sequence; if it signs twice, this design fails.
+| Operation | Why one authorisation |
+|---|---|
+| `INIT` of a wallet born bound, with the session nonce handed in | `INIT` creates the seed, so K: one authorisation per K by construction. The keys-only blob is sealed expecting v₀ = SHA-256(0³² ‖ r₀); `INSTALL` opens it only against an attestation of v₀ and issues an ordinary (written-Name) authorisation |
+| the owner's `Anchor` | attended; bound to this load's boot challenge; one per message (break-test) |
+
+`tpm-setup` changes order: the index is defined after `INIT`, since its policy names K.
+
+**Why the counter still stays.** With this rule the chain alone has the whole property on paper. The counter is kept
+as the second, independent net, for three reasons: it is the code that exists and is audited, so the fix adds to it
+instead of replacing it; it rests on another hardware property (a re-created counter starts above every deleted one)
+than the chain does (a session nonce is used once); and the fallback for a TPM that cannot define the chain index is
+then the same code with the chain absent, not a second code path. Its price: one more NV write and attestation per
+operation, and one more point where a crash leaves the state for the owner's `Anchor`. Question 1 below.
+
+## 3a. Rules the implementation must state and test (from the same review)
+
+| Rule | Why |
+|---|---|
+| **The session nonce the enclave signs is exactly 32 bytes; anything else is refused** | **Measured (row 10):** a signature made without the nonce (36 signed bytes) authorised the same extend in a second session. The nonce comes from the host |
+| **The Name is computed inside from K and a fixed attribute set; never an input** (§4) | a Name with one more write attribute is an index root extends freely |
+| **The index is not orderly** | an orderly index that is not a counter becomes unwritten at every TPM Reset (the reference implementation's source; not run) |
+| **One seal, one r** | two blobs with one expectation would both open; `seal_or` stays the single site, with a test |
+
+**The crash case of REQ-r18 §4, corrected:** after a crash between persisting the child and the extend, the daemon
+no longer has the parent (the child is renamed over it), so the state waits for the owner's `Anchor`, as the same
+crash does today. Safety is not touched: a child whose extend never happened cannot open. Keeping the parent until
+the child's value is attested is a host-side improvement, not part of this round.
+
+**The owner's tool** records the last attested chain value: two states with equal counts and different chain values
+are siblings, and anchoring the second is refused without an explicit override.
 
 ## 4. Names are computed, not supplied
 
@@ -79,9 +101,9 @@ tool's (one captured authorisation; it becomes a test vector in `core/`).
 | `core` (new, small) | K = HKDF-SHA256(seed, label `tee-signer/tpm-extend-auth/v1`) reduced to a P-256 scalar; deterministic ECDSA over the 68-byte structure. K signs nothing else, and the structure's length and layout match no Bitcoin sighash input, receipt, card or owner message |
 | `core/state`, `proto`, `update` | state version 4; `GenesisId` and the `Anchor` message gain the chain index handle; the status reports K's public key and the chain value; the proof deposit carries two attestations |
 | `enclave/rcore/session` | a deposit for the policy session's nonce, single use; an outbox holding the authorisation (r, signature) of the last seal, single take |
-| `enclave/rcore/ops` | `open_full_fresh` checks both attestations; `seal_or` requires the session nonce on a bound state, draws r, moves the pair, signs; two new ops: deposit the session nonce, take the authorisation. No existing request or response changes shape |
+| `enclave/rcore/ops` | `open_full_fresh` checks both attestations; `seal_or` requires the 32-byte session nonce on a bound state, draws r, moves the pair, signs over the written Name; `INIT` and `Anchor` alone sign over the unwritten one; two new ops: deposit the session nonce, take the authorisation. No existing request or response changes shape |
 | `host/signerd` | `tpm-setup` defines the chain index from K's public key; every fresh call: start a policy session, deposit its nonce, call, persist, present the signature, extend, increment; the three transports (`software`, `remote`, `tss`) |
-| `owner/owner-cli` | the anchor carries the handle; the tool recomputes the Names from the card's K and checks the attested value |
+| `owner/owner-cli` | the anchor carries the handle; the tool recomputes the Names from the card's K, checks the attested value and records it (a sibling is refused) |
 | `fuzz`, tests, vectors | the model of the host's TPM gains the chain; #65's marked assertions turn around |
 | docs | with the fix, as the owner ruled |
 
@@ -92,14 +114,18 @@ and the documents.
 ## 6. Break-tests added to REQ-r18 §5
 
 6. **Return to birth:** after the wallet has signed once, delete and re-create the chain index and `INSTALL` the
-   kept keys-only blob in a fresh process: refused `STATE_STALE` on the counter.
-7. **Sibling lineages at birth (§3):** two `INSTALL`s of one keys-only blob across a restart, both authorisations
-   kept alive, the index re-created between them: at most one lineage ever returns a signature.
+   kept keys-only blob in a fresh process: refused.
+7. **One first authorisation per K:** no call but `INIT` and `Anchor` returns a signature over the unwritten Name;
+   `INSTALL`, repeated across restarts on a re-created index, returns none. One `Anchor` message applied twice in
+   one load gives one.
 8. **The chain index missing or of another kind:** `TPM_INDEX`.
+9. **A session nonce of any length but 32:** refused, nothing signed.
+10. **One seal, one r:** two seals of one state never share an expectation.
 
 ## 7. Questions to the auditor
 
-1. Is the amendment (the counter stays, the chain is added) accepted as the design that carries the DESIGN-PASS?
-2. §3's argument for sibling lineages at birth: do you see a sequence that signs twice? It is the part I trust
-   least, and break-test 7 exists because of that.
-3. Two NV indices and two certifies per call: acceptable, or do you want one attestation to cover both?
+1. With the rule of §3 the chain alone closes rollback and fan-out on paper. Does the counter stay beside it (my
+   choice, reasons in §3) or go?
+2. §3 and §3a are design, not implementation: are they accepted into the DESIGN-PASS, with break-tests 6–10 added to
+   the IMPL-PASS evidence?
+3. Two NV indices and two attestations per call: acceptable, or one attestation to cover both?

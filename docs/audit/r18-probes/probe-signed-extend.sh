@@ -64,7 +64,37 @@ tpm2_policysigned -S s4.sctx -c ek.ctx -g sha256 -x --cphash-input s1.cp -s s1.s
 tpm2_nvextend -C o -i r1 $IDX >/dev/null 2>&1 && echo "FAIL: owner could extend" || echo "PASS: and nothing else can extend it: the re-created index stays unwritten ($(value | head -c 16)...)"
 echo "== 8. delete and re-create with a policy the attacker can satisfy: the Name gives it away"
 openssl ecparam -name prime256v1 -genkey -noout -out atk.pem 2>/dev/null; openssl ec -in atk.pem -pubout -out atk.pub.pem 2>/dev/null
+case "$TPM2TOOLS_TCTI" in swtpm*) tpm2_flushcontext -t >/dev/null 2>&1;; esac   # an emulator without a resource manager runs out of object slots
 tpm2_loadexternal -C o -G ecc -u atk.pub.pem -c atk.ctx -n atk.name >/dev/null
 { head -c 32 /dev/zero; printf '\x00\x00\x01\x60'; cat atk.name; } | sha256sum | cut -d' ' -f1 | xxd -r -p | sha256sum | cut -d' ' -f1 | xxd -r -p > atk.policy
 tpm2_nvundefine -C o $IDX >/dev/null && define atk.policy; echo "name with the attacker's policy: $(name)"
 [ "$(name)" != "$N0" ] && echo "PASS: a different Name — an enclave that pinned the Name refuses its attestations"
+
+# --- rows asked for by the co-author's review of #66 ---
+# prepare an authorisation without using it: $1 = data, $2 = session name, $3 = "-x" (bind the session nonce) or ""
+prepare() {
+  tpm2_startauthsession --policy-session -S $2.sctx >/dev/null || return 9
+  tpm2_nvextend -C $IDX -i $1 --cphash $2.cp $IDX >/dev/null 2>$2.err || { cat $2.err; return 8; }
+  tpm2_policysigned -S $2.sctx -c ek.ctx -g sha256 $3 --cphash-input $2.cp --raw-data $2.tosign >/dev/null 2>$2.err1
+  [ -s $2.tosign ] || { cat $2.err1; return 7; }
+  openssl dgst -sha256 -sign ek.pem -out $2.sig $2.tosign
+  tpm2_policysigned -S $2.sctx -c ek.ctx -g sha256 $3 --cphash-input $2.cp -s $2.sig -f ecdsa >/dev/null 2>$2.err2 || { cat $2.err2; return 6; }
+}
+for s in s1 s2 s3 s4; do tpm2_flushcontext $s.sctx >/dev/null 2>&1; rm -f $s.sctx; done
+echo "== 9. TWO authorisations for the FIRST extend (rA, rB) in two live sessions; rA used; delete and re-create; rB"
+tpm2_nvundefine -C o $IDX >/dev/null && define policy.dat
+prepare rA fa -x; echo "prepare rA rc=$?"; prepare rB fb -x; echo "prepare rB rc=$?"
+tpm2_nvextend -C $IDX -P session:fa.sctx -i rA $IDX >/dev/null 2>&1; [ "$(value)" = "$(H zero rA)" ] && echo "(first life: at H(0 || rA))"
+tpm2_nvundefine -C o $IDX >/dev/null && define policy.dat
+if tpm2_nvextend -C $IDX -P session:fb.sctx -i rB $IDX >/dev/null 2>fb.err3 && [ "$(value)" = "$(H zero rB)" ]; then
+  echo "RESULT: an unspent first-extend authorisation IS accepted by the re-created index (now at H(0 || rB))"
+else echo "RESULT: the unspent first-extend authorisation was refused after re-creation"; head -2 fb.err3; fi
+echo "== 10. a signature made WITHOUT the session nonce: is it bound to a session?"
+head -c 16 /dev/urandom > rN; Vn=$(value)
+prepare rN n1 ""; echo "prepare rc=$? (signed bytes: $(stat -c %s n1.tosign))"
+tpm2_nvextend -C $IDX -P session:n1.sctx -i rN $IDX >/dev/null 2>&1 && echo "(extended once in session 1)"
+tpm2_startauthsession --policy-session -S n2.sctx >/dev/null
+tpm2_policysigned -S n2.sctx -c ek.ctx -g sha256 --cphash-input n1.cp -s n1.sig -f ecdsa >/dev/null 2>n2.err
+if tpm2_nvextend -C $IDX -P session:n2.sctx -i rN $IDX >/dev/null 2>>n2.err; then
+  echo "RESULT: the SAME signature extended AGAIN in a new session — without the nonce an authorisation is replayable"
+else echo "RESULT: the nonce-less signature was refused in a second session"; head -2 n2.err; fi
