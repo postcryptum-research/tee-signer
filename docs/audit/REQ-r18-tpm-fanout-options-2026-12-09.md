@@ -4,6 +4,10 @@
 finding is issue #63 (HIGH); the documentation is corrected in #64; the reproducer is #65
 (`finding_issue_63_fan_out_from_one_blob_at_one_counter_value`, green while the defect is present).
 
+**Answered 2026-12-09:** `RESP-r18-tpm-fanout-options-2026-12-09.md` — direction approved (option 5), not yet a
+DESIGN-PASS; K derived from the seed; the delete-and-re-create probe to be repeated on a second TPM implementation;
+the signing key in the enclave is for the owner to ratify.
+
 **What is asked.** The owner asked for the options set against each other. The dev recommends option 5 and asks the
 auditor to rule on it as the design; options 1–4 are recorded with the reason each is not the proposal.
 
