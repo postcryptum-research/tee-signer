@@ -29,13 +29,15 @@ jobs:
         run: |
           set -euo pipefail
           cd fuzz
+          # run.sh's load check is for the shared build box; a runner is ours alone and busy from the toolchain build
+          export FUZZ_CORES=99
           for t in proto_decode mandate_decode mandate_compare message_decode state_decode tpm_attest receipt_decode encoding_dec bip39 cross_type work_add headers state_ops classify judge dispatch; do
             echo "::group::$t"
             if ls "findings/$t" 2>/dev/null | grep -qv FINDING.md; then
               # an OPEN finding (fuzz/findings/<t>/FINDING.md): keep exploring past it; its class will recur in artifacts/ — advisory.
               # libFuzzer's fork mode returns its error code (77) after ignored crashes, so the exit is not a verdict here.
               FUZZ_IGNORE_CRASHES=1 ./run.sh "$t" 60 1 || echo "$t: non-zero exit with an open finding present (expected in fork mode)"
-              n=$(ls "artifacts/$t" 2>/dev/null | wc -l); echo "$t: $n crash artifact(s) with an open finding present (see FINDING.md; new classes need the findings path, classified on the laptop with examples/explain.rs)"
+              n=$(ls "artifacts/$t" 2>/dev/null | wc -l); echo "$t: $n crash artifact(s) with an open finding present (see FINDING.md; new classes need the findings path, classified with examples/explain.rs)"
             else
               ./run.sh "$t" 60 1   # no open finding: any crash fails the job
             fi

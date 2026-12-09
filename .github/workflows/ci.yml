@@ -38,6 +38,13 @@ jobs:
       - run: scripts/release-tag-test.sh
       - run: scripts/release-tag.sh        # what this tree declares: "tag=<tag>" if merging it would place one
 
+  fuzz-run:
+    name: fuzz/run.sh keeps to the build box's resources (check before the start, watch during the run)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: scripts/fuzz-run-test.sh
+
   c-surface:
     name: C surface (two files, no text formatting; the quote helper under the analyzers and sanitizers)
     runs-on: ubuntu-24.04

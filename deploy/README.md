@@ -21,7 +21,7 @@ PostgreSQL 5432, nginx 80/443. **Survey 2026-11-03, read-only.** Nothing of thei
 
 | Resource | Value | Status |
 |---|---|---|
-| directories | `~/btcpay-tee-lab/` (feasibility lab, kept), `~/tee-signer/` (working tree synced by `scripts/sync-to-sgx.sh`), `~/tee-signer-state/` (`pid`, `token`, `state.sealed`, `receipts.jsonl`, `signerd.log`; signet only) | in use since 2026-11-03 |
+| directories | `~/btcpay-tee-lab/` (feasibility lab, kept), `~/tee-signer/` (working tree synced by `scripts/sync-to-sgx.sh`), `~/tee-signer-fuzz/` (a clone plus the fuzz corpus; discovery runs of `fuzz/run.sh`, niced and resource-watched, since 2026-12-09), `~/tee-signer-state/` (`pid`, `token`, `state.sealed`, `receipts.jsonl`, `signerd.log`; signet only) | in use since 2026-11-03 |
 | ports | `127.0.0.1:7390` signerd API (in use) · `7391-7399` reserved (BTCPay test stack) | 7390 in use |
 | processes | `signerd` as user `andrey`, started with `nohup`, pid in `~/tee-signer-state/pid` (no systemd, no sudo); restart: `kill $(cat ~/tee-signer-state/pid)` then the `nohup` line in `scripts/` | running |
 | access | from the laptop through `ssh -L 7390:127.0.0.1:7390` only; nothing is exposed on an interface, nothing in nginx | — |
