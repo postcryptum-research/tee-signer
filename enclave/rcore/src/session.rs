@@ -47,6 +47,16 @@ static TPM_PROOF_LEN: AtomicU64 = AtomicU64::new(0);
 static TPM_PROOF_PRESENT: AtomicBool = AtomicBool::new(false);
 static TPM_LAST_FRESH: AtomicBool = AtomicBool::new(false);
 
+// REQ-r18: the chain index. The nonce of the TPM policy session the host opened for the next sealing call
+// (deposited by the host; single-use), and the authorisation the last seal produced (r ‖ signature ‖ K's public
+// key, 161 bytes; taken once). Volatile like everything here.
+static CHAIN_NONCE: [AtomicU64; 4] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+static CHAIN_NONCE_LIVE: AtomicBool = AtomicBool::new(false);
+/// r (32) ‖ signature (64) ‖ K's public key (65).
+pub const CHAIN_AUTH_LEN: usize = 161;
+static CHAIN_AUTH: [AtomicU64; 21] = [const { AtomicU64::new(0) }; 21];
+static CHAIN_AUTH_PRESENT: AtomicBool = AtomicBool::new(false);
+
 /// A little-endian word from exactly eight bytes; the callers hand it `chunks_exact(8)` pieces, so the
 /// fallback is unreachable (and a zero word would be a wrong session id or challenge, which the owner's
 /// `Arm` would then fail against — never silently accepted).
@@ -230,6 +240,64 @@ pub fn tpm_proof_take() -> Option<([u8; 32], alloc::vec::Vec<u8>)> {
     Some((nonce, out))
 }
 
+/// REQ-r18 (RESP-r18 c3): deposit the nonce of the host's TPM policy session. Exactly 32 bytes, or refused and
+/// nothing kept — a signature made without the session nonce authorises its extend in every session, for ever.
+/// A new deposit replaces the old one.
+pub fn chain_nonce_store(bytes: &[u8]) -> bool {
+    ensure();
+    if bytes.len() != 32 {
+        CHAIN_NONCE_LIVE.store(false, Ordering::Release);
+        return false;
+    }
+    for (w, chunk) in CHAIN_NONCE.iter().zip(bytes.chunks_exact(8)) {
+        w.store(word(chunk), Ordering::Relaxed);
+    }
+    CHAIN_NONCE_LIVE.store(true, Ordering::Release);
+    true
+}
+
+/// REQ-r18: take the deposited session nonce for THIS seal (single-use). `None` when there is none.
+pub fn chain_nonce_take() -> Option<[u8; 32]> {
+    ensure();
+    if !CHAIN_NONCE_LIVE.swap(false, Ordering::AcqRel) {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (chunk, w) in out.chunks_exact_mut(8).zip(CHAIN_NONCE.iter()) {
+        chunk.copy_from_slice(&w.load(Ordering::Relaxed).to_le_bytes());
+    }
+    Some(out)
+}
+
+/// REQ-r18: keep the authorisation of the blob just sealed, replacing any earlier one.
+pub fn chain_auth_store(bytes: &[u8; CHAIN_AUTH_LEN]) {
+    ensure();
+    let mut chunks = bytes.chunks(8);
+    for w in CHAIN_AUTH.iter() {
+        let mut word_bytes = [0u8; 8];
+        if let Some(c) = chunks.next() {
+            word_bytes[..c.len()].copy_from_slice(c);
+        }
+        w.store(u64::from_le_bytes(word_bytes), Ordering::Relaxed);
+    }
+    CHAIN_AUTH_PRESENT.store(true, Ordering::Release);
+}
+
+/// REQ-r18: hand the kept authorisation out, once.
+pub fn chain_auth_take() -> Option<[u8; CHAIN_AUTH_LEN]> {
+    ensure();
+    if !CHAIN_AUTH_PRESENT.swap(false, Ordering::AcqRel) {
+        return None;
+    }
+    let mut all = [0u8; 168];
+    for (chunk, w) in all.chunks_exact_mut(8).zip(CHAIN_AUTH.iter()) {
+        chunk.copy_from_slice(&w.load(Ordering::Relaxed).to_le_bytes());
+    }
+    let mut out = [0u8; CHAIN_AUTH_LEN];
+    out.copy_from_slice(&all[..CHAIN_AUTH_LEN]);
+    Some(out)
+}
+
 /// REQ-r9: record the verdict of the last proof-gated call (for `STATUS`): true only when that call
 /// applied on a verified fresh proof; false after any refusal of it — a missing or failing proof, a
 /// stale counter, or a core refusal behind a verified proof alike.
@@ -262,6 +330,8 @@ pub fn reset() {
     TPM_NONCE_LIVE.store(false, Ordering::Release);
     TPM_PROOF_PRESENT.store(false, Ordering::Release);
     TPM_LAST_FRESH.store(false, Ordering::Release);
+    CHAIN_NONCE_LIVE.store(false, Ordering::Release);
+    CHAIN_AUTH_PRESENT.store(false, Ordering::Release);
 }
 
 /// R13 rule 1, the belt's own vectors: the arm is a (count, anchor) pair, not a flag. Reachable from the ops only

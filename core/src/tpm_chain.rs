@@ -207,6 +207,49 @@ pub fn certified_chain(
     Ok(v)
 }
 
+/// RESP-r18 c6: the live counter and, for a binding with a chain, the live chain value — both read from the ONE
+/// deposited proof, both over the ONE nonce. `chain` is the handle and K's policy when the binding has a chain.
+/// A chain attestation that is missing is `TPM_REQUIRED`; one nobody asked for is `TPM_PARSE` — refused, never
+/// ignored.
+pub fn certified_pair(
+    proof: &crate::proto::TpmProof,
+    ak_pk: &[u8; 65],
+    nv_name: &[u8; NV_NAME_LEN],
+    chain: Option<(u32, &[u8; 32])>,
+    nonce: &[u8; 32],
+) -> Result<(u64, Option<[u8; CHAIN_LEN]>), Reason> {
+    let counter = crate::tpm_attest::certified_counter(&proof.attest, &proof.sig, ak_pk, nv_name, nonce)?;
+    match (chain, proof.chain.as_ref()) {
+        (None, None) => Ok((counter, None)),
+        (None, Some(_)) => Err(Reason::TpmParse),
+        (Some(_), None) => Err(Reason::TpmRequired),
+        (Some((handle, k_policy)), Some((attest, sig))) => {
+            Ok((counter, Some(certified_chain(attest, sig, ak_pk, handle, k_policy, nonce)?)))
+        }
+    }
+}
+
+/// RESP-r18 c1: a bound state opens only when the counter equals its expectation AND, with a chain, the chain
+/// equals its expectation. Either mismatch is `STATE_STALE`. `k_policy` is K's policy digest; a binding with a
+/// chain and no K to check it against is refused.
+pub fn verify_bound(
+    proof: &crate::proto::TpmProof,
+    anchor: &crate::tpm_attest::TpmAnchor,
+    k_policy: Option<&[u8; 32]>,
+    nonce: &[u8; 32],
+) -> Result<(), Reason> {
+    let chain = match (anchor.chain.as_ref(), k_policy) {
+        (None, _) => None,
+        (Some(c), Some(p)) => Some((c.handle, p)),
+        (Some(_), None) => return Err(Reason::TpmRequired),
+    };
+    let (counter, value) = certified_pair(proof, &anchor.ak_pk, &anchor.nv_name, chain, nonce)?;
+    if counter != anchor.expected || value != anchor.chain.as_ref().map(|c| c.value) {
+        return Err(Reason::StateStale);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
