@@ -84,7 +84,7 @@ transaction and 0.05 BTC per window of 144 blocks.
    window's budget per start you approve after a rollback you did not notice — `arm` refuses when
    the enclave remembers fewer operations than you last saw, unless you override it in writing.
    *Pause build only: an `AUTO_ARM` build forfeits this, and the loss bound against root reverts
-   to the hot-wallet float.* Keep the float small anyway: move what you do not need to cold storage
+   to the hot-wallet float.* **On a wallet bound to a TPM this does not hold today (issue #63): there the counter arms the restart instead of you, and root can get several payouts approved from one saved state; until the fix, such a wallet stands where an `AUTO_ARM` build stands.** Keep the float small anyway: move what you do not need to cold storage
    (a trusted destination; the sweep is a payout you or a script create in BTCPay).
 4. **Your laptop stolen or controlled.** Routine payouts need no laptop, so nothing changes
    there. With your owner key in hand — the keyfile and its passphrase, or the YubiKey and its PIN
@@ -109,7 +109,7 @@ window's budget, not the wallet. A thief with your *owner* key can change nothin
 mandate's timelock runs out; the timelock is yours to set (`timelockBlocks`: a day, a week —
 longer than your longest absence), and the recovery key cancels. Against root on the server: a
 rollback needs a restart, and a restarted enclave signs nothing until you approve that start with
-your key — at 3 a.m. it simply waits (scenario 3; pause build only, `AUTO_ARM` forfeits it).
+your key — at 3 a.m. it simply waits (scenario 3; pause build only, `AUTO_ARM` forfeits it). **On a wallet bound to a TPM this does not hold today (issue #63): there the counter arms the restart instead of you, and root can get several payouts approved from one saved state; until the fix, such a wallet stands where an `AUTO_ARM` build stands.**
 
 ## The owner stays in charge
 
@@ -133,7 +133,7 @@ owner unfreezes.
 | Tier | Hardware | Closes the November 2026 attack | Protects from root on the server |
 |---|---|---|---|
 | **T1** | SGX1 without FLC (cheap bare metal, e.g. Xeon E3 v5/v6); the enclave can only be launched in debug mode; no remote attestation. **The project's build-and-test tier: it runs, but not for money** | yes | **no** — root reads a debug enclave |
-| **T2** | SGX with FLC + DCAP (Azure DCsv3, Xeon E-2200+, Ice Lake+); non-debug launch; the enclave's identity is attested and verified on the owner's machine | yes | the seed: yes; the balance: yes in the pause build — a rollback needs a restart and a restart needs your key (scenario 3); an `AUTO_ARM` build forfeits that and the exposure is the hot-wallet float again |
+| **T2** | SGX with FLC + DCAP (Azure DCsv3, Xeon E-2200+, Ice Lake+); non-debug launch; the enclave's identity is attested and verified on the owner's machine | yes | the seed: yes; the balance: yes in the pause build — a rollback needs a restart and a restart needs your key (scenario 3); an `AUTO_ARM` build forfeits that and the exposure is the hot-wallet float again; so, until issue #63 is fixed, does a wallet bound to a TPM |
 | **T0** | software, no TEE | dev and CI only | no |
 
 In practice: today's BTCPay seed is readable by the BTCPay service user (not root), by the admin,

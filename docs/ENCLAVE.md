@@ -130,7 +130,8 @@ no-monotonic-counter limit of Q3 in its sharpest form.
   `STATE_ROLLBACK` (the freshness flag reads false after such a refusal: the op did not apply). A consequence, encoded in
   the replay tests: once a load has sealed a proven op, the superseded blob is a rollback for the rest of the load, even
   at the same seq. `FREEZE` is the one op that checks no mark — the emergency stop is accepted on any blob — and still
-  raises it. Across a restart both marks are 0; that is the boot-arm's job (§4b) and the counter's (§4c).
+  raises it. Across a restart both marks are 0; that is the boot-arm's job (§4b). The counter (§4c) was meant to do the same
+  without the owner and does not: it proves a value, not a blob (issue #63).
 - **Detection is the monitor's, and the chain is the ground truth.** A host that forks blobs will
   also withhold receipts, so receipt forwarding is a convenience, not detection. The owner's
   monitor (R4 spec) watches the wallet's UTXOs on-chain (it has the xpub) and alarms on **any spend
@@ -141,8 +142,8 @@ no-monotonic-counter limit of Q3 in its sharpest form.
 - **The bound, stated.** Until detection: k forked transactions at the same seq, each within the
   per-transaction caps and each charged against the same base window — k × the remaining window
   budget, amplified by detection latency. `freshness.required` **detects** this through the monitor;
-  it does not prevent it. Prevention needs a monotonic counter SGX1 does not have; a counter
-  service or an external anchor on T2 is a later REQ.
+  it does not prevent it. Prevention needs hardware state SGX1 does not have — and, as issue #63
+  showed, more than a monotonic counter: a value that names the one child chosen (REQ-r18).
 
 ## 4c. The TPM counter — freshness without the owner (R9, merged 2026-11-10; on the project's T2 node, its vTPM, since 2026-11-18)
 
@@ -166,7 +167,8 @@ and every child sealed from one parent expects the same value, parent + 1. Root 
 parent blob, restarting between them with the counter untouched (the parent stays fresh, and its proof arms each load),
 increment once, and sign all k — each within the per-transaction caps, all charged against the parent's one window.
 Until the fix, the per-window caps are **not enforced against root** on a TPM-bound wallet: the loss bound is the hot
-float, as without a counter; what remains is the per-transaction caps, the destination classes and the monitor's
+float, as on an `AUTO_ARM` build (the pause build without a counter keeps §4b's residual: there every extra lineage
+costs a start the owner approves); what remains is the per-transaction caps, the destination classes and the monitor's
 detection (§4a). This document said "the bound holds against root inside the VM" until that date; it did not. **R13 (F-2026-12-02-02, the auditor's PoC):**
 once a load has verified a proof of an anchored lineage, a blob WITHOUT an anchor is refused `TPM_REQUIRED` like a
 missing proof (rule 4) and `INSTALL` refuses `INSTALL_AFTER_ANCHOR` (rule 3; and `STATE_ROLLBACK` when the operation

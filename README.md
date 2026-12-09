@@ -122,7 +122,7 @@ on a cheap SGX1 box or on Azure DCsv3 with a YubiKey: the two worked setups in [
 |---|---|---|
 | The admin login is stolen (the November 2026 attack) | the whole wallet is swept | at most the current window's budget; the merchant freezes |
 | A malicious plugin, or code execution inside the BTCPay container | same | same: the plugin can only *ask* the enclave |
-| Root on the server | same | **T2:** the seed stays out of reach; a rollback needs a restart, and the restarted enclave signs nothing until it is armed again. **T1:** no better than today |
+| Root on the server | same | **T2:** the seed stays out of reach; a rollback needs a restart, and the restarted enclave signs nothing until it is armed again — by the owner; on a wallet bound to a TPM the counter arms it, and until [#63](https://github.com/postcryptum-research/tee-signer/issues/63) is fixed root can take the hot wallet's balance there. **T1:** no better than today |
 | The owner's device is stolen | — | a loosening waits the timelock; the recovery key cancels it |
 | The server dies, the disk is lost | the seed is in a backup, or gone | the recovery blob restores into any BIP84 wallet |
 

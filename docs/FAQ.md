@@ -250,15 +250,14 @@ docker exec tee-btcpay-tee-signer-1 signerd submit --state-dir /var/lib/signerd 
 
 Payouts resume. A reboot at night is a pause until your morning, never a loss.
 
-*With a TPM in front of the enclave (R9; built and tested, waiting for a server that has one — the
-project's node does not yet):* a physical TPM on your own server, or the virtual TPM of a
+*With a TPM in front of the enclave (R9; the project's node has run on its virtual TPM since 2026-11-18):* a physical TPM on your own server, or the virtual TPM of a
 Trusted-Launch VM. The enclave checks the TPM's counter against the value it sealed last and arms
 itself when they agree, so a restart no longer waits for you; the pause above stays the fallback
 whenever the counter disagrees. Against root inside the server the counter cannot be turned back,
 so an old state is refused. **Known gap (issue #63, open since 2026-12-09):** root can still get around the
 per-window limit without turning anything back, by having several payouts approved from the same saved state
-before the counter moves; until the fix, treat the hot wallet's balance as what root can take, with or without a
-TPM. The per-payment limits and the allowed destinations still apply to every payment.
+before the counter moves; until the fix, treat the hot wallet's balance as what root can take from a wallet bound to a TPM.
+Without a TPM the pause above still stands. The per-payment limits and the allowed destinations still apply to every payment.
 Against the cloud provider, who owns a virtual TPM, the protection is the same as without one. How to
 set it up: ["How do I put a TPM in front of the signer?"](#how-do-i-put-a-tpm-in-front-of-the-signer-r9)
 below.
@@ -396,7 +395,7 @@ transaction and 0.05 BTC per window of 144 blocks.
    window's budget per start you approve after a rollback you did not notice — `arm` refuses when
    the enclave remembers fewer operations than you last saw, unless you override it in writing.
    *Pause build only: an `AUTO_ARM` build forfeits this, and the loss bound against root reverts
-   to the hot-wallet float.* Keep the float small anyway: move what you do not need to cold storage
+   to the hot-wallet float.* **On a wallet bound to a TPM this does not hold today (issue #63): there the counter arms the restart instead of you, and root can get several payouts approved from one saved state; until the fix, such a wallet stands where an `AUTO_ARM` build stands.** Keep the float small anyway: move what you do not need to cold storage
    (a trusted destination; the sweep is a payout you or a script create in BTCPay).
 4. **Your laptop stolen or controlled.** Routine payouts need no laptop, so nothing changes
    there. With your owner key in hand — the keyfile and its passphrase, or the YubiKey and its PIN
@@ -421,7 +420,7 @@ window's budget, not the wallet. A thief with your *owner* key can change nothin
 mandate's timelock runs out; the timelock is yours to set (`timelockBlocks`: a day, a week —
 longer than your longest absence), and the recovery key cancels. Against root on the server: a
 rollback needs a restart, and a restarted enclave signs nothing until you approve that start with
-your key — at 3 a.m. it simply waits (scenario 3; pause build only, `AUTO_ARM` forfeits it).
+your key — at 3 a.m. it simply waits (scenario 3; pause build only, `AUTO_ARM` forfeits it). **On a wallet bound to a TPM this does not hold today (issue #63): there the counter arms the restart instead of you, and root can get several payouts approved from one saved state; until the fix, such a wallet stands where an `AUTO_ARM` build stands.**
 
 ### What exactly does the enclave refuse?
 
@@ -572,6 +571,10 @@ run the same command.
 
 
 ### How do I put a TPM in front of the signer (R9)?
+
+**Read first (issue #63, open since 2026-12-09):** until it is fixed, binding a wallet to a TPM gives up the pause at
+restart and gets no per-window bound against root in return. A wallet is born bound when `tpm-setup` runs before its
+`init`.
 
 You need a TPM 2.0 the signer's machine can reach as `/dev/tpmrm0`: a physical one on your own server,
 or the virtual TPM of a cloud VM with Trusted Launch (on Azure this is a property of the VM, switched
