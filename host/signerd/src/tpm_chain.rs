@@ -94,8 +94,11 @@ pub struct ChainIndex {
     handle: u32,
     policy: [u8; 32],
     value: Option<[u8; 32]>,
-    /// Live policy sessions: (id, nonceTPM). A session authorises one command and is gone.
+    /// Live policy sessions: (id, nonceTPM). A session authorises one command and is gone. (The break-tests' half
+    /// of the model: the `software` transport holds its one session itself.)
+    #[cfg_attr(not(test), allow(dead_code))] // read by the model's tests only
     sessions: Vec<(u32, [u8; 32])>,
+    #[cfg_attr(not(test), allow(dead_code))] // read by the model's tests only
     next_session: u32,
 }
 
@@ -106,6 +109,7 @@ impl ChainIndex {
     }
     /// `TPM2_NV_UndefineSpace` then `TPM2_NV_DefineSpace`: the value is gone, the sessions are not (they belong to
     /// the TPM, not to the index) — which is why an unspent authorisation survives (probe 2, row 9).
+    #[cfg(test)]
     pub fn recreate(&mut self, policy: [u8; 32]) {
         self.policy = policy;
         self.value = None;
@@ -116,9 +120,6 @@ impl ChainIndex {
     pub fn value(&self) -> Option<[u8; 32]> {
         self.value
     }
-    pub fn handle(&self) -> u32 {
-        self.handle
-    }
     pub fn policy(&self) -> [u8; 32] {
         self.policy
     }
@@ -127,6 +128,7 @@ impl ChainIndex {
         ChainIndex { handle, policy, value, sessions: Vec::new(), next_session: 1 }
     }
     /// `TPM2_StartAuthSession` (policy): a fresh nonceTPM.
+    #[cfg(test)]
     pub fn start_session(&mut self) -> Result<(u32, [u8; 32])> {
         use rand::RngCore;
         let mut nonce = [0u8; 32];
@@ -139,6 +141,7 @@ impl ChainIndex {
     /// `TPM2_PolicySigned` + `TPM2_NV_Extend` in session `id`: `key` must be the key the policy names, `sig`
     /// (raw r ‖ s) its signature over this session's nonce and this very command. A command that succeeds consumes
     /// the session; a refused one leaves it as it was (a TPM renews the nonce only on success).
+    #[cfg(test)]
     pub fn extend(&mut self, id: u32, key: &[u8; 65], sig: &[u8; 64], data: &[u8]) -> Result<[u8; 32]> {
         let at =
             self.sessions.iter().position(|(i, _)| *i == id).ok_or_else(|| anyhow!("TPM_RC_VALUE: no such session"))?;

@@ -1877,6 +1877,114 @@ mod persist_tests {
     }
 }
 
+#[cfg(all(test, feature = "nosgx"))]
+mod chain_tests {
+    //! REQ-r18 (issue #63), the host's half: the index is defined at `INIT` from the key the card names, the first
+    //! extend is spent by the persist of the keys-only blob, and a write that the extend did not follow is a failed
+    //! persist. The in-process enclave is one per test binary: these tests take turns.
+    use super::*;
+    use std::sync::Mutex;
+
+    static ENCLAVE: Mutex<()> = Mutex::new(());
+
+    fn pk(sk: &p256::ecdsa::SigningKey) -> [u8; 65] {
+        let mut pk = [0u8; 65];
+        pk.copy_from_slice(sk.verifying_key().to_encoded_point(false).as_bytes());
+        pk
+    }
+
+    /// A daemon over a new software TPM file, and the response of an `INIT` born with a chain — nothing persisted,
+    /// the index not yet defined.
+    fn init(tag: &str) -> (Daemon, PathBuf, proto::InitResponse) {
+        let scratch = std::env::temp_dir().join(format!("tee-signer-signerd-test-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).unwrap();
+        let tpm_file = scratch.join("tpm.json");
+        let mut t = tpm::SoftwareTpm::open(&tpm_file).unwrap();
+        let info = tpm::TpmTransport::info(&mut t).unwrap();
+        let mut d = Daemon {
+            enclave: Box::new(enclave::InProcess),
+            state_dir: scratch.clone(),
+            sealed: None,
+            token: String::new(),
+            last_witness: None,
+            bitcoind: None,
+            quote_helper: None,
+            tpm: Some(Box::new(t)),
+            persist_error: None,
+        };
+        let genesis = proto::GenesisId {
+            ak_pk: fixed::<65>(&info.ak_pk_hex).unwrap(),
+            nv_name: fixed::<34>(&info.nv_name_hex).unwrap(),
+            chain: info.chain_handle,
+        };
+        assert!(genesis.chain.is_some(), "a new software TPM file names a chain index");
+        let (owner, recovery) = (
+            p256::ecdsa::SigningKey::random(&mut rand::thread_rng()),
+            p256::ecdsa::SigningKey::random(&mut rand::thread_rng()),
+        );
+        let req =
+            proto::InitRequest { network: 3, owner_pk: pk(&owner), recovery_pk: pk(&recovery), genesis: Some(genesis) };
+        let r = d.call_fresh(op::INIT, &req.encode()).unwrap();
+        assert!(r.ok, "{:?}", r.reasons);
+        (d, scratch, proto::InitResponse::decode(&r.payload).unwrap())
+    }
+
+    fn tpm_file(scratch: &Path) -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(scratch.join("tpm.json")).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn init_defines_the_index_and_the_first_persist_extends_it_to_the_birth_value() {
+        let _g = ENCLAVE.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut d, scratch, ir) = init("chain-birth");
+        let (k_pk, v0) = proto::IdentityCard::decode(&ir.card).unwrap().chain_birth.expect("the card names the chain");
+        d.tpm.as_mut().unwrap().chain_define(&k_pk).unwrap();
+        assert!(tpm_file(&scratch)["chain_value_hex"].is_null(), "defined, unwritten");
+        d.persist(ir.sealed.clone()).unwrap();
+        let f = tpm_file(&scratch);
+        assert_eq!(f["chain_value_hex"], hex::encode(v0), "the index stands at the value the card names");
+        assert_eq!(f["counter"], 1, "and the counter at birth + 1");
+        assert!(d.health().0 == StatusCode::OK);
+        // the handle is never taken over
+        let e = d.tpm.as_mut().unwrap().chain_define(&k_pk).unwrap_err().to_string();
+        assert!(e.contains("REFUSED"), "{e}");
+        // the authorisation was taken once: nothing is left to extend with
+        assert!(!d.call(op::CHAIN_AUTH, &[]).unwrap().ok);
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    /// The stop between the write and the extend, as the daemon sees it: the session the enclave signed for is
+    /// gone (here: replaced by a newer one), so the TPM refuses the extend. The blob is on disk one step ahead of
+    /// the index — a failed persist, 503, signing refused — and the counter is not moved past it.
+    #[test]
+    fn a_write_the_extend_did_not_follow_is_a_failed_persist() {
+        let _g = ENCLAVE.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut d, scratch, ir) = init("chain-stop");
+        let (k_pk, _) = proto::IdentityCard::decode(&ir.card).unwrap().chain_birth.unwrap();
+        d.tpm.as_mut().unwrap().chain_define(&k_pk).unwrap();
+        d.tpm.as_mut().unwrap().chain_session().unwrap();
+        let e = d.persist(ir.sealed.clone()).unwrap_err().to_string();
+        assert!(e.contains("chain index could not be extended") && e.contains("anchor"), "{e}");
+        assert_eq!(d.health().0, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(d.signing_blocked().is_some());
+        let f = tpm_file(&scratch);
+        assert!(f["chain_value_hex"].is_null() && f["counter"] == 0, "neither object moved: {f}");
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    /// The other stop: no index at the handle (never defined, or deleted by root). Same outcome.
+    #[test]
+    fn a_missing_index_is_a_failed_persist() {
+        let _g = ENCLAVE.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut d, scratch, ir) = init("chain-missing");
+        let e = d.persist(ir.sealed.clone()).unwrap_err().to_string();
+        assert!(e.contains("chain index could not be extended"), "{e}");
+        assert_eq!(tpm_file(&scratch)["counter"], 0);
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+}
+
 #[cfg(test)]
 mod tpm_info_file_tests {
     //! `init --tpm-info-file` reads the file `tpm-info --out` writes (the answer under "response") and the bare answer.
