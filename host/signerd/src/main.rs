@@ -202,6 +202,11 @@ enum Cmd {
         /// NV index for the counter, hex: `0x01......` — mandatory, must be free.
         #[arg(long, value_parser = parse_tpm_handle)]
         nv_index: u32,
+        /// REQ-r18: the NV index the chain will live at, hex: `0x01......` — must be free. Nothing is created
+        /// there now (the daemon defines it at init, from the enclave's key); it is checked and goes into the
+        /// `SIGNERD_TPM` line this command prints.
+        #[arg(long, value_parser = parse_tpm_handle)]
+        chain_index: Option<u32>,
         /// Plain (non-hybrid) counter: every increment writes NV. Default is a hybrid
         /// (`TPMA_NV_ORDERLY`) index, the design's allocation default (RESP-r9 Q1); a virtual TPM has
         /// no flash to save and may prefer `--no-orderly` (no forward jump after a hard reset).
@@ -223,6 +228,11 @@ enum Cmd {
         ak_handle: u32,
         #[arg(long, value_parser = parse_tpm_handle)]
         nv_index: u32,
+        /// REQ-r18: also remove the chain index at this handle. It is removed only if `--setup-file` is a
+        /// `tpm-info` taken after init that records its Name. A wallet whose chain index is removed does not open
+        /// on this server again (recovery from the seed).
+        #[arg(long, value_parser = parse_tpm_handle)]
+        chain_index: Option<u32>,
         /// The file `tpm-setup --out` wrote (or a later `tpm-info` of the same objects).
         #[arg(long)]
         setup_file: PathBuf,
@@ -991,6 +1001,23 @@ async fn h_init(
     if genesis.is_some() && d.tpm.is_none() {
         return err(StatusCode::BAD_REQUEST, "genesis anchor given but no TPM transport (SIGNERD_TPM unset)", vec![]);
     }
+    // REQ-r18: a wallet with a chain is born on a free chain handle. An index already there belongs to an earlier
+    // wallet of this server (its policy names that wallet's key): a new INIT is another wallet and needs another
+    // handle — nothing is ever undefined for it.
+    if genesis.as_ref().is_some_and(|g| g.chain.is_some()) {
+        match d.tpm.as_mut().map(|t| t.info()) {
+            Some(Ok(i)) if i.chain_name_hex.is_none() => {}
+            Some(Ok(_)) => {
+                return err(
+                    StatusCode::CONFLICT,
+                    "the chain index named in SIGNERD_TPM is already defined: it is an earlier wallet's; a new wallet needs a free handle",
+                    vec![],
+                )
+            }
+            Some(Err(e)) => return err(StatusCode::INTERNAL_SERVER_ERROR, format!("tpm info: {e:#}"), vec![]),
+            None => {}
+        }
+    }
     // R14: INIT with a genesis anchor is proven like every Fresh op (nonce → certify → deposit → call); without one
     // the call is plain. Persisting the keys-only blob increments the counter as for every write.
     let init_req = proto::InitRequest { network: req.network, owner_pk, recovery_pk, genesis: genesis.clone() };
@@ -1607,7 +1634,7 @@ async fn main() -> Result<()> {
         Cmd::TpmCertifyAk { tcti, ak_handle, nv_index, platform_ak, platform_ak_cert_nv, nonce, nonce_file, out } => {
             let n = value_or_file(nonce, nonce_file, "--nonce or --nonce-file")?;
             let n = <[u8; 32]>::try_from(hex::decode(&n)?.as_slice()).map_err(|_| anyhow!("nonce: 32 bytes hex"))?;
-            let spec = tpm_tss::TssSpec { tcti: tcti.clone(), ak: *ak_handle, nv: *nv_index };
+            let spec = tpm_tss::TssSpec { tcti: tcti.clone(), ak: *ak_handle, nv: *nv_index, chain: None };
             spec.check_ranges()?;
             let ev = tpm_tss::certify_ak(&spec, *platform_ak, *platform_ak_cert_nv, &n)?;
             std::fs::write(out, serde_json::to_string_pretty(&ev)?)?;
@@ -1615,8 +1642,8 @@ async fn main() -> Result<()> {
             return Ok(());
         }
         #[cfg(feature = "tss")]
-        Cmd::TpmSetup { tcti, ak_handle, nv_index, no_orderly, out } => {
-            let spec = tpm_tss::TssSpec { tcti: tcti.clone(), ak: *ak_handle, nv: *nv_index };
+        Cmd::TpmSetup { tcti, ak_handle, nv_index, chain_index, no_orderly, out } => {
+            let spec = tpm_tss::TssSpec { tcti: tcti.clone(), ak: *ak_handle, nv: *nv_index, chain: *chain_index };
             let info = tpm_tss::setup(&spec, !*no_orderly)?;
             std::fs::write(out, serde_json::to_string_pretty(&info)?)?;
             eprintln!(
@@ -1627,8 +1654,8 @@ async fn main() -> Result<()> {
             return Ok(());
         }
         #[cfg(feature = "tss")]
-        Cmd::TpmTeardown { tcti, ak_handle, nv_index, setup_file } => {
-            let spec = tpm_tss::TssSpec { tcti: tcti.clone(), ak: *ak_handle, nv: *nv_index };
+        Cmd::TpmTeardown { tcti, ak_handle, nv_index, chain_index, setup_file } => {
+            let spec = tpm_tss::TssSpec { tcti: tcti.clone(), ak: *ak_handle, nv: *nv_index, chain: *chain_index };
             for line in tpm_tss::teardown(&spec, setup_file)? {
                 println!("{line}");
             }
@@ -1900,8 +1927,12 @@ mod chain_tests {
         let _ = std::fs::remove_dir_all(&scratch);
         std::fs::create_dir_all(&scratch).unwrap();
         let tpm_file = scratch.join("tpm.json");
-        let mut t = tpm::SoftwareTpm::open(&tpm_file).unwrap();
-        let info = tpm::TpmTransport::info(&mut t).unwrap();
+        let t = tpm::SoftwareTpm::open(&tpm_file).unwrap();
+        init_on(Box::new(t), scratch)
+    }
+
+    fn init_on(mut t: Box<dyn tpm::TpmTransport>, scratch: PathBuf) -> (Daemon, PathBuf, proto::InitResponse) {
+        let info = t.info().unwrap();
         let mut d = Daemon {
             enclave: Box::new(enclave::InProcess),
             state_dir: scratch.clone(),
@@ -1910,7 +1941,7 @@ mod chain_tests {
             last_witness: None,
             bitcoind: None,
             quote_helper: None,
-            tpm: Some(Box::new(t)),
+            tpm: Some(t),
             persist_error: None,
         };
         let genesis = proto::GenesisId {
@@ -1918,7 +1949,7 @@ mod chain_tests {
             nv_name: fixed::<34>(&info.nv_name_hex).unwrap(),
             chain: info.chain_handle,
         };
-        assert!(genesis.chain.is_some(), "a new software TPM file names a chain index");
+        assert!(genesis.chain.is_some(), "the transport names a chain index");
         let (owner, recovery) = (
             p256::ecdsa::SigningKey::random(&mut rand::thread_rng()),
             p256::ecdsa::SigningKey::random(&mut rand::thread_rng()),
@@ -1971,6 +2002,104 @@ mod chain_tests {
         let f = tpm_file(&scratch);
         assert!(f["chain_value_hex"].is_null() && f["counter"] == 0, "neither object moved: {f}");
         let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    /// The same on a REAL TPM through the `tss` transport — run on purpose, on a machine whose TPM has the three
+    /// handles free: `TSS_TEST_AK=0x81…… TSS_TEST_NV=0x01…… TSS_TEST_CHAIN=0x01…… cargo test --features nosgx,tss
+    /// -- --ignored real_tpm`. Creates its own key, counter and chain index and removes exactly those.
+    /// What it shows that the model cannot: a TPM accepts the enclave's signature — so the Names, the policy and
+    /// the command hash the enclave computes are the TPM's own — only in the session it was made for, once.
+    #[cfg(feature = "tss")]
+    #[test]
+    #[ignore = "needs a real TPM and three free handles"]
+    fn real_tpm_the_enclaves_authorisation_is_what_the_tpm_checks() {
+        let _g = ENCLAVE.lock().unwrap_or_else(|e| e.into_inner());
+        let h = |v: &str| tpm_tss::parse_handle(&std::env::var(v).unwrap_or_else(|_| panic!("set {v}")), v).unwrap();
+        let spec = tpm_tss::TssSpec {
+            tcti: std::env::var("TSS_TEST_TCTI").unwrap_or_else(|_| tpm_tss::DEFAULT_TCTI.into()),
+            ak: h("TSS_TEST_AK"),
+            nv: h("TSS_TEST_NV"),
+            chain: Some(h("TSS_TEST_CHAIN")),
+        };
+        let scratch = std::env::temp_dir().join(format!("tee-signer-signerd-test-{}-real-tpm", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).unwrap();
+        tpm_tss::setup(&spec, false).expect("tpm-setup (are the handles free?)");
+        /// Removes what this test created, whatever happens in between: by a record read back from the TPM.
+        struct Teardown(tpm_tss::TssSpec, PathBuf);
+        impl Drop for Teardown {
+            fn drop(&mut self) {
+                let record = self.1.join("tpm-info-after.json");
+                let info = tpm_tss::TssTpm::open(self.0.clone()).and_then(|mut t| tpm::TpmTransport::info(&mut t));
+                match info.map(|i| std::fs::write(&record, serde_json::to_string(&i).unwrap())) {
+                    Ok(_) => match tpm_tss::teardown(&self.0, &record) {
+                        Ok(lines) => eprintln!("teardown: {lines:?}"),
+                        Err(e) => eprintln!("TEARDOWN FAILED — remove by hand ({}): {e:#}", self.0.describe()),
+                    },
+                    Err(e) => eprintln!("TEARDOWN FAILED — remove by hand ({}): {e:#}", self.0.describe()),
+                }
+                let _ = std::fs::remove_dir_all(&self.1);
+            }
+        }
+        let _teardown = Teardown(spec.clone(), scratch.clone());
+
+        let t = tpm_tss::TssTpm::open(spec.clone()).unwrap();
+        let (mut d, _, ir) = init_on(Box::new(t), scratch.clone());
+        let (k_pk, v0) = proto::IdentityCard::decode(&ir.card).unwrap().chain_birth.expect("the card names the chain");
+        let tpm = |d: &mut Daemon| -> tpm::TpmInfo { d.tpm.as_mut().unwrap().info().unwrap() };
+        let before = tpm(&mut d);
+        assert!(before.chain_name_hex.is_none(), "nothing at the chain handle before INIT's define");
+        d.tpm.as_mut().unwrap().chain_define(&k_pk).unwrap();
+        let policy = tpm_chain::policy_signed_digest(&tpm_chain::key_name(&k_pk).unwrap());
+        let handle = spec.chain.unwrap();
+        assert_eq!(
+            tpm(&mut d).chain_name_hex.unwrap(),
+            hex::encode(tpm_chain::chain_name(handle, &policy, false)),
+            "the unwritten Name the TPM reports is the one computed"
+        );
+        let e = d.tpm.as_mut().unwrap().chain_define(&k_pk).unwrap_err().to_string();
+        assert!(e.contains("REFUSED"), "an occupied handle is never taken over: {e}");
+        // the unwritten index gives no attestation
+        assert!(d.tpm.as_mut().unwrap().certify(&[7u8; 32]).unwrap().chain.is_none());
+
+        // the daemon's own path: blob durable → the TPM checks K's signature and extends → increment
+        d.persist(ir.sealed.clone()).expect("the TPM accepted the enclave's first authorisation");
+        let after = tpm(&mut d);
+        assert_eq!(after.chain_name_hex.unwrap(), hex::encode(tpm_chain::chain_name(handle, &policy, true)));
+        assert_eq!(after.counter, before.counter.checked_add(1).unwrap());
+        // both attestations in one proof, and the chain's is of the card's birth value — verified as the enclave does
+        let nonce = [9u8; 32];
+        let proof = d.tpm.as_mut().unwrap().certify(&nonce).unwrap();
+        let (counter, value) = signer_core::tpm_chain::certified_pair(
+            &proof,
+            &fixed::<65>(&after.ak_pk_hex).unwrap(),
+            &fixed::<34>(&after.nv_name_hex).unwrap(),
+            Some((handle, &policy)),
+            &nonce,
+        )
+        .expect("the pair verifies");
+        assert_eq!((counter, value), (after.counter, Some(v0)), "the index stands at the card's birth value");
+
+        // another wallet's first authorisation (another K, taken from an INIT over a software TPM) is refused by
+        // this index in a live session of this TPM, and moves nothing
+        let (mut other, other_scratch, _) = init("real-tpm-other");
+        let foreign = proto::ChainAuth::decode(&other.call(op::CHAIN_AUTH, &[]).unwrap().payload).unwrap();
+        assert_ne!(foreign.k_pk, k_pk);
+        let _ = std::fs::remove_dir_all(&other_scratch);
+        d.tpm.as_mut().unwrap().chain_session().unwrap();
+        let e = d.tpm.as_mut().unwrap().chain_extend(&foreign).unwrap_err().to_string();
+        assert!(e.contains("PolicySigned") || e.contains("NV_Extend"), "the TPM refuses: {e}");
+        let proof = d.tpm.as_mut().unwrap().certify(&nonce).unwrap();
+        let (counter, value) = signer_core::tpm_chain::certified_pair(
+            &proof,
+            &fixed::<65>(&after.ak_pk_hex).unwrap(),
+            &fixed::<34>(&after.nv_name_hex).unwrap(),
+            Some((handle, &policy)),
+            &nonce,
+        )
+        .unwrap();
+        assert_eq!(counter, after.counter);
+        assert_eq!(value, Some(v0), "and the index is where it was");
     }
 
     /// The other stop: no index at the handle (never defined, or deleted by root). Same outcome.

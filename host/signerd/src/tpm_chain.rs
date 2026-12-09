@@ -19,7 +19,7 @@ const ALG_SHA256: u16 = 0x000B;
 /// POLICYWRITE | NT=EXTEND | OWNERREAD | AUTHREAD | NO_DA — written by policy only, never orderly.
 pub const CHAIN_ATTRIBUTES: u32 = 0x0206_0048;
 /// `TPMA_NV_WRITTEN`: set by the first extend, and part of the Name.
-const NV_WRITTEN: u32 = 0x2000_0000;
+pub const NV_WRITTEN: u32 = 0x2000_0000;
 /// A SHA-256 Name: algorithm id ‖ digest.
 pub type Name = [u8; 34];
 
