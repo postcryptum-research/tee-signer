@@ -103,6 +103,9 @@ The sequence that breaks it, found while working out the message format:
   attacker when the chain index is lost: re-provisioned on the same TPM, or the TPM cleared. (A replaced TPM was
   already a recovery before this change: a bound state accepts no `Anchor` that names another attestation key.)
   It gets a row in the failure table when the documents change with the fix.
+  **Accepted by the owner (relayed, 2026-12-10):** the cost is accepted — root reaches the same outcome today by
+  deleting the state file, so the lost index adds no power to root; it is a loss of availability on this server,
+  answered by recovery from the seed.
 
 Condition c2 of `RESP-r18` §5 narrows accordingly: one function signs over the unwritten Name, callable from `INIT`
 only. Break-test 7 becomes: no call but `INIT` returns a signature over the unwritten Name; the sequence above is
