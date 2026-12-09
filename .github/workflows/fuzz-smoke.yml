@@ -29,7 +29,8 @@ jobs:
         run: |
           set -euo pipefail
           cd fuzz
-          # run.sh's load check is for the shared build box; a runner is ours alone and busy from the toolchain build
+          # run.sh lengthens the per-input time limit on a busy shared box; a runner is ours alone, and the smoke
+          # keeps the 10 s limit however busy the toolchain build left it
           export FUZZ_CORES=99
           for t in proto_decode mandate_decode mandate_compare message_decode state_decode tpm_attest receipt_decode encoding_dec bip39 cross_type work_add headers state_ops classify judge dispatch; do
             echo "::group::$t"

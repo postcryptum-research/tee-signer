@@ -74,7 +74,9 @@ that bound (an untrusted length that drives an allocation is itself a V2 DoS fin
 laptop ran out of memory under builds. The box is shared with other projects, so `run.sh` is built not to starve it:
 
 - **before the start** it refuses (exit 3) unless there is memory for every worker (1024 MB each, the
-  `-rss_limit`) plus a 2048 MB reserve, 2048 MB of free disk, and a load average that leaves a core per worker;
+  `-rss_limit`) plus a 2048 MB reserve and 2048 MB of free disk. A busy box is **not** a reason to refuse (the owner, 2026-12-09:
+  lower the priority, do not stay out); when the load is above the core count the per-input time limit is 60 s
+  instead of 10, so that a starved worker is not reported as a timeout;
 - **the build and the run** go under `nice -n 19`, with the idle I/O class where `ionice` exists;
 - **during the run** it looks every 30 s and, if available memory falls under 1024 MB or the disk under its
   floor, stops its own process group and exits 4. It never touches another process.

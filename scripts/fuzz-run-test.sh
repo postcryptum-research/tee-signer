@@ -30,14 +30,12 @@ mem 6144
 expect "exactly the need passes"                      0 "resources: 6144 MB"           -- FUZZ_PREFLIGHT_ONLY=1 "$RUN" bip39 60 4
 : > "$T/meminfo"
 expect "an unreadable memory figure is refused"       3 "cannot read MemAvailable"     -- FUZZ_PREFLIGHT_ONLY=1 "$RUN" bip39 60 4
-mem 8000; load 5.20   # rounded up to 6; 6 + 4 workers > 8 cores
-expect "a busy box is refused"                        3 "REFUSED: load average 6"      -- FUZZ_PREFLIGHT_ONLY=1 "$RUN" bip39 60 4
-load 4.00             # 4 + 4 = 8 cores
-expect "load that leaves a core per worker passes"    0 "load 4 of 8 cores"            -- FUZZ_PREFLIGHT_ONLY=1 "$RUN" bip39 60 4
-load 4.01             # rounded up: 5 + 4 > 8
-expect "a fraction over is rounded up and refused"    3 "REFUSED: load average 5"      -- FUZZ_PREFLIGHT_ONLY=1 "$RUN" bip39 60 4
-load 7.99
-expect "a full box refuses even one worker"           3 "REFUSED: load average 8"      -- FUZZ_PREFLIGHT_ONLY=1 "$RUN" bip39 60 1
+mem 8000; load 8.00   # at the core count: the normal limit
+expect "a box at its core count runs with the 10 s limit"  0 "load 8 of 8 cores, 4 worker(s), timeout 10 s" -- FUZZ_PREFLIGHT_ONLY=1 "$RUN" bip39 60 4
+load 8.01             # rounded up to 9: above the core count
+expect "a busy box is not refused: lowest priority, 60 s"   0 "busy box: load 9 above 8 core(s)"            -- FUZZ_PREFLIGHT_ONLY=1 "$RUN" bip39 60 4
+load 19.60
+expect "a saturated box is not refused either"             0 "timeout 60 s"                                -- FUZZ_PREFLIGHT_ONLY=1 "$RUN" bip39 60 4
 : > "$T/loadavg"
 expect "an empty load reading is refused"             3 "cannot read the load average" -- FUZZ_PREFLIGHT_ONLY=1 "$RUN" bip39 60 1
 echo "n/a 0 0" > "$T/loadavg"
