@@ -66,10 +66,12 @@ instead of skipping the call (`carried_state` now only feeds the trace; the two 
 that assert it); everything a change produces is sent.
 
 Limits (`run.sh`): `-max_len` from the `proto` bound the type lives under, `-malloc_limit_mb` **below**
-that bound (an untrusted length that drives an allocation is itself a V2 DoS finding), `-timeout=10`,
+that bound (an untrusted length that drives an allocation is itself a V2 DoS finding), `-timeout=60` (wall time; why not
+libFuzzer's 10 is below),
 `-rss_limit_mb=1024`. Fuzzing is host-side `std` code and needs no SGX.
 
-**Where runs happen (the owner's rulings of 2026-12-09).** On the dev laptop, or on the build box in this project's
+**Where runs happen (the owner's rulings of 2026-12-09, which replace REQ-r10 §4's "laptop only").** On the dev
+laptop (Linux: the script reads `/proc/meminfo` and uses `setsid`), or on the build box in this project's
 own directory `~/tee-signer-fuzz` (a clone plus the corpus) — never on the node. Fuzzing wants processor cores and
 little memory (a worker is capped at 1024 MB and has peaked under 400 MB); the laptop has idle cores and scarce
 memory, the box the reverse. So the laptop is the usual place for runs, and the product's builds — what ran the
@@ -77,10 +79,12 @@ laptop out of memory — stay on the box. Both machines are shared with other wo
 either:
 
 - **before the start** it refuses (exit 3) unless there is memory for every worker (1024 MB each, the
-  `-rss_limit`) plus a 2048 MB reserve and 2048 MB of free disk. A busy box is **not** a reason to refuse (the owner, 2026-12-09:
-  lower the priority, do not stay out); when the load is above the core count the per-input time limit is 60 s
-  instead of 10, so that a starved worker is not reported as a timeout;
-- **the build and the run** go under `nice -n 19`, with the idle I/O class where `ionice` exists;
+  `-rss_limit`) plus a 2048 MB reserve and 2048 MB of free disk. A busy machine is **not** a reason to refuse (the
+  owner, 2026-12-09: lower the priority, do not stay out);
+- **the build and the run** go under `nice -n 19`, with the idle I/O class where `ionice` exists: almost only the
+  processor time nobody else wants (about 1.4 % of a contended core). A starved worker is slow in wall time, which
+  is what libFuzzer's `-timeout` measures, so the limit is 60 s for every run — nothing is read to pick it. A slow
+  input stays visible as `slow-unit-*` at libFuzzer's own 10 s; only a true hang is reported 50 s later;
 - **during the run** it looks every 30 s and, if available memory falls under 1024 MB or the disk under its
   floor, stops its own process group and exits 4. It never touches another process.
 
@@ -101,9 +105,11 @@ either:
 libFuzzer also writes `artifacts/<target>/slow-unit-*` and `timeout-*`: inputs the target ran for too long on,
 with **no oracle fired**. They do not belong in `findings/` (the replay gate asserts that every file there still
 fires its oracle) nor in `regressions/` (they would make the gate itself slow). Record the observation where it is
-ruled on and delete the files. On record: the six `dispatch-server` slow units / timeouts of the server run of
-2026-11-24 were the unbounded trusted-descriptor scan (`RESP-r10-fuzzing-p2ii-p2iii-impl-2026-11-25.md` §5,
-C-EXT1-3 / C-EXT1-4), resolved by the R11 derivation cap (`POLICY_TOO_EXPENSIVE`, `DERIVATION_CAP` = 128 000) and
+ruled on and delete the files. On record, two different causes: the six `dispatch-server` slow units / timeouts of
+the server run of 2026-11-24 were **wall-clock starvation** — workers at `nice -n 19` on a box at load ≈ 12, each
+input 0.19–0.35 s on replay (`REQ-r10-fuzzing-p2iii-impl-2026-11-24.md` §5, run 3); it is why `run.sh` now uses a
+60 s limit. The two timeouts of the first hour run were the unbounded trusted-descriptor scan
+(`RESP-r10-fuzzing-p2ii-p2iii-impl-2026-11-25.md` §5, C-EXT1-3 / C-EXT1-4), resolved by the R11 derivation cap (`POLICY_TOO_EXPENSIVE`, `DERIVATION_CAP` = 128 000) and
 measured on the T2 node (`deploy/README.md`, 2026-11-25); the artefacts were removed on 2026-12-01 once this entry
 existed. `artifacts/` is gitignored scratch; `scripts/park.sh` reports what is left there.
 

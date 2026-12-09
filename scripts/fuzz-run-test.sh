@@ -10,17 +10,16 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 fail=0
 # written beside and moved over: the watch reads this file once a second and must never see it half-written
 mem() { printf 'MemTotal:       64000000 kB\nMemAvailable:   %d kB\n' "$(( $1 * 1024 ))" > "$T/meminfo.new"; mv "$T/meminfo.new" "$T/meminfo"; }
-load() { echo "$1 0.00 0.00 1/100 1" > "$T/loadavg"; }
 # expect <name> <wanted exit code> <wanted text> -- <env and command>
 expect() {
   local name=$1 want=$2 text=$3; shift 4
   local out rc
-  out=$(env FUZZ_MEMINFO="$T/meminfo" FUZZ_LOADAVG="$T/loadavg" FUZZ_CORES=8 FUZZ_DISK_FLOOR_MB=1 "$@" 2>&1); rc=$?
+  out=$(env FUZZ_MEMINFO="$T/meminfo" FUZZ_DISK_FLOOR_MB=1 "$@" 2>&1); rc=$?
   if [ "$rc" -eq "$want" ] && grep -q -- "$text" <<<"$out"; then echo "ok   $name"
   else echo "FAIL $name: exit $rc (want $want), output: $out"; fail=1; fi
 }
 
-mem 8000; load 0.50
+mem 8000
 expect "enough of everything passes the check"        0 "resources: 8000 MB available" -- FUZZ_PREFLIGHT_ONLY=1 "$RUN" bip39 60 4
 expect "an unknown target is refused"                 2 "unknown target"               -- FUZZ_PREFLIGHT_ONLY=1 "$RUN" nosuch 60 4
 expect "a non-numeric worker count is refused"        2 "jobs must be"                 -- FUZZ_PREFLIGHT_ONLY=1 "$RUN" bip39 60 many
@@ -30,19 +29,11 @@ mem 6144
 expect "exactly the need passes"                      0 "resources: 6144 MB"           -- FUZZ_PREFLIGHT_ONLY=1 "$RUN" bip39 60 4
 : > "$T/meminfo"
 expect "an unreadable memory figure is refused"       3 "cannot read MemAvailable"     -- FUZZ_PREFLIGHT_ONLY=1 "$RUN" bip39 60 4
-mem 8000; load 8.00   # at the core count: the normal limit
-expect "a box at its core count runs with the 10 s limit"  0 "load 8 of 8 cores, 4 worker(s), timeout 10 s" -- FUZZ_PREFLIGHT_ONLY=1 "$RUN" bip39 60 4
-load 8.01             # rounded up to 9: above the core count
-expect "a busy box is not refused: lowest priority, 60 s"   0 "busy box: load 9 above 8 core(s)"            -- FUZZ_PREFLIGHT_ONLY=1 "$RUN" bip39 60 4
-load 19.60
-expect "a saturated box is not refused either"             0 "timeout 60 s"                                -- FUZZ_PREFLIGHT_ONLY=1 "$RUN" bip39 60 4
-: > "$T/loadavg"
-expect "an empty load reading is refused"             3 "cannot read the load average" -- FUZZ_PREFLIGHT_ONLY=1 "$RUN" bip39 60 1
-echo "n/a 0 0" > "$T/loadavg"
-expect "a garbled load reading is refused"            3 "cannot read the load average" -- FUZZ_PREFLIGHT_ONLY=1 "$RUN" bip39 60 1
-rm -f "$T/loadavg"
-expect "a missing load file is refused"               3 "cannot read the load average" -- FUZZ_PREFLIGHT_ONLY=1 "$RUN" bip39 60 1
-load 0.10
+rm -f "$T/meminfo"
+expect "a missing memory file is refused the same way" 3 "REFUSED: cannot read MemAvailable" -- FUZZ_PREFLIGHT_ONLY=1 "$RUN" bip39 60 4
+mem 8000
+expect "the per-input time limit is 60 s, whatever the load" 0 "4 worker(s), timeout 60 s" -- FUZZ_PREFLIGHT_ONLY=1 "$RUN" bip39 60 4
+mem 8000
 expect "too little disk is refused"                   3 "MB free on disk"              -- FUZZ_DISK_FLOOR_MB=999999999 FUZZ_PREFLIGHT_ONLY=1 "$RUN" bip39 60 4
 
 # --- the run never outlives the script, and the watch stops it ---------------------------------------------------
@@ -65,7 +56,7 @@ wait; gone "  ... and leaves no process behind"
 # same way but cannot be sent here: a shell starts its background commands with INT ignored.)
 for sig in HUP TERM; do
   mem 8000
-  env FUZZ_MEMINFO="$T/meminfo" FUZZ_LOADAVG="$T/loadavg" FUZZ_CORES=8 FUZZ_DISK_FLOOR_MB=1 FUZZ_WATCH_SECS=30 \
+  env FUZZ_MEMINFO="$T/meminfo" FUZZ_DISK_FLOOR_MB=1 FUZZ_WATCH_SECS=30 \
       FUZZ_TEST_CMD="sh $T/victim.sh" setsid "$RUN" bip39 60 1 > "$T/sig.out" 2>&1 &
   spid=$!
   for i in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/pid" ] && break; sleep 0.3; done
