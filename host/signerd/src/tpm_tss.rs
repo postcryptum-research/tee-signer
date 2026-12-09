@@ -426,6 +426,8 @@ impl TpmTransport for TssTpm {
             nv_public_hex: hex::encode(nv_public),
             counter: self.esys.nv_read_counter(self.nv)?,
             transport: self.describe(),
+            chain_handle: None,
+            chain_name_hex: None,
         })
     }
     fn certify(&mut self, nonce: &[u8; 32]) -> Result<TpmProof> {

@@ -52,6 +52,12 @@ pub struct TpmInfo {
     pub nv_public_hex: String,
     pub counter: u64,
     pub transport: String,
+    /// REQ-r18: the handle of the chain index this transport is configured with (absent: the counter alone).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain_handle: Option<u32>,
+    /// The chain index's Name as the transport reads it; absent while the index is not defined (before `INIT`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain_name_hex: Option<String>,
 }
 
 /// The two operations the enclave's freshness needs, plus a read for the owner's anchoring.
@@ -65,6 +71,28 @@ pub trait TpmTransport: Send {
     fn certify(&mut self, nonce: &[u8; 32]) -> Result<TpmProof>;
     /// `TPM2_NV_Increment`; returns the new value when the transport knows it.
     fn increment(&mut self) -> Result<u64>;
+
+    // REQ-r18 (issue #63): the chain index. A transport without one answers `None` here and is never asked the rest;
+    // the state is then bound to the counter alone, which the owner's tool accepts only as the owner's stated choice.
+
+    /// The handle of the chain index this transport is configured with. The index itself exists only after `INIT`:
+    /// its policy names a key the enclave derives from the wallet's seed.
+    fn chain_handle(&self) -> Option<u32> {
+        None
+    }
+    /// `TPM2_StartAuthSession` (policy, SHA-256): the session's nonceTPM. A session this transport started before
+    /// and did not spend is dropped: the daemon holds one at a time.
+    fn chain_session(&mut self) -> Result<[u8; 32]> {
+        Err(anyhow!("this TPM transport has no chain index"))
+    }
+    /// `TPM2_NV_DefineSpace` of the chain index with the policy `PolicySigned(k_pk)`. Refuses an occupied handle.
+    fn chain_define(&mut self, _k_pk: &[u8; 65]) -> Result<()> {
+        Err(anyhow!("this TPM transport has no chain index"))
+    }
+    /// `TPM2_PolicySigned` + `TPM2_NV_Extend` in the session of the last `chain_session`.
+    fn chain_extend(&mut self, _auth: &signer_core::proto::ChainAuth) -> Result<()> {
+        Err(anyhow!("this TPM transport has no chain index"))
+    }
 }
 
 /// `SIGNERD_TPM=software:<file>` | `remote:<http://host:port>` | `tss:<tcti>?ak=0x…&nv=0x…` | unset.
@@ -106,10 +134,22 @@ struct SoftFile {
     #[serde(default)]
     nv_public_hex: String,
     counter: u64,
+    /// REQ-r18: the handle the chain index is (to be) defined at. Absent in a file older than the chain: such a
+    /// file stays a counter alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chain_handle: Option<u32>,
+    /// The chain index once defined: its policy and, once written, its value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chain_policy_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chain_value_hex: Option<String>,
 }
 
-/// A P-256 key and a counter in a file. `SIGNERD_TPM_LIE=stale|nonce|sig|index|parse` makes it
-/// lie in one specific way — the negative vectors of `scripts/e2e-local.sh`.
+/// The handle a new software TPM file names for its chain index (any NV handle does: nothing real is behind it).
+const SOFTWARE_CHAIN_HANDLE: u32 = 0x0180_0001;
+
+/// A P-256 key, a counter and (REQ-r18) a chain index in a file. `SIGNERD_TPM_LIE=stale|nonce|sig|index|parse|chain`
+/// makes it lie in one specific way (`chain`: about the chain index's value) — the negative vectors of `scripts/e2e-local.sh`.
 pub struct SoftwareTpm {
     path: PathBuf,
     sk: p256::ecdsa::SigningKey,
@@ -117,6 +157,10 @@ pub struct SoftwareTpm {
     nv_public: Vec<u8>,
     counter: u64,
     lie: Option<String>,
+    chain_handle: Option<u32>,
+    chain: Option<crate::tpm_chain::ChainIndex>,
+    /// The one live policy session: its nonceTPM. In memory only, as in a TPM that lost power.
+    session: Option<[u8; 32]>,
 }
 
 /// A counter index's `TPMS_NV_PUBLIC` as a TPM marshals it: SHA-256 nameAlg, `TPM_NT_COUNTER` with AUTHREAD,
@@ -142,7 +186,32 @@ impl SoftwareTpm {
             let name_v = hex::decode(&f.name_hex)?;
             let name = <[u8; NV_NAME_LEN]>::try_from(name_v.as_slice()).map_err(|_| anyhow!("software tpm name"))?;
             let nv_public = hex::decode(&f.nv_public_hex)?;
-            return Ok(SoftwareTpm { path: path.to_path_buf(), sk, name, nv_public, counter: f.counter, lie });
+            let chain = match (f.chain_handle, f.chain_policy_hex.as_deref()) {
+                (Some(h), Some(p)) => {
+                    let policy = <[u8; 32]>::try_from(hex::decode(p)?.as_slice())
+                        .map_err(|_| anyhow!("software tpm chain policy"))?;
+                    let value = match f.chain_value_hex.as_deref() {
+                        Some(v) => Some(
+                            <[u8; 32]>::try_from(hex::decode(v)?.as_slice())
+                                .map_err(|_| anyhow!("software tpm chain value"))?,
+                        ),
+                        None => None,
+                    };
+                    Some(crate::tpm_chain::ChainIndex::restore(h, policy, value))
+                }
+                _ => None,
+            };
+            return Ok(SoftwareTpm {
+                path: path.to_path_buf(),
+                sk,
+                name,
+                nv_public,
+                counter: f.counter,
+                lie,
+                chain_handle: f.chain_handle,
+                chain,
+                session: None,
+            });
         }
         use rand::RngCore;
         use sha2::Digest;
@@ -155,7 +224,23 @@ impl SoftwareTpm {
         name[0] = 0x00;
         name[1] = 0x0B;
         name[2..].copy_from_slice(&sha2::Sha256::digest(&nv_public));
-        let t = SoftwareTpm { path: path.to_path_buf(), sk, name, nv_public, counter: 0, lie };
+        // `SIGNERD_TPM_SOFTWARE_CHAIN=none`: a new file without a chain index — the counter-only binding, for the
+        // tests of that tier
+        let chain_handle = match std::env::var("SIGNERD_TPM_SOFTWARE_CHAIN").as_deref() {
+            Ok("none") => None,
+            _ => Some(SOFTWARE_CHAIN_HANDLE),
+        };
+        let t = SoftwareTpm {
+            path: path.to_path_buf(),
+            sk,
+            name,
+            nv_public,
+            counter: 0,
+            lie,
+            chain_handle,
+            chain: None,
+            session: None,
+        };
         t.save()?;
         Ok(t)
     }
@@ -165,6 +250,9 @@ impl SoftwareTpm {
             name_hex: hex::encode(self.name),
             nv_public_hex: hex::encode(&self.nv_public),
             counter: self.counter,
+            chain_handle: self.chain_handle,
+            chain_policy_hex: self.chain.as_ref().map(|c| hex::encode(c.policy())),
+            chain_value_hex: self.chain.as_ref().and_then(|c| c.value()).map(hex::encode),
         };
         let tmp = self.path.with_extension("tmp");
         {
@@ -206,10 +294,53 @@ impl TpmTransport for SoftwareTpm {
             nv_public_hex: hex::encode(&self.nv_public),
             counter: self.counter,
             transport: self.describe(),
+            chain_handle: self.chain_handle,
+            chain_name_hex: self.chain.as_ref().map(|c| hex::encode(c.name())),
         })
+    }
+    fn chain_handle(&self) -> Option<u32> {
+        self.chain_handle
+    }
+    fn chain_session(&mut self) -> Result<[u8; 32]> {
+        use rand::RngCore;
+        if self.chain_handle.is_none() {
+            return Err(anyhow!("this software TPM file has no chain index"));
+        }
+        let mut nonce = [0u8; 32];
+        rand::thread_rng().fill_bytes(&mut nonce);
+        self.session = Some(nonce);
+        Ok(nonce)
+    }
+    fn chain_define(&mut self, k_pk: &[u8; 65]) -> Result<()> {
+        let handle = self.chain_handle.ok_or_else(|| anyhow!("this software TPM file has no chain index"))?;
+        if self.chain.is_some() {
+            return Err(anyhow!(
+                "REFUSED: the chain index 0x{handle:08x} is already defined — never undefined for you"
+            ));
+        }
+        let policy = crate::tpm_chain::policy_signed_digest(&crate::tpm_chain::key_name(k_pk)?);
+        self.chain = Some(crate::tpm_chain::ChainIndex::define(handle, policy));
+        self.save()
+    }
+    fn chain_extend(&mut self, auth: &signer_core::proto::ChainAuth) -> Result<()> {
+        let nonce = self.session.ok_or_else(|| anyhow!("no policy session (TPM_RC_VALUE)"))?;
+        let chain = self.chain.as_mut().ok_or_else(|| anyhow!("the chain index is not defined (TPM_RC_HANDLE)"))?;
+        chain.extend_in(&nonce, &auth.k_pk, &auth.sig, &auth.r)?;
+        self.session = None;
+        self.save()
     }
     fn certify(&mut self, nonce: &[u8; 32]) -> Result<TpmProof> {
         let signer_name = [0u8; NV_NAME_LEN];
+        // the chain's attestation rides in the same deposit, over the same nonce — when the index is written (an
+        // unwritten one cannot be attested: TPM_RC_NV_UNINITIALIZED)
+        let chain = self.chain.as_ref().and_then(|c| c.value().map(|v| (c.name(), v))).map(|(name, mut v)| {
+            if self.lie.as_deref() == Some("chain") {
+                v[0] ^= 0xFF;
+            }
+            let attest = signer_core::tpm_attest::build_nv_attest_bytes(&signer_name, nonce, &name, &v);
+            let sig = Self::sign(&self.sk, &attest);
+            (attest, sig)
+        });
         let (mut n, mut name, mut counter, mut sk) = (*nonce, self.name, self.counter, self.sk.clone());
         match self.lie.as_deref() {
             Some("stale") => counter = counter.saturating_sub(1),
@@ -219,13 +350,13 @@ impl TpmTransport for SoftwareTpm {
             Some("parse") => {
                 let attest = build_nv_attest(&signer_name, &n, &name, counter);
                 let sig = Self::sign(&sk, &attest);
-                return Ok(TpmProof { attest: attest[..attest.len().saturating_sub(3)].to_vec(), sig, chain: None });
+                return Ok(TpmProof { attest: attest[..attest.len().saturating_sub(3)].to_vec(), sig, chain });
             }
             _ => {}
         }
         let attest = build_nv_attest(&signer_name, &n, &name, counter);
         let sig = Self::sign(&sk, &attest);
-        Ok(TpmProof { attest, sig, chain: None })
+        Ok(TpmProof { attest, sig, chain })
     }
     fn increment(&mut self) -> Result<u64> {
         self.counter = self.counter.checked_add(1).ok_or_else(|| anyhow!("counter exhausted"))?;

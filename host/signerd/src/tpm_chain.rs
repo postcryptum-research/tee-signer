@@ -116,6 +116,16 @@ impl ChainIndex {
     pub fn value(&self) -> Option<[u8; 32]> {
         self.value
     }
+    pub fn handle(&self) -> u32 {
+        self.handle
+    }
+    pub fn policy(&self) -> [u8; 32] {
+        self.policy
+    }
+    /// The index as a file held it (the `software` transport).
+    pub fn restore(handle: u32, policy: [u8; 32], value: Option<[u8; 32]>) -> Self {
+        ChainIndex { handle, policy, value, sessions: Vec::new(), next_session: 1 }
+    }
     /// `TPM2_StartAuthSession` (policy): a fresh nonceTPM.
     pub fn start_session(&mut self) -> Result<(u32, [u8; 32])> {
         use rand::RngCore;
@@ -127,19 +137,26 @@ impl ChainIndex {
         Ok((id, nonce))
     }
     /// `TPM2_PolicySigned` + `TPM2_NV_Extend` in session `id`: `key` must be the key the policy names, `sig`
-    /// (raw r ‖ s) its signature over this session's nonce and this very command. The session is consumed whether
-    /// the command succeeds or not.
+    /// (raw r ‖ s) its signature over this session's nonce and this very command. A command that succeeds consumes
+    /// the session; a refused one leaves it as it was (a TPM renews the nonce only on success).
     pub fn extend(&mut self, id: u32, key: &[u8; 65], sig: &[u8; 64], data: &[u8]) -> Result<[u8; 32]> {
         let at =
             self.sessions.iter().position(|(i, _)| *i == id).ok_or_else(|| anyhow!("TPM_RC_VALUE: no such session"))?;
-        let (_, nonce) = self.sessions.swap_remove(at);
+        let nonce = self.sessions[at].1;
+        let new = self.extend_in(&nonce, key, sig, data)?;
+        self.sessions.swap_remove(at);
+        Ok(new)
+    }
+    /// The same two commands in a session the caller holds (the `software` transport keeps its one session itself:
+    /// a session belongs to the TPM, and exists before the index does).
+    pub fn extend_in(&mut self, nonce: &[u8; 32], key: &[u8; 65], sig: &[u8; 64], data: &[u8]) -> Result<[u8; 32]> {
         if policy_signed_digest(&key_name(key)?) != self.policy {
             bail!("TPM_RC_POLICY_FAIL: the key is not the one the index's policy names");
         }
         let cphash = nv_extend_cphash(&self.name(), data)?;
         let vk = p256::ecdsa::VerifyingKey::from_sec1_bytes(key).map_err(|_| anyhow!("TPM_RC_KEY"))?;
         let s = p256::ecdsa::Signature::from_slice(sig).map_err(|_| anyhow!("TPM_RC_SIGNATURE"))?;
-        vk.verify_prehash(&sha(&[&to_sign(&nonce, &cphash)]), &s)
+        vk.verify_prehash(&sha(&[&to_sign(nonce, &cphash)]), &s)
             .map_err(|_| anyhow!("TPM_RC_SIGNATURE: not K's signature over this session and this command"))?;
         let new = sha(&[&self.value.unwrap_or([0u8; 32]), data]);
         self.value = Some(new);

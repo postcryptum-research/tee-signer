@@ -15,8 +15,6 @@
 mod enclave;
 mod replay;
 mod tpm;
-// REQ-r18: the model is used by its tests until the transports are wired to it (the enclave side waits for its pass)
-#[cfg_attr(not(test), allow(dead_code))]
 mod tpm_chain;
 #[cfg(feature = "tss")]
 mod tpm_tss;
@@ -358,6 +356,21 @@ impl Daemon {
         // durable (seal → persist → increment). A failure here leaves blob = N+1, counter = N: the
         // next call is STATE_STALE until the owner anchors — a pause, never a loss.
         if let Some(t) = self.tpm.as_mut() {
+            // REQ-r18: a state with a chain was sealed with ONE authorisation — the extend that takes the index
+            // to the value this blob expects. Blob durable → extend → increment. The authorisation is taken from
+            // the enclave once and lives in this process only: a stop between the write and the extend leaves the
+            // blob one step ahead of the index, STATE_STALE until the owner anchors — a pause, never a loss.
+            if t.chain_handle().is_some() {
+                let r = self.enclave.call(op::CHAIN_AUTH, &[])?;
+                if r.ok {
+                    let auth = proto::ChainAuth::decode(&r.payload).map_err(|_| anyhow!("chain authorisation"))?;
+                    if let Err(e) = t.chain_extend(&auth) {
+                        error!("tpm chain extend failed after persist: {e}");
+                        return Err(anyhow!("the state was written but the TPM chain index could not be extended ({e:#}): the enclave refuses STATE_STALE until the owner anchors (owner-cli anchor)"));
+                    }
+                    tracing::debug!("tpm chain index extended");
+                }
+            }
             // F6 (re-audit of 2026-12-06): this is a failed persist, not a log line — the caller gets the error,
             // `/healthz` is 503 and signing is refused until a state write succeeds, which here is the owner's anchor
             match t.increment() {
@@ -382,6 +395,16 @@ impl Daemon {
     /// then refuses TPM_REQUIRED, which is the honest answer).
     fn call_fresh(&mut self, op_code: u32, input: &[u8]) -> Result<Response> {
         if let Some(t) = self.tpm.as_mut() {
+            // REQ-r18: the call may seal, and a seal of a state with a chain signs one extend for one policy
+            // session — so a session is started and its nonce deposited before every such call (the enclave keeps
+            // it for that one call).
+            if t.chain_handle().is_some() {
+                let session = t.chain_session()?;
+                let r = self.enclave.call(op::CHAIN_NONCE, &session)?;
+                if !r.ok {
+                    return Ok(r);
+                }
+            }
             let r = self.enclave.call(op::TPM_NONCE, &[])?;
             if !r.ok {
                 return Ok(r);
@@ -956,7 +979,11 @@ async fn h_init(
     let genesis = match (&req.genesis_ak_pk_hex, &req.genesis_nv_name_hex) {
         (None, None) => None,
         (Some(a), Some(n)) => match (fixed::<65>(a), fixed::<34>(n)) {
-            (Ok(ak_pk), Ok(nv_name)) => Some(proto::GenesisId { ak_pk, nv_name, chain: None }),
+            // REQ-r18: a transport with a chain index gives the wallet a chain from birth; one without leaves it on
+            // the counter alone, which the owner's tool takes only as the owner's stated choice
+            (Ok(ak_pk), Ok(nv_name)) => {
+                Some(proto::GenesisId { ak_pk, nv_name, chain: d.tpm.as_ref().and_then(|t| t.chain_handle()) })
+            }
             _ => return err(StatusCode::BAD_REQUEST, "genesis: a 65-byte AK and a 34-byte Name, hex", vec![]),
         },
         _ => return err(StatusCode::BAD_REQUEST, "genesis: both the AK and the Name, or neither", vec![]),
@@ -982,6 +1009,21 @@ async fn h_init(
     let Ok(ir) = proto::InitResponse::decode(&r.payload) else {
         return err(StatusCode::INTERNAL_SERVER_ERROR, "init decode", vec![]);
     };
+    // REQ-r18: a wallet born with a chain names the key of its index on its card. The index is defined now — its
+    // policy is that key — and the persist below spends INIT's one authorisation on its first extend.
+    if let Some((k_pk, _)) = proto::IdentityCard::decode(&ir.card).ok().and_then(|c| c.chain_birth) {
+        let defined = match d.tpm.as_mut() {
+            Some(t) => t.chain_define(&k_pk),
+            None => Err(anyhow!("no TPM transport")),
+        };
+        if let Err(e) = defined {
+            return err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("the chain index could not be defined ({e:#}); nothing was written — free the handle and run init again"),
+                vec![],
+            );
+        }
+    }
     if let Err(e) = d.persist(ir.sealed.clone()) {
         return err(StatusCode::INTERNAL_SERVER_ERROR, format!("persist: {e}"), vec![]);
     }
