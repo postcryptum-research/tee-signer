@@ -5,9 +5,8 @@ auditor and reported to the owner (his word, 2026-12-09). No `core/` or `enclave
 finding is issue #63 (HIGH); the documentation changes with the fix (the owner, 2026-12-09); the reproducer is #65
 (`finding_issue_63_fan_out_from_one_blob_at_one_counter_value`, green while the defect is present).
 
-**Answered 2026-12-09:** `RESP-r18-tpm-fanout-options-2026-12-09.md` — direction approved (option 5), not yet a
-DESIGN-PASS; K derived from the seed; the delete-and-re-create probe to be repeated on a second TPM implementation;
-the signing key in the enclave is for the owner to ratify.
+**Answered 2026-12-09:** `RESP-r18-tpm-fanout-options-2026-12-09.md` — **DESIGN-PASS for option 5**; K derived from
+the seed; §5's break-tests are the evidence for the IMPL-PASS.
 
 **What is asked.** The owner asked for the options set against each other. The dev chooses option 5 and asks the
 auditor to rule on it as the design; options 1–4 are recorded with the reason each is not the proposal.
@@ -122,7 +121,7 @@ key is still trust-on-first-use at anchor.
   a question for the implementation REQ.
 - **A new wallet.** The state gains K and a 32-byte expectation; the measurement changes.
 
-## 5. Break-tests before a DESIGN-PASS
+## 5. Break-tests (the evidence for the IMPL-PASS)
 
 On the physical TPM, with the enclave in host simulation driving a real index through `signerd`'s `tss` transport:
 

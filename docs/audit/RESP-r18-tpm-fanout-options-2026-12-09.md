@@ -1,12 +1,13 @@
-# RESP-r18 — the finding of issue #63 and the design direction of REQ-r18 — the auditor's rulings, as relayed
+# RESP-r18 — DESIGN-PASS for option 5: the finding of issue #63 and REQ-r18 — the auditor's rulings, as relayed
 
 **Date:** 2026-12-09
 **Auditor:** security-audit-playbook (standing auditor)
 **REQ:** `docs/audit/REQ-r18-tpm-fanout-options-2026-12-09.md`
-**Verdict:** the finding is confirmed, **HIGH**. **Design direction approved: option 5. This is not a DESIGN-PASS.**
-No `core/` or `enclave/` code before one.
+**Verdict:** the finding is confirmed, **HIGH**. **DESIGN-PASS for option 5** (fourth message, after the second TPM
+implementation). The enclave code may be written on a branch; it merges only after an IMPL-PASS at the delivered
+commit.
 
-**How this file came to be.** The auditor answered in three session messages on 2026-12-09; the dev records them
+**How this file came to be.** The auditor answered in four session messages on 2026-12-09; the dev records them
 here in substance, relayed, so that the ruling the issue and the documentation cite can be opened. The auditor read
 the code, the documents and the probe scripts himself; he did not run the reproducer (no Rust build in his session).
 
@@ -55,15 +56,32 @@ unattended restart is kept.
    loss-and-re-anchor story.
 3. **Probe 2 on one TPM is not enough.** The delete, re-create and replay result is to be corroborated on a second
    implementation (swtpm), and the node's virtual TPM is confirmed at deploy, with the owner's go.
-4. **P-256 signing in the enclave is acceptable under hard rule 6, and the ratification is the owner's.** The rule
+4. **P-256 signing in the enclave is acceptable under hard rule 6.** It is part of the choice of option 5, which the
+   dev and the co-author make and report to the owner for his agreement or disagreement; it is not a condition the
+   auditor waits on (his adjustment after the owner's ruling on who chooses). The rule
    is a preference; the invariant of #63 cannot be met by verifying alone; option 5 builds the least. Conditions for
    the implementation request: constant-time, deterministic (RFC 6979) ECDSA; K used for nothing else; the signed
    structure fixed so that no signature of K is valid as a Bitcoin sighash or as a card or identity signature.
 
-## 4. Before a DESIGN-PASS
+## 4. The pass and what it rests on (fourth message)
 
-The break-tests of REQ-r18 §5, with the enclave in host simulation through the `tss` transport against a real index:
-the eight siblings give exactly one signature and seven `STATE_STALE`; a withheld extend gives none; delete and
-re-create under the same policy opens nothing; under another policy, `TPM_INDEX`; the two crash cases sign once. The
-delete-and-re-create result repeated on swtpm. The owner's ratification of the signing key in the enclave. At deploy:
-the node's virtual TPM, with the owner's go.
+**DESIGN-PASS, granted for option 5.** It rests on the design, both probes and the answers of §3: none of them
+needs enclave code, so hard rule 1 is kept. The auditor declined to rule a design pass on a branch that already holds
+the enclave code; the gate is split:
+
+- **Now:** the design is sound and the TPM primitives behave as it needs, on two implementations. Answer 3 is
+  satisfied: swtpm repeated the rows that carry condition (d). The row not repeated there (another policy gives
+  another Name) follows from the definition of the Name and is confirmed on the physical TPM; it is to be completed
+  on swtpm at the implementation stage, for the record.
+- **IMPL-PASS, at the delivered commit, before merge:** the break-tests of REQ-r18 §5 are its evidence, with the
+  enclave in host simulation through the `tss` transport against a real index: the eight siblings give exactly one
+  signature and seven `STATE_STALE`; a withheld extend gives none; delete and re-create under the same policy opens
+  nothing; under another policy, `TPM_INDEX`; the two crash cases sign once; the marked assertions of #65 turn
+  around.
+- **Deploy gate:** the node's virtual TPM defines the index and certifies it, with the owner's direct go. Option 4
+  is the fallback for that tier.
+
+**Conditions carried to the IMPL-PASS:** K = HKDF of the seed under a versioned, domain-separated label, in measured
+code, no measurement mixed in; K used for nothing else; constant-time, deterministic (RFC 6979) ECDSA; the signed
+structure fixed so that no signature of K is valid as a Bitcoin sighash or as a card or identity signature. The
+node's migration to `v0.1.0` stays on hold until the IMPL-PASS and the owner's go.
