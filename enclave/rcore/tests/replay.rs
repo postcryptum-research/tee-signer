@@ -2456,6 +2456,11 @@ fn reaudit_1206_f1_a_judgement_does_not_survive_a_change_of_policy() {
 ///
 /// This test RECORDS THE DEFECT: it passes while the defect is present. The fix (a design request to the auditor)
 /// turns the marked assertions around: of the siblings exactly one may sign, the others `STATE_STALE`.
+/// **After REQ-r18 (the fix of #63):** this wallet is bound by an `Anchor` to the counter ALONE — the binding
+/// without a chain index, which exists only as the owner's stated choice (REQ-r18a §3b). For that binding the
+/// sequence below still holds, and this test keeps recording it: the counter stops a rollback, not a fan-out. The
+/// turn-around the comments below announce is `r18_of_eight_siblings_one_signs`, on a wallet born with a chain:
+/// one sibling signs, seven are `STATE_STALE`.
 #[test]
 fn finding_issue_63_fan_out_from_one_blob_at_one_counter_value() {
     let _guard = SESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -2801,7 +2806,7 @@ fn r18_of_eight_siblings_one_signs() {
     // break-test 1 — root spends sibling 3's authorisation: that sibling, and no other, opens and signs
     assert!(tpm.chain.extend(&children[3].1.clone(), &children[3].2.clone()));
     let mut signed = Vec::new();
-    let mut try_all = |tpm: &Tpm2, signed: &mut Vec<usize>| {
+    let try_all = |tpm: &Tpm2, signed: &mut Vec<usize>| {
         for (i, (child, _, _)) in children.iter().enumerate() {
             call(op::TEST_RESET_SESSION, &[]);
             let r = tpm.fresh(op::SIGN, &with(child, &payout(u32::try_from(i).unwrap())));
