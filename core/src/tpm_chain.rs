@@ -8,6 +8,10 @@
 //! Here: K from the seed, the Names and hashes the TPM computes (TPM 2.0 Part 1 §16, Part 3 §23.3 and §31.8), the
 //! signature, and the reader of a certify proof over the index. Bytes in, verdict out; fixed-size buffers, no
 //! allocation, no arithmetic. The values are checked against a physical TPM's in the tests.
+//!
+//! An authorisation names the index and r, not the value it extends from (the TPM's command hash does not cover the
+//! contents). One kept unspent and used later moves the index to a value no blob expects: a lockout for the owner's
+//! `Anchor` to resolve, never an expected value — every expectation is SHA-256(an attested value ‖ a fresh r).
 
 use crate::reason::Reason;
 use crate::tpm_attest::{certified_contents, ALG_SHA256, NV_NAME_LEN};
@@ -117,7 +121,8 @@ pub fn authorise_extend(
 /// Authorise the FIRST extend, from the unwritten index to SHA-256(0³² ‖ r). **For `INIT` alone** (REQ-r18a §3b):
 /// an unspent authorisation of this kind is accepted by a deleted and re-created index (probe 2, row 9), and an
 /// unwritten index cannot be attested, so there must be exactly one per K — `INIT` creates the seed, hence K. The
-/// shell's `ops_table` test holds the list of callers at one.
+/// shell's test `the_first_extend_has_one_site` holds the callers at one, in `build_init`; a release build has no
+/// other way into `build_init` than `INIT` (the `nm` gate of the enclave build keeps `TEST_INIT` out).
 pub fn authorise_first_extend_at_init(
     k: &ChainKey,
     handle: u32,

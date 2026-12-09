@@ -269,6 +269,12 @@ pub fn chain_nonce_take() -> Option<[u8; 32]> {
     Some(out)
 }
 
+/// REQ-r18: forget a deposited session nonce. Called after every operation that is not itself a deposit, so a nonce
+/// serves the one call it was deposited for and a refused call leaves nothing for a later seal to sign over.
+pub fn chain_nonce_clear() {
+    CHAIN_NONCE_LIVE.store(false, Ordering::Release);
+}
+
 /// REQ-r18: keep the authorisation of the blob just sealed, replacing any earlier one.
 pub fn chain_auth_store(bytes: &[u8; CHAIN_AUTH_LEN]) {
     ensure();

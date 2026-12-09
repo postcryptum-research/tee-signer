@@ -145,6 +145,16 @@ fn clock_label(n: Network) -> &'static str {
 
 /// Dispatch one operation.
 pub fn dispatch(op_code: u32, input: &[u8]) -> Response {
+    let r = dispatch_op(op_code, input);
+    // REQ-r18: the session nonce serves the ONE call it was deposited for. Whatever that call did — sealed, refused,
+    // only reported — the nonce is gone after it; the three deposits that precede a call leave it.
+    if !matches!(op_code, op::CHAIN_NONCE | op::TPM_NONCE | op::TPM_PROOF) {
+        session::chain_nonce_clear();
+    }
+    r
+}
+
+fn dispatch_op(op_code: u32, input: &[u8]) -> Response {
     match op_code {
         op::INIT => init(input),
         op::INSTALL => install(input),
@@ -1294,8 +1304,14 @@ mod tests {
         assert_eq!(src.matches(call.as_str()).count(), 1, "exactly one call of the first-extend authorisation");
         let at = src.find(call.as_str()).unwrap();
         let before = &src[..at];
-        let enclosing = before.rfind("\nfn ").map(|i| &before[i..]).unwrap();
-        assert!(enclosing.starts_with("\nfn build_init("), "and it is in build_init");
+        // the last function header before the call, whatever its visibility
+        let header = ["\nfn ", "\npub fn ", "\npub(crate) fn ", "\npub(super) fn "]
+            .iter()
+            .filter_map(|h| before.rfind(h))
+            .max()
+            .map(|i| &before[i..])
+            .unwrap();
+        assert!(header.starts_with("\nfn build_init("), "and it is in build_init");
     }
 
     /// REQ-r12 §2.1: every op that seals a blob is classified in `OPS_ADVANCES`, exactly those, and `HEADERS`

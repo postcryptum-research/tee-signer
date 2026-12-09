@@ -2641,11 +2641,12 @@ impl Chain {
         self.sessions.push(n);
         n
     }
-    /// `TPM2_PolicySigned` + `TPM2_NV_Extend` in the session with this nonce. The session is consumed either way.
+    /// `TPM2_PolicySigned` + `TPM2_NV_Extend` in the session with this nonce. The session is consumed by a command
+    /// that succeeds; a refused one leaves it as it was (a TPM renews the nonce only on success), so root keeps
+    /// whatever a TPM would let it keep.
     fn extend(&mut self, nonce: &[u8; 32], auth: &proto::ChainAuth) -> bool {
         use signer_core::tpm_chain::{child_value, key_name, nv_extend_cphash, policy_signed_digest};
         let Some(at) = self.sessions.iter().position(|n| n == nonce) else { return false };
-        self.sessions.swap_remove(at);
         if self.policy != Some(policy_signed_digest(&key_name(&auth.k_pk))) {
             return false;
         }
@@ -2655,6 +2656,7 @@ impl Chain {
         if !signer_core::update::verify_p256(&auth.k_pk, &signer_core::sha256(&m), &auth.sig) {
             return false;
         }
+        self.sessions.swap_remove(at);
         self.value = Some(child_value(&self.value.unwrap_or([0; 32]), &auth.r));
         true
     }
@@ -2873,6 +2875,29 @@ fn r18_recreated_index_and_the_single_first_extend() {
     assert!(call(op::TPM_PROOF, &tpm.soft.certify(&nonce).encode()).ok);
     let r = call(op::JUDGE, &with(&blob, &payout));
     assert!(!r.ok && r.reasons == vec!["TPM_REQUIRED"], "the counter's attestation alone: {:?}", r.reasons);
+    let ak_sign = |attest: &[u8]| -> [u8; 64] {
+        let s: p256::ecdsa::Signature = tpm.soft.ak.sk.sign_prehash(&signer_core::sha256(attest)).unwrap();
+        s.normalize_s().unwrap_or(s).to_bytes().into()
+    };
+    let k_policy = tpm.chain.policy.unwrap();
+    let live = tpm.chain.value.unwrap();
+    for (name, value, reason) in [
+        (signer_core::tpm_chain::chain_name(tpm.chain.handle, &k_policy, true), [0x77u8; 32], "STATE_STALE"),
+        (signer_core::tpm_chain::chain_name(tpm.chain.handle, &k_policy, false), live, "TPM_INDEX"),
+    ] {
+        let nonce: [u8; 32] = call(op::TPM_NONCE, &[]).payload.try_into().unwrap();
+        let mut p = tpm.soft.certify(&nonce);
+        let attest = signer_core::tpm_attest::build_nv_attest_bytes(&[0u8; 34], &nonce, &name, &value);
+        p.chain = Some((attest.clone(), ak_sign(&attest)));
+        assert!(call(op::CHAIN_NONCE, &tpm.chain.session()).ok && call(op::TPM_PROOF, &p.encode()).ok);
+        let r = call(op::JUDGE, &with(&blob, &payout));
+        assert!(!r.ok && r.reasons == vec![reason], "a chain attestation that is not this blob's: {:?}", r.reasons);
+    }
+    // a refused call leaves no session nonce behind for a later seal
+    let nonce: [u8; 32] = call(op::TPM_NONCE, &[]).payload.try_into().unwrap();
+    assert!(call(op::TPM_PROOF, &tpm.certify(&nonce).encode()).ok);
+    let r = call(op::JUDGE, &with(&blob, &payout));
+    assert!(!r.ok && r.reasons == vec!["TPM_NONCE"], "the nonce of a refused call is gone: {:?}", r.reasons);
     // … and the deposit is one: a second deposit for the same call is refused (the nonce was consumed)
     let r = call(op::TPM_PROOF, &tpm.certify(&nonce).encode());
     assert!(!r.ok && r.reasons == vec!["TPM_NONCE"], "no second deposit: {:?}", r.reasons);
@@ -2917,8 +2942,24 @@ fn r18_recreated_index_and_the_single_first_extend() {
         assert!(!r.ok && r.reasons == vec!["ANCHOR_TPM_MISMATCH"], "an Anchor naming {what}: {:?}", r.reasons);
     }
 
+    // break-test 6, the chain alone: give root the counter — a model counter set back to birth + 1 is what a kept
+    // attestation gives a prepared root — and the kept keys-only blob still does not install: the index stands at
+    // the lineage's current value, not at the birth value
+    let real_counter = tpm.soft.counter;
+    tpm.soft.counter = 7001;
+    call(op::TEST_RESET_SESSION, &[]);
+    let (r, _) = tpm.sealing(op::INSTALL, &install);
+    assert!(!r.ok && r.reasons == vec!["STATE_STALE"], "counter at birth + 1, chain moved on: {:?}", r.reasons);
+    assert!(!call(op::CHAIN_AUTH, &[]).ok);
+
     // --- the index is deleted and re-created under the same policy (root, owner authorisation) ---
     tpm.chain.recreate();
+    // … and with the index unwritten: the same, by the chain alone (it cannot be attested, so nothing is proven)
+    call(op::TEST_RESET_SESSION, &[]);
+    let (r, _) = tpm.sealing(op::INSTALL, &install);
+    assert!(!r.ok && r.reasons == vec!["TPM_REQUIRED"], "counter at birth + 1, chain unwritten: {:?}", r.reasons);
+    assert!(!call(op::CHAIN_AUTH, &[]).ok, "break-test 7: INSTALL returns no authorisation, for any Name");
+    tpm.soft.counter = real_counter;
     // break-test 3: nothing opens — the unwritten index cannot even be attested
     call(op::TEST_RESET_SESSION, &[]);
     let r = tpm.fresh(op::SIGN, &with(&judged, &payout));
@@ -2934,9 +2975,7 @@ fn r18_recreated_index_and_the_single_first_extend() {
     // break-test 6 — return to birth: the kept keys-only blob and the kept install message, in a fresh process
     call(op::TEST_RESET_SESSION, &[]);
     let (r, _) = tpm.sealing(op::INSTALL, &install);
-    assert!(!r.ok, "the keys-only blob does not install again: {:?}", r.reasons);
-    assert!(r.reasons == vec!["TPM_REQUIRED"] || r.reasons == vec!["STATE_STALE"], "{:?}", r.reasons);
-    assert!(!call(op::CHAIN_AUTH, &[]).ok, "break-test 7: INSTALL returns no authorisation, for any Name");
+    assert!(!r.ok && r.reasons == vec!["TPM_REQUIRED"], "the keys-only blob does not install again: {:?}", r.reasons);
     let _ = keys_only;
     // every authorisation the wallet ever issued is spent: the re-created index stays unwritten for ever
     assert_eq!(tpm.chain.value, None);
@@ -2948,4 +2987,133 @@ fn r18_recreated_index_and_the_single_first_extend() {
     call(op::TEST_RESET_SESSION, &[]);
     let r = tpm.fresh(op::SIGN, &with(&judged, &payout));
     assert!(!r.ok && r.reasons == vec!["TPM_INDEX"], "an index of another policy is not this index: {:?}", r.reasons);
+
+    // RESP-r18 §6 — a new INIT on the same server, without the owner: it draws its own seed, so it is another
+    // wallet with another K. It reaches neither the old coins nor the old index, and the old blob stays shut.
+    tpm.chain.define(&ir_k(&ir)); // the index as the old wallet's policy defines it, unwritten
+    call(op::TEST_RESET_SESSION, &[]);
+    let genesis_id = proto::GenesisId { ak_pk: tpm.soft.ak.pk, nv_name: tpm.soft.name, chain: Some(tpm.chain.handle) };
+    let init =
+        proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: recovery.pk, genesis: Some(genesis_id) };
+    let (r, s) = tpm.sealing(op::INIT, &init.encode());
+    assert!(r.ok, "a new INIT is not refused — it is simply another wallet: {:?}", r.reasons);
+    let fresh = proto::InitResponse::decode(&r.payload).unwrap();
+    assert_ne!(fresh.xpub, ir.xpub, "other keys: the old wallet's coins are not this wallet's");
+    let auth = proto::ChainAuth::decode(&call(op::CHAIN_AUTH, &[]).payload).unwrap();
+    assert_ne!(auth.k_pk, ir_k(&ir), "another K");
+    assert!(!tpm.chain.extend(&s, &auth), "its first authorisation does not write the old wallet's index");
+    call(op::TEST_RESET_SESSION, &[]);
+    let r = tpm.fresh(op::SIGN, &with(&judged, &payout));
+    assert!(!r.ok, "and the old wallet's blob stays shut: {:?}", r.reasons);
+}
+
+/// K's public key as the wallet's identity card names it.
+fn ir_k(ir: &proto::InitResponse) -> [u8; 65] {
+    proto::IdentityCard::decode(&ir.card).unwrap().chain_birth.unwrap().0
+}
+
+/// REQ-r18a §3b as vectors. (a) An old pair: a proof taken before an extend and deposited after it opens the parent
+/// once more — the two attestations are not one reading, and nothing leans on them being one — and the child of
+/// that opening never opens. (b) The amended break-test 7: the owner's `Anchor` on S and a judgement of S in another
+/// load, both authorisations alive — one extend, and exactly one of the two children signs.
+#[test]
+fn r18_an_old_pair_and_the_anchor_sibling() {
+    let _guard = SESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let secp = Secp256k1::new();
+    let (owner, recovery, entropy) = (p256_key(0xc1), p256_key(0xd2), [0x4Cu8; 32]);
+    let (parent, mut tpm, _, _, ir) = born_with_chain(entropy, &owner, &recovery, 9000);
+    let enclave_id = signer_core::sha256(&ir.identity_pk);
+    let w = wallet(&entropy, bitcoin::Network::Regtest, 1);
+    let payout =
+        |i: u32| payout_psbt(&secp, &w, 1, 5u32.checked_add(i).unwrap(), 2_000_000, 900_000, 2_000).serialize();
+    let with = |sealed: &[u8], data: &[u8]| {
+        proto::SealedWith { sealed: sealed.to_vec(), data: data.to_vec(), extra: None }.encode()
+    };
+
+    // (a) load A: a judgement of the parent; its authorisation is taken and not yet spent
+    call(op::TEST_RESET_SESSION, &[]);
+    let (r, s1) = tpm.sealing(op::JUDGE, &with(&parent, &payout(0)));
+    assert!(r.ok, "{:?}", r.reasons);
+    let child1 = proto::JudgeResponse::decode(&r.payload).unwrap().sealed;
+    let auth1 = proto::ChainAuth::decode(&call(op::CHAIN_AUTH, &[]).payload).unwrap();
+    // load B: a nonce, and the pair as it stands NOW — kept
+    call(op::TEST_RESET_SESSION, &[]);
+    let nonce: [u8; 32] = call(op::TPM_NONCE, &[]).payload.try_into().unwrap();
+    let old_pair = tpm.certify(&nonce);
+    // the host moves the TPM on: child1's extend and the increment
+    assert!(tpm.chain.extend(&s1, &auth1));
+    tpm.soft.increment();
+    // the old pair is deposited: the parent opens once more, and a second child is sealed
+    let s2 = tpm.chain.session();
+    assert!(call(op::CHAIN_NONCE, &s2).ok && call(op::TPM_PROOF, &old_pair.encode()).ok);
+    let r = call(op::JUDGE, &with(&parent, &payout(1)));
+    assert!(r.ok, "an old pair opens the parent: the pair is not one reading ({:?})", r.reasons);
+    let child2 = proto::JudgeResponse::decode(&r.payload).unwrap().sealed;
+    let auth2 = proto::ChainAuth::decode(&call(op::CHAIN_AUTH, &[]).payload).unwrap();
+    // … whose child never opens: before its extend, and after it
+    call(op::TEST_RESET_SESSION, &[]);
+    let r = tpm.fresh(op::SIGN, &with(&child2, &payout(1)));
+    assert!(!r.ok && r.reasons == vec!["STATE_STALE"], "{:?}", r.reasons);
+    let r = tpm.fresh(op::SIGN, &with(&child1, &payout(0)));
+    assert!(r.ok, "the child whose extend happened signs: {:?}", r.reasons);
+    assert!(tpm.chain.extend(&s2, &auth2), "the TPM takes the second authorisation");
+    for (child, i) in [(&child2, 1u32), (&child1, 0)] {
+        call(op::TEST_RESET_SESSION, &[]);
+        let r = tpm.fresh(op::SIGN, &with(child, &payout(i)));
+        assert!(!r.ok && r.reasons == vec!["STATE_STALE"], "after it nothing opens: {:?}", r.reasons);
+    }
+
+    // (b) a second wallet, S its current blob
+    let (s_blob, mut tpm, _, _, ir) = born_with_chain([0x4D; 32], &owner, &recovery, 9500);
+    let w = wallet(&[0x4D; 32], bitcoin::Network::Regtest, 1);
+    let payout = payout_psbt(&secp, &w, 1, 5, 2_000_000, 900_000, 2_000).serialize();
+    let enclave_id2 = signer_core::sha256(&ir.identity_pk);
+    assert_ne!(enclave_id, enclave_id2);
+    call(op::TEST_RESET_SESSION, &[]);
+    let st = status_of(&s_blob);
+    let mut anchor = Message::Anchor {
+        enclave_id: enclave_id2,
+        nonce: st.nonce.checked_add(1).unwrap(),
+        boot_challenge: st.boot_challenge,
+        ak_pk: tpm.soft.ak.pk,
+        nv_name: tpm.soft.name,
+        counter: tpm.soft.counter,
+        chain: Some(tpm.chain.handle),
+        seq_seen: st.seq,
+        ops_seen: st.ops,
+        expected_policy: st.policy_digest,
+        sig: [0; 64],
+    };
+    owner.sign(&mut anchor);
+    let (r, sa) = tpm.sealing(
+        op::APPLY_MESSAGE,
+        &proto::SealedWith { sealed: s_blob.clone(), data: anchor.encode(), extra: None }.encode(),
+    );
+    assert!(r.ok, "the owner's Anchor on a written index: {:?}", r.reasons);
+    let a_blob = proto::SealedResponse::decode(&r.payload).unwrap().sealed;
+    let auth_a = proto::ChainAuth::decode(&call(op::CHAIN_AUTH, &[]).payload).unwrap();
+    // another load judges S itself
+    call(op::TEST_RESET_SESSION, &[]);
+    let (r, sc) = tpm.sealing(op::JUDGE, &with(&s_blob, &payout));
+    assert!(r.ok, "{:?}", r.reasons);
+    let c_blob = proto::JudgeResponse::decode(&r.payload).unwrap().sealed;
+    let auth_c = proto::ChainAuth::decode(&call(op::CHAIN_AUTH, &[]).payload).unwrap();
+    assert_eq!(status_of(&a_blob).tpm_expected, status_of(&c_blob).tpm_expected, "both expect the same counter");
+    assert_ne!(status_of(&a_blob).tpm_chain, status_of(&c_blob).tpm_chain, "and different chain values");
+    // one extend (C's) and the increment: C signs; A — judged — does not
+    assert!(tpm.chain.extend(&sc, &auth_c));
+    tpm.soft.increment();
+    call(op::TEST_RESET_SESSION, &[]);
+    let r = tpm.fresh(op::SIGN, &with(&c_blob, &payout));
+    assert!(r.ok, "C signs: {:?}", r.reasons);
+    call(op::TEST_RESET_SESSION, &[]);
+    let (r, _) = tpm.sealing(op::JUDGE, &with(&a_blob, &payout));
+    assert!(!r.ok && r.reasons == vec!["STATE_STALE"], "A, the Anchor's child, does not open: {:?}", r.reasons);
+    // spending A's authorisation as well, and re-creating the index, change nothing for A
+    assert!(tpm.chain.extend(&sa, &auth_a));
+    let (r, _) = tpm.sealing(op::JUDGE, &with(&a_blob, &payout));
+    assert!(!r.ok && r.reasons == vec!["STATE_STALE"], "{:?}", r.reasons);
+    tpm.chain.recreate();
+    let (r, _) = tpm.sealing(op::JUDGE, &with(&a_blob, &payout));
+    assert!(!r.ok && r.reasons == vec!["TPM_REQUIRED"], "{:?}", r.reasons);
 }
