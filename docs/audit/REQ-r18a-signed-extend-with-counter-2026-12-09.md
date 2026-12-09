@@ -104,7 +104,7 @@ run and gives one signature.
 |---|---|
 | **The session nonce the enclave signs is exactly 32 bytes; anything else is refused** | **Measured (row 10):** a signature made without the nonce (36 signed bytes) authorised the same extend in a second session. The nonce comes from the host |
 | **The Name is computed inside from K and a fixed attribute set; never an input** (§4) | a Name with one more write attribute is an index root extends freely |
-| **The index is not orderly** | an orderly index that is not a counter becomes unwritten at every TPM Reset (the reference implementation's source; not run) |
+| **The index is not orderly** | **Measured (`probe-reset-retains.sh`, swtpm 0.7.1):** across a TPM Reset, with and without a shutdown command, the extend index that is not orderly kept its value, and the orderly one of the same kind came back unwritten. Not yet run on a physical TPM (its Reset is a reboot) |
 | **One seal, one r** | two blobs with one expectation would both open; `seal_or` stays the single site, with a test |
 
 **The crash case of REQ-r18 §4, corrected:** after a crash between persisting the child and the extend, the daemon

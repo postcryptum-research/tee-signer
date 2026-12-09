@@ -109,3 +109,24 @@ probe 2 himself.
 | c5 | one seal, one r, `seal_or` the single site; the owner's tool refuses to anchor a state with equal counts and another chain value without an explicit override |
 
 The enclave code may be written on the branch. The node's migration to `v0.1.0` stays on hold.
+
+## 6. REQ-r18a §3b accepted (sixth message, on `627cf40`)
+
+- **§3b is in the pass.** c2 narrows to `INIT` alone; the owner's `Anchor` issues no first-extend authorisation; the
+  table of §3b stands as written. The claim against a fan-out and a rollback rests on the chain alone; the counter
+  is a coarse independent net; no check leans on the two holding together. c1 stays.
+- **The auditor retracts "provably contemporaneous"** from his answer on two attestations: a shared nonce does not
+  make two certifies simultaneous. No age limit on the nonce is asked for: it is already single-use per call, which
+  is what stops a captured attestation being presented later, and an age limit cannot make two commands atomic.
+- **c6 (new):** both attestations ride in the single deposited proof for one issued nonce and are taken and verified
+  together in one call; no deposit split across calls. With a test.
+- **"A deleted index ends the wallet on this server": no objection, on one condition:** no unattended `INIT` on the
+  same server may reach the old funds or a fresh window for them. The dev's answer, to be shown by a break-test:
+  `INIT` takes no seed, it draws a new one inside the enclave; the wallet it makes has other keys, and the old
+  wallet's coins are reachable only with the owner's recovery material.
+- **c4 remains open until run across a Reset.** Run since on the emulator (REQ-r18a §3a); a physical TPM's Reset is
+  a reboot of the machine and is run at the latest at the deploy gate.
+
+IMPL-PASS evidence, as it now stands: REQ-r18 §5 (1–5), REQ-r18a §6 (6–10) with break-test 7 as amended by §3b, the
+reset run of c4, the atomic deposit of c6, and the re-`INIT` test above. Nothing that releases value merges before
+it.
