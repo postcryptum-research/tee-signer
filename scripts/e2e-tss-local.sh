@@ -9,12 +9,14 @@
 #   (cd host/signerd && cargo build --features nosgx,tss) and (cd owner/owner-cli && cargo build).
 # Handles: TSS_AK (default 0x81000200) and TSS_NV (default 0x01800200) must be FREE on this TPM —
 #   the script refuses to run otherwise (it never evicts). Pick others with these two variables.
+#   TSS_CHAIN (default 0x01800201) is the NV index of the chain (REQ-r18): free as well; the daemon defines it at
+#   the born-bound wallet's init and the script's teardown removes it by the record taken after that init.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 S=${E2E_DIR:-/tmp/tee-signer-e2e-tss}; rm -rf "$S"; mkdir -p "$S/state"
 SD=$ROOT/host/signerd/target/debug/signerd; OC=$ROOT/owner/owner-cli/target/debug/owner-cli
 OCW=("$OC" --wallet-record "$S/wallet.json")   # the owner's commands with the record: the counts and the policy follow (REQ-r12)
-AK=${TSS_AK:-0x81000200}; NV=${TSS_NV:-0x01800200}; TCTI=${TSS_TCTI:-device:/dev/tpmrm0}
+AK=${TSS_AK:-0x81000200}; NV=${TSS_NV:-0x01800200}; CH=${TSS_CHAIN:-0x01800201}; TCTI=${TSS_TCTI:-device:/dev/tpmrm0}
 [ -x "$SD" ] || { echo "build first: (cd host/signerd && cargo build --features nosgx,tss)"; exit 1; }
 [ -x "$OC" ] || { echo "build first: (cd owner/owner-cli && cargo build)"; exit 1; }
 [ -w /dev/tpmrm0 ] || { echo "no writable /dev/tpmrm0 (group tss?)"; exit 1; }
@@ -24,8 +26,8 @@ echo "=== before: the TPM's persistent handles and NV indices (must be unchanged
 tpm2_getcap handles-persistent > "$S/handles-before.txt"; tpm2_getcap handles-nv-index >> "$S/handles-before.txt"
 # tpm2_getcap prints 0x1800200 (no leading zeros); normalise both sides for the occupancy check
 norm() { printf '0x%x' "$1"; }
-if grep -qi "^- $(norm "$AK")$" "$S/handles-before.txt" || grep -qi "^- $(norm "$NV")$" "$S/handles-before.txt"; then
-  echo "REFUSING to run: $AK or $NV is already in use on this TPM — set TSS_AK/TSS_NV to free handles"; exit 1
+if grep -qi "^- $(norm "$AK")$" "$S/handles-before.txt" || grep -qi "^- $(norm "$NV")$" "$S/handles-before.txt" || grep -qi "^- $(norm "$CH")$" "$S/handles-before.txt"; then
+  echo "REFUSING to run: $AK, $NV or $CH is already in use on this TPM — set TSS_AK/TSS_NV/TSS_CHAIN to free handles"; exit 1
 fi
 tr '\n' ' ' < "$S/handles-before.txt"; echo
 
@@ -33,7 +35,10 @@ SDPID=
 cleanup() {
   [ -n "$SDPID" ] && { kill "$SDPID" 2>/dev/null || true; wait "$SDPID" 2>/dev/null || true; }
   echo "--- teardown by the explicit handles ---"
-  "$SD" tpm-teardown --tcti "$TCTI" --ak-handle "$AK" --nv-index "$NV" --setup-file "$S/tpm-setup.json" 2>/dev/null || echo "TEARDOWN FAILED — remove by hand: tpm2_nvundefine $NV; tpm2_evictcontrol -C o -c $AK"
+  # the chain index exists only after the born-bound wallet's init: removed by the record taken then (its Name)
+  TD=(--tcti "$TCTI" --ak-handle "$AK" --nv-index "$NV" --setup-file "$S/tpm-setup.json")
+  [ -s "$S/tpm-chain-record.json" ] && TD=(--tcti "$TCTI" --ak-handle "$AK" --nv-index "$NV" --chain-index "$CH" --setup-file "$S/tpm-chain-record.json")
+  "$SD" tpm-teardown "${TD[@]}" 2>/dev/null || echo "TEARDOWN FAILED — remove by hand: tpm2_nvundefine $CH; tpm2_nvundefine $NV; tpm2_evictcontrol -C o -c $AK"
   tpm2_getcap handles-persistent > "$S/handles-after.txt"; tpm2_getcap handles-nv-index >> "$S/handles-after.txt"
   if diff -u "$S/handles-before.txt" "$S/handles-after.txt" >/dev/null; then echo "  TPM handle lists: identical to before ✓"; else echo "  TPM HANDLE LISTS DIFFER:"; diff -u "$S/handles-before.txt" "$S/handles-after.txt" || true; exit 1; fi
 }
@@ -149,8 +154,22 @@ python3 -c "import json;d=json.load(open('$S/anchor2.result.json'));assert d['ok
 import json,sys;d=json.load(sys.stdin); assert d['boot_armed'] is True and d['tpm_bound'] is True, d; print('  re-anchored (file exchange):', {k:d[k] for k in ['boot_armed','tpm_expected']})"
 "$OC" freeze >/dev/null; "${OCW[@]}" unfreeze --key "$S/owner.key" >/dev/null
 
-echo "=== R14: a second wallet BORN BOUND to the same TPM (genesis anchor; no separate anchor step) ==="
+echo "=== REQ-r18: a wallet born bound to the counter ALONE is refused by the owner's tool unless asked for in writing ==="
 kill "$SDPID"; wait "$SDPID" 2>/dev/null || true; SDPID=
+G0=$S/genesis-counter-only; mkdir -p "$G0/state"
+"$SD" run --state-dir "$G0/state" --listen 127.0.0.1:7393 > "$G0/signerd.log" 2>&1 &   # SIGNERD_TPM still names no chain
+SDPID=$!; sleep 1.5
+export SIGNERD_TOKEN_FILE=$G0/state/token
+"$SD" tpm-info --state-dir "$G0/state" --url http://127.0.0.1:7393 --out "$G0/tpm-info.json"
+openssl rand -hex 32 > "$G0/tpm-nonce.txt"
+"$SD" tpm-certify --state-dir "$G0/state" --url http://127.0.0.1:7393 --nonce-file "$G0/tpm-nonce.txt" --out "$G0/tpm-proof.json"
+if out=$("$OC" init --network regtest --owner "$S/owner.key" --recovery-pk "$RPK" --out "$G0/wallet.json" --tpm-info-file "$G0/tpm-info.json" --tpm-proof-file "$G0/tpm-proof.json" --tpm-proof-nonce-file "$G0/tpm-nonce.txt" --tpm-provenance none 2>&1); then echo "UNEXPECTED: a counter-only wallet recorded without --counter-only: $out"; exit 1; fi
+case "$out" in *CARD_NO_CHAIN*"--counter-only"*) echo "  the card names no chain → refused, nothing recorded ✓";; *) echo "UNEXPECTED: $out"; exit 1;; esac
+[ ! -e "$G0/wallet.json" ] || { echo "UNEXPECTED: a record was written by a refused init"; exit 1; }
+
+echo "=== R14 + REQ-r18: a wallet BORN BOUND to the same TPM, counter AND chain (genesis anchor; no separate anchor step) ==="
+kill "$SDPID"; wait "$SDPID" 2>/dev/null || true; SDPID=
+export SIGNERD_TPM="tss:$TCTI?ak=$AK&nv=$NV&chain=$CH"
 G=$S/genesis; mkdir -p "$G/state"
 "$SD" run --state-dir "$G/state" --listen 127.0.0.1:7393 > "$G/signerd.log" 2>&1 &
 SDPID=$!; sleep 1.5
@@ -171,9 +190,19 @@ import json;r=json.load(open('$G/wallet.json'));g=r['genesis'];i=json.load(open(
 assert g['ak_pk']==i['ak_pk_hex'] and g['nv_name']==i['nv_name_hex'], (g,i)
 assert g['counter_at_init']>=g['owner_read'] and g['provenance']=='none', g
 print('  born bound: birth counter', g['counter_at_init'], '>= the owner\'s attested read', g['owner_read'], '; provenance', g['provenance'], '✓')"
+# REQ-r18: the daemon defined the chain index from the card's key and the TPM took the enclave's first authorisation;
+# the Name the TPM reports is the one the owner's tool computed from the attested card
+"$SD" tpm-info --state-dir "$G/state" --url http://127.0.0.1:7393 --out "$G/tpm-info-born.json"
+python3 -c "
+import json;c=json.load(open('$G/wallet.json'))['genesis']['chain'];i=json.load(open('$G/tpm-info-born.json'))['response']
+assert int(c['handle'],16)==int('$CH',16) and i['chain_handle']==int('$CH',16), (c,i)
+assert i['chain_name_hex']==c['name'], (c,i)
+json.dump(i,open('$S/tpm-chain-record.json','w'))
+print('  born with a chain: index', c['handle'], '— the TPM reports the Name computed from the card ✓')"
 "${OCG[@]}" status | python3 -c "
 import json,sys;d=json.load(sys.stdin); assert d['tpm_bound'] is True and d['installed'] is False, d
-print('  keys-only, already bound:', {k:d[k] for k in ['installed','tpm_bound','tpm_expected']})"
+assert int(d['tpm_chain']['handle'],16)==int('$CH',16) and d['tpm_chain']['value']==json.load(open('$G/wallet.json'))['genesis']['chain']['birth_value'], d
+print('  keys-only, already bound:', {k:d[k] for k in ['installed','tpm_bound','tpm_expected']}, 'chain at its birth value ✓')"
 FPG=$(python3 -c "import json;print(json.load(open('$G/wallet.json'))['fingerprint'])")
 sed "s/$FP/$FPG/" "$S/mandate.json" > "$G/mandate.json"
 "${OCG[@]}" policy-sign --json "$G/mandate.json" --key "$S/owner.key" | tail -1
@@ -191,4 +220,25 @@ SDPID=$!; sleep 1.5
 import json,sys;d=json.load(sys.stdin); assert d['boot_armed'] is True and d['tpm_last_fresh'] is True and d['tpm_bound'] is True, d
 print('  after one fresh call:', {k:d[k] for k in ['boot_armed','tpm_last_fresh','tpm_expected']})"
 "${OCG[@]}" unfreeze --key "$S/owner.key" >/dev/null
-echo "e2e-tss-local: OK (REQ-r9 against a real TPM, REQ-r12 the override over a count regression, R14 a wallet born bound; proofs: $S)"
+echo "--- REQ-r18: the ROLLBACK on the chained wallet — STATE_STALE — and the owner's anchor WITH the chain ---"
+cp "$G/state/state.sealed" "$G/state.sealed.old"
+"$OC" freeze >/dev/null; "${OCG[@]}" unfreeze --key "$S/owner.key" >/dev/null
+"${OCG[@]}" status >/dev/null 2>&1   # the record saw both operations
+kill "$SDPID"; wait "$SDPID" 2>/dev/null || true
+cp "$G/state.sealed.old" "$G/state/state.sealed"
+"$SD" run --state-dir "$G/state" --listen 127.0.0.1:7393 >> "$G/signerd.log" 2>&1 &
+SDPID=$!; sleep 1.5
+if out=$("$OC" freeze 2>&1); then echo "UNEXPECTED: a rolled-back chained state was accepted: $out"; exit 1; fi
+case "$out" in *STATE_STALE*) echo "  refused: STATE_STALE ✓";; *) echo "UNEXPECTED: $out"; exit 1;; esac
+openssl rand -hex 32 > "$G/anchor-nonce.txt"
+"$SD" tpm-certify --state-dir "$G/state" --url http://127.0.0.1:7393 --nonce-file "$G/anchor-nonce.txt" --out "$G/anchor-proof.json"
+GAN=(anchor --key "$S/owner.key" --tpm-info-file "$G/tpm-info.json" --proof-file "$G/anchor-proof.json" --proof-nonce-file "$G/anchor-nonce.txt")
+if out=$("${OCG[@]}" "${GAN[@]}" 2>&1); then echo "UNEXPECTED: anchor over a rollback signature accepted: $out"; exit 1; fi
+case "$out" in *"REFUSED to anchor over a rollback signature"*) echo "  refused: ops behind ✓";; *) echo "UNEXPECTED: $out"; exit 1;; esac
+"${OCG[@]}" "${GAN[@]}" --i-have-investigated 2>/dev/null | grep -E "^chain:|anchored" | cut -c1-150
+"${OCG[@]}" status | python3 -c "
+import json,sys;d=json.load(sys.stdin); assert d['boot_armed'] is True and d['tpm_bound'] is True and int(d['tpm_chain']['handle'],16)==int('$CH',16), d
+print('  re-anchored with the chain:', {k:d[k] for k in ['boot_armed','tpm_expected']})"
+"$OC" freeze >/dev/null; "${OCG[@]}" unfreeze --key "$S/owner.key" >/dev/null
+"${OCG[@]}" status | python3 -c "import json,sys;d=json.load(sys.stdin); assert d['tpm_last_fresh'] is True and d['frozen'] is False, d; print('  and it serves again ✓')"
+echo "e2e-tss-local: OK (REQ-r9 against a real TPM, REQ-r12 the override over a count regression, R14 a wallet born bound, REQ-r18 its chain index; proofs: $S)"
