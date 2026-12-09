@@ -217,6 +217,7 @@ fn proto_seeds() -> Vec<(u8, Vec<u8>)> {
         tpm_bound: true,
         tpm_expected: 42,
         tpm_last_fresh: true,
+        tpm_chain: None,
         ops: 0,
         policy_digest: [0; 32],
         owner_pk: h.keys.owner.pk,
@@ -225,7 +226,7 @@ fn proto_seeds() -> Vec<(u8, Vec<u8>)> {
         attest_sig: [0; 64],
     };
     vec![
-        (0, TpmProof { attest: h.attest.clone(), sig: h.attest_sig }.encode()),
+        (0, TpmProof { attest: h.attest.clone(), sig: h.attest_sig, chain: None }.encode()),
         (1, Response::ok(b"payload".to_vec()).encode()),
         (1, Response::refuse(vec!["PSBT_PARSE".into(), "OVERFLOW".into()], sealed.clone()).encode()),
         (2, init.encode()),
@@ -1331,7 +1332,7 @@ fn validate_on_open_refuses_a_mangled_state_and_keeps_the_proof() {
     bad.mandate.limits.own_index_gap = signer_core::mandate::bounds::MAX_OWN_INDEX_GAP + 1;
     assert!(bad.mandate.validate().is_err(), "the fixture must fail validate");
     // TPM-bound, so a Fresh op would take the proof — if it got that far
-    bad.tpm = Some(TpmAnchor { ak_pk: h.keys.owner.pk, nv_name: [0x11; 34], expected: 7 });
+    bad.tpm = Some(TpmAnchor { ak_pk: h.keys.owner.pk, nv_name: [0x11; 34], expected: 7, chain: None });
     let init = InitRequest { network: 2, owner_pk: h.keys.owner.pk, recovery_pk: h.keys.recovery.pk, genesis: None };
     let treq = TestInitRequest { init, seed: [0x01; 32], identity_sk: [0x55; 32], state: bad.encode() };
     let r = raw(op::TEST_INIT, &treq.encode());
@@ -1343,14 +1344,14 @@ fn validate_on_open_refuses_a_mangled_state_and_keeps_the_proof() {
     // a Fresh op with a deposited proof: refused the same way, and the deposit is NOT consumed
     let r = raw(op::TPM_NONCE, &[]);
     assert!(r.ok, "{:?}", r.reasons);
-    let proof = signer_core::proto::TpmProof { attest: vec![0xAB; 64], sig: [0xCD; 64] }.encode();
+    let proof = signer_core::proto::TpmProof { attest: vec![0xAB; 64], sig: [0xCD; 64], chain: None }.encode();
     assert!(raw(op::TPM_PROOF, &proof).ok, "the first deposit is accepted");
     let r = raw(op::FREEZE, &sealed);
     assert!(!r.ok && r.reasons == vec!["STATE_INVALID".to_string()], "FREEZE over an invalid state: {:?}", r.reasons);
     assert!(raw(op::TPM_PROOF, &proof).ok, "the nonce is still live after STATE_INVALID: the proof was not taken");
     // the control: a valid bound state's Fresh op takes the proof — a second deposit is then refused (TPM_NONCE)
     let mut good = h.state.clone();
-    good.tpm = Some(TpmAnchor { ak_pk: h.keys.owner.pk, nv_name: [0x11; 34], expected: 7 });
+    good.tpm = Some(TpmAnchor { ak_pk: h.keys.owner.pk, nv_name: [0x11; 34], expected: 7, chain: None });
     let init = InitRequest { network: 2, owner_pk: h.keys.owner.pk, recovery_pk: h.keys.recovery.pk, genesis: None };
     let treq = TestInitRequest { init, seed: [0x01; 32], identity_sk: [0x55; 32], state: good.encode() };
     let good_sealed = InitResponse::decode(&raw(op::TEST_INIT, &treq.encode()).payload).unwrap().sealed;

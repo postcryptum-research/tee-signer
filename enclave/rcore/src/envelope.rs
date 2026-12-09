@@ -94,7 +94,12 @@ impl Envelope {
         let owner_pk = d.fixed()?;
         let recovery_pk = d.fixed()?;
         let genesis = d.option(|d| {
-            Ok(signer_core::tpm_attest::TpmAnchor { ak_pk: d.fixed()?, nv_name: d.fixed()?, expected: d.u64()? })
+            Ok(signer_core::tpm_attest::TpmAnchor {
+                ak_pk: d.fixed()?,
+                nv_name: d.fixed()?,
+                expected: d.u64()?,
+                chain: None,
+            })
         })?;
         let state = d.option(|d| State::decode(&d.bytes(signer_core::proto::limits::MAX_SEALED)?))?;
         let last_judged = d.option(|d| {

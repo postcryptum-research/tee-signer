@@ -219,13 +219,13 @@ impl TpmTransport for SoftwareTpm {
             Some("parse") => {
                 let attest = build_nv_attest(&signer_name, &n, &name, counter);
                 let sig = Self::sign(&sk, &attest);
-                return Ok(TpmProof { attest: attest[..attest.len().saturating_sub(3)].to_vec(), sig });
+                return Ok(TpmProof { attest: attest[..attest.len().saturating_sub(3)].to_vec(), sig, chain: None });
             }
             _ => {}
         }
         let attest = build_nv_attest(&signer_name, &n, &name, counter);
         let sig = Self::sign(&sk, &attest);
-        Ok(TpmProof { attest, sig })
+        Ok(TpmProof { attest, sig, chain: None })
     }
     fn increment(&mut self) -> Result<u64> {
         self.counter = self.counter.checked_add(1).ok_or_else(|| anyhow!("counter exhausted"))?;
@@ -344,7 +344,7 @@ impl TpmTransport for RemoteTpm {
         let o: CertifyOut = serde_json::from_str(&b).context("remote tpm: certify json")?;
         let sig_v = hex::decode(&o.sig_hex)?;
         let sig = <[u8; 64]>::try_from(sig_v.as_slice()).map_err(|_| anyhow!("remote tpm: sig length"))?;
-        Ok(TpmProof { attest: hex::decode(&o.attest_hex)?, sig })
+        Ok(TpmProof { attest: hex::decode(&o.attest_hex)?, sig, chain: None })
     }
     fn increment(&mut self) -> Result<u64> {
         let b = self.request("POST", "/increment", Some("{}"))?;

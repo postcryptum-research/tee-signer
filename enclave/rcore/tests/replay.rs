@@ -746,7 +746,7 @@ impl SoftTpm {
         let sig = sig.normalize_s().unwrap_or(sig);
         let mut s = [0u8; 64];
         s.copy_from_slice(&sig.to_bytes());
-        proto::TpmProof { attest, sig: s }
+        proto::TpmProof { attest, sig: s, chain: None }
     }
 }
 
@@ -830,6 +830,7 @@ fn tpm_counter_freshness_r9() {
                 ak_pk,
                 nv_name: name,
                 counter,
+                chain: None,
                 seq_seen,
                 ops_seen: 0,
                 expected_policy: status_of(on).policy_digest,
@@ -1049,6 +1050,7 @@ fn anchor_pins_the_live_counter_r9a() {
             ak_pk,
             nv_name: name,
             counter,
+            chain: None,
             seq_seen: 0,
             ops_seen: 0,
             expected_policy: status_of(on).policy_digest,
@@ -1272,7 +1274,8 @@ fn validate_on_open_refuses_an_invalid_state_and_leaves_the_proof_unconsumed() {
     let cp = mine(&genesis, 1_000_000, 1);
     let mandate = regtest_mandate(ir.fingerprint, &cp);
     let tpm = SoftTpm::new(0xe7, 0x5C, 500);
-    let anchor = signer_core::tpm_attest::TpmAnchor { ak_pk: tpm.ak.pk, nv_name: tpm.name, expected: tpm.counter };
+    let anchor =
+        signer_core::tpm_attest::TpmAnchor { ak_pk: tpm.ak.pk, nv_name: tpm.name, expected: tpm.counter, chain: None };
     // a valid state, then one bound change that makes its mandate fail validate
     let mut bad = State::new_at_init(enclave_id, owner.pk, recovery.pk, mandate.clone(), [0; 64]).unwrap();
     bad.tpm = Some(anchor.clone());
@@ -1589,6 +1592,7 @@ fn override_sees_every_operation_r12() {
         ak_pk: tpm.ak.pk,
         nv_name: tpm.name,
         counter: tpm.counter,
+        chain: None,
         seq_seen: 1,
         ops_seen: 7,
         expected_policy: pol(&armed2),
@@ -1667,6 +1671,7 @@ fn override_sees_every_operation_r12() {
             ak_pk: tpm.ak.pk,
             nv_name: tpm.name,
             counter: tpm.counter,
+            chain: None,
             seq_seen: 1,
             ops_seen: state_of(&blob).ops,
             expected_policy: policy,
@@ -1736,6 +1741,7 @@ fn override_sees_every_operation_r12() {
         ak_pk: tpm.ak.pk,
         nv_name: tpm.name,
         counter: tpm.counter,
+        chain: None,
         seq_seen: 1,
         ops_seen: sb.ops,
         expected_policy: policy,
@@ -1840,6 +1846,7 @@ fn finding_2026_12_02_02_keys_only_reinstall_is_refused_after_the_anchor() {
         ak_pk: tpm.ak.pk,
         nv_name: tpm.name,
         counter: tpm.counter,
+        chain: None,
         seq_seen: st.seq,
         ops_seen: 0,
         expected_policy: st.policy_digest,
@@ -1933,7 +1940,7 @@ fn finding_r14_keys_only_install_in_a_fresh_process_needs_no_proof() {
     let recovery = p256_key(0xd2);
     let entropy = [0x47u8; 32];
     let mut tpm = SoftTpm::new(0xe5, 0x5C, 2000);
-    let genesis_id = proto::GenesisId { ak_pk: tpm.ak.pk, nv_name: tpm.name };
+    let genesis_id = proto::GenesisId { ak_pk: tpm.ak.pk, nv_name: tpm.name, chain: None };
     let genesis_hdr = Header {
         version: bitcoin::block::Version::TWO,
         prev_blockhash: bitcoin::BlockHash::all_zeros(),
@@ -2009,7 +2016,7 @@ fn finding_r14_keys_only_install_in_a_fresh_process_needs_no_proof() {
         network: 3,
         owner_pk: owner.pk,
         recovery_pk: recovery.pk,
-        genesis: Some(proto::GenesisId { ak_pk: [0x04; 65], nv_name: tpm.name }),
+        genesis: Some(proto::GenesisId { ak_pk: [0x04; 65], nv_name: tpm.name, chain: None }),
     };
     let treq_bad = proto::TestInitRequest { init: bad, seed: entropy, identity_sk: [0x66; 32], state: vec![] };
     let r = fresh_call(&tpm, op::TEST_INIT, &treq_bad.encode());
@@ -2172,12 +2179,12 @@ fn tpm_proof_deposit_takes_the_largest_decodable_proof_l06() {
     for len in [508usize, 509, 511, 512] {
         call(op::TEST_RESET_SESSION, &[]);
         assert!(call(op::TPM_NONCE, &[]).ok);
-        let r = call(op::TPM_PROOF, &proto::TpmProof { attest: vec![0xA5; len], sig: [1; 64] }.encode());
+        let r = call(op::TPM_PROOF, &proto::TpmProof { attest: vec![0xA5; len], sig: [1; 64], chain: None }.encode());
         assert!(r.ok, "an attest of {len} bytes is deposited: {:?}", r.reasons);
     }
     call(op::TEST_RESET_SESSION, &[]);
     assert!(call(op::TPM_NONCE, &[]).ok);
-    let r = call(op::TPM_PROOF, &proto::TpmProof { attest: vec![0xA5; 513], sig: [1; 64] }.encode());
+    let r = call(op::TPM_PROOF, &proto::TpmProof { attest: vec![0xA5; 513], sig: [1; 64], chain: None }.encode());
     assert!(!r.ok && r.reasons == vec!["TPM_PARSE"], "above the decoder's bound: {:?}", r.reasons);
     call(op::TEST_RESET_SESSION, &[]);
 }
@@ -2502,6 +2509,7 @@ fn finding_issue_63_fan_out_from_one_blob_at_one_counter_value() {
         ak_pk: tpm.ak.pk,
         nv_name: tpm.name,
         counter: tpm.counter,
+        chain: None,
         seq_seen: st.seq,
         ops_seen: 0,
         expected_policy: st.policy_digest,

@@ -430,7 +430,7 @@ impl TpmTransport for TssTpm {
     }
     fn certify(&mut self, nonce: &[u8; 32]) -> Result<TpmProof> {
         let (attest, sig) = self.esys.nv_certify(self.ak, self.nv, nonce)?;
-        Ok(TpmProof { attest, sig })
+        Ok(TpmProof { attest, sig, chain: None })
     }
     fn increment(&mut self) -> Result<u64> {
         self.esys.nv_increment(self.nv)?;

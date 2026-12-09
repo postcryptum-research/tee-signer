@@ -44,6 +44,7 @@ fn anchor(k: &Keys, nonce: u64, challenge: [u8; 32], seq_seen: u64, ops_seen: u6
         ak_pk: ak.pk,
         nv_name,
         counter: 5,
+        chain: None,
         seq_seen,
         ops_seen,
         expected_policy: policy,
@@ -95,7 +96,7 @@ fn arm_and_anchor_refuse_identically_on_the_same_bindings() {
     for (seq_seen, ops_seen, policy) in cases {
         let a = s.apply_arm(&arm(&k, 1, c, seq_seen, ops_seen, policy), &c).map(|_| ()).map_err(|r| first_reason(&r));
         let b = s
-            .apply_anchor(&anchor(&k, 1, c, seq_seen, ops_seen, policy), &c, 6)
+            .apply_anchor(&anchor(&k, 1, c, seq_seen, ops_seen, policy), &c, 6, None)
             .map(|_| ())
             .map_err(|r| first_reason(&r));
         assert_eq!(a, b, "arm and anchor must agree on ({seq_seen}, {ops_seen}, {})", hex::encode(policy));
@@ -131,7 +132,8 @@ fn policy_digest_moves_with_every_named_field_and_no_other() {
     let mut t = s.clone();
     let mut nv = [0u8; signer_core::tpm_attest::NV_NAME_LEN];
     nv[1] = 0x0B;
-    t.tpm = Some(signer_core::tpm_attest::TpmAnchor { ak_pk: p256_key(0xd4).pk, nv_name: nv, expected: 3 });
+    t.tpm =
+        Some(signer_core::tpm_attest::TpmAnchor { ak_pk: p256_key(0xd4).pk, nv_name: nv, expected: 3, chain: None });
     assert_ne!(t.policy_digest(), p, "tpm_bound (C-R12-2)");
     // and the excluded fields do not move it: the chain view, the window, the counts, the TPM's expected value
     let mut t = s.clone();
@@ -157,7 +159,8 @@ fn state_encoding_roundtrips_and_other_versions_are_refused() {
     assert_eq!(back, s);
     let mut nv = [0u8; signer_core::tpm_attest::NV_NAME_LEN];
     nv[1] = 0x0B;
-    s.tpm = Some(signer_core::tpm_attest::TpmAnchor { ak_pk: p256_key(0xd4).pk, nv_name: nv, expected: 3 });
+    s.tpm =
+        Some(signer_core::tpm_attest::TpmAnchor { ak_pk: p256_key(0xd4).pk, nv_name: nv, expected: 3, chain: None });
     spend_in_head(&mut s, 777, 0, 0);
     assert_eq!(State::decode(&s.encode()).unwrap(), s, "v4 with the anchor present");
     // older layouts, built from the v4 bytes: the window section (v4: origin, head, bucket, three rings, trusted

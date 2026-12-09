@@ -59,6 +59,7 @@ fn card(owner_pk: [u8; 65], recovery_pk: [u8; 65]) -> IdentityCard {
         owner_pk,
         recovery_pk,
         genesis: None,
+        chain_birth: None,
     }
 }
 
@@ -125,6 +126,7 @@ fn status() -> StatusResponse {
         tpm_bound: true,
         tpm_expected: 42,
         tpm_last_fresh: true,
+        tpm_chain: None,
         ops: 5,
         policy_digest: [0xdd; 32],
         owner_pk: k.owner.pk,
@@ -220,16 +222,16 @@ fn the_identity_card_v3_binds_the_genesis_anchor() {
     let mut name = [0x5a; 34];
     name[0] = 0x00;
     name[1] = 0x0b;
-    let g = GenesisId { ak_pk: k.witness.pk, nv_name: name };
+    let g = GenesisId { ak_pk: k.witness.pk, nv_name: name, chain: None };
     let mut c = card(k.owner.pk, k.recovery.pk);
     let none = c.clone();
     c.genesis = Some((g.clone(), 2000));
     let mut other_key = c.clone();
-    other_key.genesis = Some((GenesisId { ak_pk: k.owner.pk, nv_name: name }, 2000));
+    other_key.genesis = Some((GenesisId { ak_pk: k.owner.pk, nv_name: name, chain: None }, 2000));
     let mut other_name = c.clone();
     let mut n2 = name;
     n2[33] ^= 1;
-    other_name.genesis = Some((GenesisId { ak_pk: k.witness.pk, nv_name: n2 }, 2000));
+    other_name.genesis = Some((GenesisId { ak_pk: k.witness.pk, nv_name: n2, chain: None }, 2000));
     let mut other_counter = c.clone();
     other_counter.genesis = Some((g, 1999));
     for (what, o) in [

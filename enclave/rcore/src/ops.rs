@@ -297,7 +297,7 @@ fn genesis_at_init(
     deposited: Deposited,
 ) -> Result<Option<signer_core::tpm_attest::TpmAnchor>, Reason> {
     let Some(g) = g else { return Ok(None) };
-    let anchor = signer_core::tpm_attest::TpmAnchor { ak_pk: g.ak_pk, nv_name: g.nv_name, expected: 0 };
+    let anchor = signer_core::tpm_attest::TpmAnchor { ak_pk: g.ak_pk, nv_name: g.nv_name, expected: 0, chain: None };
     if !anchor.well_formed() {
         session::tpm_set_last_fresh(false);
         return Err(Reason::InitAnchorInvalid);
@@ -379,7 +379,7 @@ fn anchor_live_counter(s: &State, msg: &Message) -> Result<u64, signer_core::rea
     };
     // a malformed identity (not a P-256 point, not a SHA-256 Name) is a structural refusal, judged
     // before any proof is read against it — the same POLICY_INVALID the core gives in apply_anchor
-    if !(signer_core::tpm_attest::TpmAnchor { ak_pk, nv_name, expected: 0 }).well_formed() {
+    if !(signer_core::tpm_attest::TpmAnchor { ak_pk, nv_name, expected: 0, chain: None }).well_formed() {
         session::tpm_set_last_fresh(false);
         return Err(Reason::PolicyInvalid.into());
     }
@@ -414,7 +414,7 @@ fn seal_or(env: &mut Envelope, advance_ops: bool) -> Result<Vec<u8>, Response> {
         if advance_ops && s.bump_ops().is_none() {
             return Err(refuse(Reason::Overflow.into()));
         }
-        if s.bump_tpm().is_none() {
+        if s.bump_tpm(None).is_none() {
             return Err(refuse(Reason::Overflow.into())); // REQ-r17 §6: never saturated
         }
         // R13 rule 2: the operation mark follows every blob this load seals (HEADERS included — same count, but
@@ -510,6 +510,7 @@ fn build_init(
         owner_pk,
         recovery_pk,
         genesis: genesis.as_ref().map(card_genesis),
+        chain_birth: None,
     };
     let Some(card_sig) = identity_sign(&secp, &identity_sk, &card.digest()) else {
         seed.zeroize();
@@ -657,6 +658,7 @@ fn report(input: &[u8]) -> Response {
         owner_pk: env.owner_pk,
         recovery_pk: env.recovery_pk,
         genesis: env.genesis.as_ref().map(card_genesis),
+        chain_birth: None,
     };
     let mut target = [0u8; quote::TARGET_INFO_LEN];
     target.copy_from_slice(&req.data[..quote::TARGET_INFO_LEN]);
@@ -710,6 +712,7 @@ fn status(input: &[u8]) -> Response {
             tpm_bound: env.genesis.is_some(),
             tpm_expected: env.genesis.as_ref().map(|g| g.expected.saturating_add(1)).unwrap_or(0),
             tpm_last_fresh: session::tpm_last_fresh(),
+            tpm_chain: None,
             ops: 0,
             policy_digest: [0; 32],
             owner_pk: env.owner_pk,
@@ -753,6 +756,7 @@ fn status(input: &[u8]) -> Response {
         tpm_bound: st.tpm.is_some(),
         tpm_expected: st.tpm.as_ref().map(|t| t.expected).unwrap_or(0),
         tpm_last_fresh: session::tpm_last_fresh(),
+        tpm_chain: None,
         ops: st.ops,
         policy_digest: st.policy_digest(),
         owner_pk: st.owner_pk,
@@ -827,7 +831,7 @@ fn apply_message(input: &[u8]) -> Response {
         // proof-gated op applied on a fresh proof", uniformly — STATE_STALE on the Fresh path is the
         // same shape and already reads false (auditor's ruling, 2026-11-19).
         Message::Anchor { .. } => anchor_live_counter(&s, &msg).and_then(|live| {
-            s.apply_anchor(&msg, &session::challenge(), live).inspect_err(|_| session::tpm_set_last_fresh(false))
+            s.apply_anchor(&msg, &session::challenge(), live, None).inspect_err(|_| session::tpm_set_last_fresh(false))
         }),
         _ => s.apply_message(&msg),
     };
@@ -1098,7 +1102,7 @@ fn test_init(input: &[u8]) -> Response {
 
 /// R14: the card's copy of the genesis anchor — the identity and the birth counter.
 fn card_genesis(g: &signer_core::tpm_attest::TpmAnchor) -> (proto::GenesisId, u64) {
-    (proto::GenesisId { ak_pk: g.ak_pk, nv_name: g.nv_name }, g.expected)
+    (proto::GenesisId { ak_pk: g.ak_pk, nv_name: g.nv_name, chain: None }, g.expected)
 }
 
 #[allow(dead_code)]

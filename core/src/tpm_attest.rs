@@ -34,17 +34,38 @@ pub struct TpmAnchor {
     pub nv_name: [u8; NV_NAME_LEN],
     /// The counter value this blob expects the TPM to certify.
     pub expected: u64,
+    /// REQ-r18: the chain index this blob is bound to and the value it expects there. `None` is the binding without
+    /// a chain (the counter alone): a wallet has a chain from `INIT` or never (REQ-r18a §3b).
+    pub chain: Option<ChainAnchor>,
+}
+
+/// REQ-r18: the chain index of a bound state. The Names are computed from the handle and K (`tpm_chain`), never
+/// stored and never taken from the host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChainAnchor {
+    /// The NV index handle.
+    pub handle: u32,
+    /// The value this blob expects the TPM to certify there.
+    pub value: [u8; 32],
 }
 
 impl TpmAnchor {
     /// R13 (F-2026-12-02-02 rule 1): the identity of the anchor without its counter — `SHA-256(ak_pk ‖ nv_name)` —
     /// what the enclave shell binds a volatile arm to, so an arm granted on an anchored blob covers no blob of
     /// another anchor and no unanchored one.
+    /// REQ-r18: with a chain, the handle is part of the identity — `SHA-256(ak_pk ‖ nv_name ‖ handle)` — so the two
+    /// bindings of one TPM are two identities.
     pub fn identity_digest(&self) -> [u8; 32] {
-        let mut b = [0u8; 65 + NV_NAME_LEN];
+        let mut b = [0u8; 65 + NV_NAME_LEN + 4];
         b[..65].copy_from_slice(&self.ak_pk);
-        b[65..].copy_from_slice(&self.nv_name);
-        crate::sha256(&b)
+        b[65..99].copy_from_slice(&self.nv_name);
+        match self.chain.as_ref() {
+            None => crate::sha256(&b[..99]),
+            Some(c) => {
+                b[99..].copy_from_slice(&c.handle.to_be_bytes());
+                crate::sha256(&b)
+            }
+        }
     }
     /// Structural check at anchoring: a valid P-256 point and a SHA-256 Name.
     pub fn well_formed(&self) -> bool {

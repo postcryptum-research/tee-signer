@@ -956,7 +956,7 @@ async fn h_init(
     let genesis = match (&req.genesis_ak_pk_hex, &req.genesis_nv_name_hex) {
         (None, None) => None,
         (Some(a), Some(n)) => match (fixed::<65>(a), fixed::<34>(n)) {
-            (Ok(ak_pk), Ok(nv_name)) => Some(proto::GenesisId { ak_pk, nv_name }),
+            (Ok(ak_pk), Ok(nv_name)) => Some(proto::GenesisId { ak_pk, nv_name, chain: None }),
             _ => return err(StatusCode::BAD_REQUEST, "genesis: a 65-byte AK and a 34-byte Name, hex", vec![]),
         },
         _ => return err(StatusCode::BAD_REQUEST, "genesis: both the AK and the Name, or neither", vec![]),

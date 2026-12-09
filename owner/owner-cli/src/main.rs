@@ -3206,7 +3206,7 @@ fn main() -> Result<()> {
             let sig = <[u8; 64]>::try_from(sig_v.as_slice()).map_err(|_| anyhow!("proof sig: 64 bytes"))?;
             let parsed = signer_core::tpm_attest::parse_nv_attest(&attest)
                 .map_err(|r| anyhow!("the certify proof does not parse: {}", r.code()))?;
-            let probe = signer_core::tpm_attest::TpmAnchor { ak_pk, nv_name, expected: parsed.counter };
+            let probe = signer_core::tpm_attest::TpmAnchor { ak_pk, nv_name, expected: parsed.counter, chain: None };
             let counter = signer_core::tpm_attest::verify_nv_certify(&attest, &sig, &probe, &proof_nonce)
                 .map_err(|r| anyhow!("the certify proof is REFUSED ({}): not this key, not this index, or not your nonce — do not anchor", r.code()))?;
             println!(
@@ -3240,6 +3240,7 @@ fn main() -> Result<()> {
                 ak_pk,
                 nv_name,
                 counter,
+                chain: None,
                 seq_seen: b.seq_seen,
                 ops_seen: b.ops_seen,
                 expected_policy: b.expected_policy,
@@ -4150,6 +4151,7 @@ mod reaudit_r13 {
             tpm_bound: false,
             tpm_expected: 0,
             tpm_last_fresh: false,
+            tpm_chain: None,
             ops,
             policy_digest,
             owner_pk: OWNER,
@@ -4406,7 +4408,8 @@ mod reaudit_r13 {
             tier: "T2-release".into(),
             owner_pk: OWNER,
             recovery_pk: RECOVERY,
-            genesis: Some((signer_core::proto::GenesisId { ak_pk: ak, nv_name: nv }, 2000)),
+            genesis: Some((signer_core::proto::GenesisId { ak_pk: ak, nv_name: nv, chain: None }, 2000)),
+            chain_birth: None,
         };
         assert!(check_card_genesis(&card, Some(&(ak, nv)), Some(2000)).is_ok(), "the same counter");
         assert!(check_card_genesis(&card, Some(&(ak, nv)), Some(1990)).is_ok(), "moved forward: harmless");
@@ -4488,6 +4491,7 @@ mod reaudit_r13 {
             owner_pk: OWNER,
             recovery_pk: RECOVERY,
             genesis: None,
+            chain_birth: None,
         };
         assert!(check_card_keys(&card, &OWNER, &hex::encode(RECOVERY)).is_ok());
         assert!(check_card_keys(&card, &OWNER, &hex::encode(RECOVERY).to_uppercase()).is_ok(), "case-insensitive hex");

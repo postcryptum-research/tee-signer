@@ -212,6 +212,7 @@ fn build() -> Honest {
             ak_pk: ak.pk,
             nv_name,
             counter: 42,
+            chain: None,
             seq_seen: 7,
             ops_seen: 9,
             expected_policy: [0x22; 32],
@@ -260,13 +261,14 @@ fn build() -> Honest {
         owner_pk: keys.owner.pk,
         recovery_pk: keys.recovery.pk,
         genesis: None,
+        chain_birth: None,
     };
     let card_sig = sign_digest_secp(&secp, &identity_sk, &card.digest());
 
     // --- TPM counter proof ---
     let nonce = [0xA5u8; 32];
     let signer_name = name(0x22).to_vec();
-    let anchor = TpmAnchor { ak_pk: ak.pk, nv_name, expected: 42 };
+    let anchor = TpmAnchor { ak_pk: ak.pk, nv_name, expected: 42, chain: None };
     let attest = build_nv_attest(&signer_name, &nonce, &nv_name, 42);
     let attest_sig = sign_attest(&ak, &attest);
 

@@ -38,7 +38,7 @@ fn name(tag: u8) -> [u8; NV_NAME_LEN] {
 
 fn setup() -> (Ak, TpmAnchor, [u8; 32], Vec<u8>, [u8; 64]) {
     let a = ak(1);
-    let anchor = TpmAnchor { ak_pk: a.pk, nv_name: name(0x11), expected: 42 };
+    let anchor = TpmAnchor { ak_pk: a.pk, nv_name: name(0x11), expected: 42, chain: None };
     let nonce = [0xA5u8; 32];
     let attest = build_nv_attest(&name(0x22), &nonce, &anchor.nv_name, 42);
     let sig = sign(&a, &attest);
@@ -147,10 +147,10 @@ fn every_structural_mutation_is_tpm_parse_and_never_panics() {
 fn anchor_well_formedness() {
     let a = ak(3);
     let mut n = name(0x44);
-    assert!(TpmAnchor { ak_pk: a.pk, nv_name: n, expected: 0 }.well_formed());
+    assert!(TpmAnchor { ak_pk: a.pk, nv_name: n, expected: 0, chain: None }.well_formed());
     n[1] = 0x04; // SHA-1 Name
-    assert!(!TpmAnchor { ak_pk: a.pk, nv_name: n, expected: 0 }.well_formed());
+    assert!(!TpmAnchor { ak_pk: a.pk, nv_name: n, expected: 0, chain: None }.well_formed());
     let mut bad = a.pk;
     bad[0] = 0x02;
-    assert!(!TpmAnchor { ak_pk: bad, nv_name: name(0x44), expected: 0 }.well_formed());
+    assert!(!TpmAnchor { ak_pk: bad, nv_name: name(0x44), expected: 0, chain: None }.well_formed());
 }
