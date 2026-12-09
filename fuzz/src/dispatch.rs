@@ -81,7 +81,7 @@ const OUT_CAP: usize = 1024 * 1024;
 
 const TAG: &[u8] = b"NOSGX-SEAL-V1";
 const AAD: &[u8] = b"tee-signer/envelope/v1";
-const ENVELOPE_VERSION: u16 = 3; // R17-S1: the judged mandate's hash in the sign record (2 = R14, the genesis anchor)
+const ENVELOPE_VERSION: u16 = 4; // REQ-r18: the genesis anchor's chain (3 = R17-S1, the judged mandate's hash; 2 = R14)
 /// `session::TPM_PROOF_MAX` (R13 L-06): the largest proof the decoder accepts — 4 + `MAX_ATTEST_LEN` + 64 = 580
 /// bytes (73 words; 576 before R13) — a longer deposit is refused at the deposit (`TPM_NONCE`).
 const PROOF_STORE: usize = 580;
@@ -206,7 +206,9 @@ fn encode_env(e: &Env) -> Vec<u8> {
         .fixed(&e.owner_pk)
         .fixed(&e.recovery_pk)
         .option(e.genesis.as_ref(), |enc, g| {
-            enc.fixed(&g.ak_pk).fixed(&g.nv_name).u64(g.expected);
+            enc.fixed(&g.ak_pk).fixed(&g.nv_name).u64(g.expected).option(g.chain.as_ref(), |enc, c| {
+                enc.u32(c.handle).fixed(&c.value);
+            });
         })
         .option(e.state.as_ref(), |enc, s| {
             enc.bytes(&s.encode());
@@ -233,7 +235,8 @@ fn decode_env_versioned(b: &[u8]) -> Option<(Env, Option<u16>)> {
                 ak_pk: d.fixed()?,
                 nv_name: d.fixed()?,
                 expected: d.u64()?,
-                chain: None,
+                chain: d
+                    .option(|d| Ok(signer_core::tpm_attest::ChainAnchor { handle: d.u32()?, value: d.fixed()? }))?,
             })
         })
         .ok()?;
