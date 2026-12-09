@@ -167,7 +167,7 @@ fn state_encoding_roundtrips_and_other_versions_are_refused() {
     // rings; v1–v3: start, three sums, trusted sums) and the tail differ
     let v4 = s.encode();
     let anchor_len =
-        1usize.checked_add(65).and_then(|x| x.checked_add(nv.len())).and_then(|x| x.checked_add(8)).unwrap();
+        1usize.checked_add(65).and_then(|x| x.checked_add(nv.len())).and_then(|x| x.checked_add(9)).unwrap(); // … ‖ counter ‖ the chain's option byte
     let tail_len = 16usize.checked_add(anchor_len).and_then(|x| x.checked_add(8)).unwrap(); // own_index_bound ‖ seq ‖ anchor ‖ ops
     let ring_bytes = s.window.ring_len().checked_mul(8).and_then(|x| x.checked_add(4)).unwrap();
     let window_len = 12usize.checked_add(ring_bytes.checked_mul(3).unwrap()).and_then(|x| x.checked_add(4)).unwrap();

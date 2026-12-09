@@ -33,14 +33,16 @@ static ARMED: AtomicBool = AtomicBool::new(false);
 // whether the last verified proof was fresh. Volatile like everything here.
 static TPM_NONCE: [AtomicU64; 4] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
 static TPM_NONCE_LIVE: AtomicBool = AtomicBool::new(false);
-/// Proof storage: `MAX_ATTEST_LEN` (512) + 64 bytes of signature, as 72 little-endian words.
-static TPM_PROOF: [AtomicU64; 73] = [const { AtomicU64::new(0) }; 73];
+/// Proof storage, as little-endian words: the largest `TpmProof` the decoder accepts (`TPM_PROOF_MAX`).
+static TPM_PROOF: [AtomicU64; 146] = [const { AtomicU64::new(0) }; 146];
 /// The most a deposited proof may be: the 72 words (`MAX_ATTEST_LEN` 512 + the 64-byte signature).
 /// L-06 (R13): the largest proof `TpmProof::decode` accepts — the 4-byte length prefix, an attest of
 /// `tpm_attest::MAX_ATTEST_LEN` (512) and the 64-byte signature; 580 bytes, 73 words. Before R13 the slot was 576
 /// bytes: an attest of 509–512 bytes decoded but could not be deposited (`TPM_NONCE`), a size-dependent refusal no
-/// vector covered. The `slot_sizes` test pins the sum.
-const TPM_PROOF_MAX: usize = 580;
+/// vector covered. REQ-r18 (RESP-r18 c6): the one deposit carries the chain's attestation too — the option byte and
+/// a second length prefix, attest and signature: 580 + 1 + 580 = 1161 bytes, 146 words. The `slot_sizes` test pins
+/// the sum.
+const TPM_PROOF_MAX: usize = 1161;
 static TPM_PROOF_LEN: AtomicU64 = AtomicU64::new(0);
 static TPM_PROOF_PRESENT: AtomicBool = AtomicBool::new(false);
 static TPM_LAST_FRESH: AtomicBool = AtomicBool::new(false);
@@ -195,7 +197,7 @@ pub fn tpm_proof_store(bytes: &[u8]) -> bool {
     if !TPM_NONCE_LIVE.load(Ordering::Acquire) || bytes.len() > TPM_PROOF_MAX {
         return false;
     }
-    // the proof as 73 words, the last one zero-padded; words beyond the proof are zero (the length is kept)
+    // the proof as words, the last one zero-padded; words beyond the proof are zero (the length is kept)
     let mut chunks = bytes.chunks(8);
     for w in TPM_PROOF.iter() {
         let mut word_bytes = [0u8; 8];
@@ -315,9 +317,16 @@ mod slot_sizes {
     /// L-06: the slot is exactly as large as the largest proof the decoder accepts, and the words cover it.
     #[test]
     fn the_proof_slot_matches_the_decoder_bound() {
-        let largest =
+        let one =
             4usize.checked_add(signer_core::tpm_attest::MAX_ATTEST_LEN).and_then(|n| n.checked_add(64)).expect("fits");
-        assert_eq!(TPM_PROOF_MAX, largest, "4 + MAX_ATTEST_LEN + 64");
+        let largest = one.checked_add(1).and_then(|n| n.checked_add(one)).expect("fits");
+        assert_eq!(TPM_PROOF_MAX, largest, "(4 + MAX_ATTEST_LEN + 64) + the option byte + the same for the chain");
+        let full = signer_core::proto::TpmProof {
+            attest: alloc::vec![0xA5; signer_core::tpm_attest::MAX_ATTEST_LEN],
+            sig: [1; 64],
+            chain: Some((alloc::vec![0x5A; signer_core::tpm_attest::MAX_ATTEST_LEN], [2; 64])),
+        };
+        assert_eq!(full.encode().len(), TPM_PROOF_MAX, "the largest proof the decoder accepts");
         assert!(TPM_PROOF.len().checked_mul(8).expect("fits") >= TPM_PROOF_MAX, "the words cover the slot");
         assert!(
             TPM_PROOF.len().checked_sub(1).and_then(|n| n.checked_mul(8)).expect("fits") < TPM_PROOF_MAX,
