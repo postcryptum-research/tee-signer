@@ -93,9 +93,10 @@ cd core  && cargo fmt --check && cargo clippy --all-targets -- -D warnings && ca
 cd host/signerd  && cargo fmt --check && cargo clippy --all-targets --features nosgx,tss -- -D warnings && cargo test --features nosgx
 cd owner/owner-cli && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 cd fuzz  && cargo clippy --no-default-features --all-targets -- -D warnings && cargo test --no-default-features
-         # ^ the fuzz replay gate (REQ-r10); discovery runs: fuzz/run.sh <target> on the build box, in ~/tee-signer-fuzz
-         #   (owner's ruling 2026-12-09, replacing "laptop only": the laptop is not a build stand; run.sh checks the box's
-         #   memory, disk and load before it starts, runs under nice, and stops itself if memory runs low)
+         # ^ the fuzz replay gate (REQ-r10); discovery runs: fuzz/run.sh <target> on the laptop, or on the build box in
+         #   ~/tee-signer-fuzz (owner's rulings 2026-12-09: fuzzing needs cores, not memory, so it may run on the laptop;
+         #   every other build goes to the build box — the laptop is not a build stand; run.sh checks memory and disk
+         #   before it starts, runs at the lowest priority however busy the machine is, and stops itself if memory runs low)
 # clippy is the SafeMath linter (rule 9) of the product crates: a bare arithmetic operator or a truncating cast fails it in core, rcore, signerd, owner-cli — not in fuzz
 # enclave builds are SERVER-SIDE (SGX SDK + hardware): make SGX_MODE=HW SGX_DEBUG=1 on T1 hardware
 ```

@@ -3,12 +3,18 @@
 # Limits per target: -max_len from the proto bounds the type lives under, -malloc_limit_mb BELOW the bound
 # (an allocating untrusted length is a V2 DoS finding, RESP-r10), -timeout, -rss_limit. The corpus dir is the
 # first argument to libFuzzer (new inputs land there); regressions are read, never written. Logs: fuzz-*.log.
-# Where: the build box, in this project's own directory (~/tee-signer-fuzz) — the owner's ruling of 2026-12-09,
-# which replaces "laptop only" (REQ-r10 §4): the laptop ran out of memory under builds. Never the node. The box is
-# shared, so the run is polite by construction:
-#   - a check before the start: memory for every worker (jobs x 1024 MB, the -rss_limit) plus a reserve, free
-#     disk, and a load average below the core count — otherwise exit 3, nothing started;
-#   - everything, the build included, under `nice -n 19` (and idle I/O class where ionice exists);
+# Where (the owner's rulings of 2026-12-09, which replace REQ-r10 §4's "laptop only"): the dev laptop, or the build
+# box in this project's own directory (~/tee-signer-fuzz). Never the node. Fuzzing wants processor cores and little memory (a worker is capped at
+# 1024 MB and has peaked under 400): the laptop has idle cores and scarce memory, the box the reverse — so the
+# laptop is the usual place, and what ran it out of memory was builds, which stay on the box. Either machine is
+# shared with other work, so the run is polite by construction:
+#   - a check before the start: memory for every worker (jobs x 1024 MB, the -rss_limit) plus a reserve, and
+#     free disk — otherwise exit 3, nothing started;
+#   - everything, the build included, under `nice -n 19` (and idle I/O class where ionice exists). A busy machine
+#     is NOT a reason to refuse (the owner, 2026-12-09: lower the priority, do not stay out): at the lowest
+#     priority the run takes almost only the processor time nobody else wants (weight 15 against 1024 for a
+#     default-priority thread — about 1.4 % of a contended core). It is then slow, so the per-input time limit
+#     is 60 s of wall time, not libFuzzer's usual 10 — a starved worker is not a timeout finding;
 #   - a watch every FUZZ_WATCH_SECS (30): available memory below the floor, disk below its floor, or a reading
 #     that fails, stops OUR process group and exits 4. Only this run is ever stopped — no other process is touched;
 #   - the run never outlives this script: INT, TERM, HUP (a dropped SSH session) or any error here stops it;
@@ -33,10 +39,11 @@ case "$t" in
   *) echo "unknown target $t"; exit 2 ;;
 esac
 # --- resources (the box is shared) -----------------------------------------------------------------------------
-# FUZZ_MEMINFO / FUZZ_LOADAVG name the files read (the test points them at its own); the floors are in MB.
-meminfo=${FUZZ_MEMINFO:-/proc/meminfo}; loadavg=${FUZZ_LOADAVG:-/proc/loadavg}
+# FUZZ_MEMINFO names the file read (the test points it at its own); the floors are in MB. Linux only: the
+# script reads /proc/meminfo and uses setsid; elsewhere the memory reading fails and the run is refused.
+meminfo=${FUZZ_MEMINFO:-/proc/meminfo}
 reserve_mb=${FUZZ_RESERVE_MB:-2048}; floor_mb=${FUZZ_FLOOR_MB:-1024}; disk_floor_mb=${FUZZ_DISK_FLOOR_MB:-2048}
-mem_avail_mb() { awk '/^MemAvailable:/ {printf "%d", $2/1024; f=1} END {if (!f) print -1}' "$meminfo"; }
+mem_avail_mb() { awk '/^MemAvailable:/ {printf "%d", $2/1024; f=1} END {if (!f) print -1}' "$meminfo" 2>/dev/null || echo -1; }
 disk_avail_mb() { df -Pm . | awk 'NR==2 {print $4}'; }
 case "$jobs" in ''|*[!0-9]*|0) echo "jobs must be a positive number, got '$jobs'"; exit 2 ;; esac
 need_mb=$(( jobs * 1024 + reserve_mb ))
@@ -47,15 +54,13 @@ if [ "$have_mb" -lt "$need_mb" ]; then
 fi
 disk_mb=$(disk_avail_mb)
 if [ "$disk_mb" -lt "$disk_floor_mb" ]; then echo "REFUSED: $disk_mb MB free on disk, floor $disk_floor_mb MB"; exit 3; fi
-cores=${FUZZ_CORES:-$(nproc)}
-# the 1-minute load, rounded UP (7.01 counts as 8: "leaves a core per worker" errs toward refusing); anything that
-# is not a number — a missing file, an empty or garbled line — refuses
-load=$(awk '$1 ~ /^[0-9]+(\.[0-9]+)?$/ {l=int($1); if ($1 > l) l++; printf "%d", l; f=1} END {if (!f) print -1}' "$loadavg" 2>/dev/null) || load=-1
-if [ "${load:--1}" -lt 0 ]; then echo "REFUSED: cannot read the load average from $loadavg"; exit 3; fi
-if [ "$(( load + jobs ))" -gt "$cores" ]; then
-  echo "REFUSED: load average $load plus $jobs worker(s) exceeds $cores core(s)"; exit 3
-fi
-echo "resources: $have_mb MB available (need $need_mb), $disk_mb MB disk, load $load of $cores cores, $jobs worker(s)"
+# One per-input time limit for every discovery run, on any machine and at any load: 60 s of wall time. The run goes
+# at the lowest priority, so on a busy machine a worker may get a small share of a core, and libFuzzer's -timeout
+# measures wall time; at 10 s a starved worker was reported as a timeout (the server run of 2026-11-24). Nothing is
+# read to pick it, so nothing can pick it wrongly. A slow input stays visible: libFuzzer still writes slow-unit-*
+# at its own default of 10 s; only a true hang is reported 50 s later.
+unit_timeout=60
+echo "resources: $have_mb MB available (need $need_mb), $disk_mb MB disk, $jobs worker(s), timeout ${unit_timeout} s"
 [ "${FUZZ_PREFLIGHT_ONLY:-0}" = 1 ] && exit 0
 
 dirs=("corpus/$t"); flags=()                      # first dir = where libFuzzer writes new inputs
@@ -70,7 +75,7 @@ mkdir -p "corpus/$t"
 if [ "$jobs" -gt 1 ] || [ "${FUZZ_IGNORE_CRASHES:-0}" = 1 ]; then flags+=("-fork=$jobs"); fi   # -ignore_crashes needs fork mode
 [ "${FUZZ_IGNORE_CRASHES:-0}" = 1 ] && flags+=("-ignore_crashes=1")
 cmd=(cargo "+$NIGHTLY" fuzz run --fuzz-dir . "$t" "${dirs[@]}" -- \
-  -max_len="$maxlen" -timeout=10 -rss_limit_mb=1024 -malloc_limit_mb="$malloc" \
+  -max_len="$maxlen" -timeout="$unit_timeout" -rss_limit_mb=1024 -malloc_limit_mb="$malloc" \
   -max_total_time="$secs" -print_final_stats=1 "${flags[@]}")
 # the test replaces the fuzzer with a plain command to exercise the watch without a build
 [ -n "${FUZZ_TEST_CMD:-}" ] && read -r -a cmd <<<"$FUZZ_TEST_CMD"
