@@ -287,4 +287,30 @@ mod tests {
         assert_eq!(vb, sha(&[&va, b"rB"]));
         assert_ne!(vb, sha(&[&v, b"rB"]), "the sibling's expectation is never reached");
     }
+
+    /// The enclave's computation against this module's: what `signer-core` signs, the model of the TPM accepts —
+    /// the first extend over the unwritten Name, then an ordinary one — and the values agree at each step.
+    #[test]
+    fn what_the_core_signs_the_model_accepts() {
+        use signer_core::tpm_chain as core;
+        let k = core::ChainKey::derive(&[0x5E; 64]).unwrap();
+        let handle = 0x0180_0263;
+        assert_eq!(k.policy(), policy_signed_digest(&key_name(&k.public()).unwrap()));
+        let mut ix = ChainIndex::define(handle, k.policy());
+        let (s0, n0) = ix.start_session().unwrap();
+        let first = core::authorise_first_extend(&k, core::FirstExtend::Init, handle, &n0, &[0xA0; 32]).unwrap();
+        assert_eq!(ix.extend(s0, &k.public(), &first.sig, &first.r).unwrap(), first.child);
+        let (s1, n1) = ix.start_session().unwrap();
+        let next = core::authorise_extend(&k, handle, &n1, &first.child, &[0xA1; 32]).unwrap();
+        assert_eq!(ix.extend(s1, &k.public(), &next.sig, &next.r).unwrap(), next.child);
+        // a first-extend authorisation is of no use on a written index, and an ordinary one of none on an unwritten
+        let (s2, n2) = ix.start_session().unwrap();
+        let again = core::authorise_first_extend(&k, core::FirstExtend::Anchor, handle, &n2, &[0xA2; 32]).unwrap();
+        assert!(ix.extend(s2, &k.public(), &again.sig, &again.r).is_err());
+        ix.recreate(k.policy());
+        let (s3, n3) = ix.start_session().unwrap();
+        let ordinary = core::authorise_extend(&k, handle, &n3, &[0; 32], &[0xA3; 32]).unwrap();
+        assert!(ix.extend(s3, &k.public(), &ordinary.sig, &ordinary.r).is_err());
+        assert_eq!(ix.value(), None);
+    }
 }
