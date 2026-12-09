@@ -57,6 +57,15 @@ cpHash:**
 | Delete and re-create with the **same** policy: the Name is identical; the old authorisations | refused; nothing can extend the new index but a fresh signature |
 | Delete and re-create with a policy the attacker can satisfy | a **different Name** |
 
+**The second implementation (the auditor's condition, RESP-r18 §3.3): swtpm 0.7.1 with `tpm2-tools` 5.4**, in a
+throwaway container on the build box, 2026-12-09. Probe 2's rows 1–6 gave the same results: both unsigned extends
+refused; the signed one accepted and equal to SHA-256(old ‖ r); the used session, the replayed signature and the
+swapped command refused; the index re-created under the same policy has the same Name and accepts no old
+authorisation. Row 7 is not confirmed there in form: the attacker's key did not load (the emulator ran without a
+resource manager and was out of object slots), and the Name differed only because the policy bytes did. Probe 1's
+delete, re-create and replay reached the sibling value on swtpm too; its certify step failed in that container for
+the same reason and is confirmed on the physical TPM only.
+
 ## 3. The five options
 
 | # | Option | Closes the fan-out against root | Unattended restart | New code in the enclave | What it leans on |

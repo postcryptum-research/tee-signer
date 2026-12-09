@@ -3,7 +3,7 @@
 # held elsewhere (stand-in for the enclave), bound to the session nonce and to the exact command (cpHash).
 # One index at its own handle, created here and removed at exit; every other TPM object is only listed.
 set -u
-export TPM2TOOLS_TCTI=device:/dev/tpmrm0
+export TPM2TOOLS_TCTI=${TPM2TOOLS_TCTI:-device:/dev/tpmrm0}   # another TPM: set TPM2TOOLS_TCTI
 IDX=0x01800263
 W=$(mktemp -d "$PWD/run.XXXX"); cd "$W"
 tpm2_getcap handles-nv-index > nv.before; tpm2_getcap handles-persistent > pers.before

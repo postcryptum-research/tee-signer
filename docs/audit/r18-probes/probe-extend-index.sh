@@ -2,7 +2,7 @@
 # Probe for issue #63's fix class on a physical TPM: an extend-type NV index, certified by a restricted key.
 # Touches ONE index at its own handle, created here and removed at exit; every other object is only listed.
 set -u
-export TPM2TOOLS_TCTI=device:/dev/tpmrm0
+export TPM2TOOLS_TCTI=${TPM2TOOLS_TCTI:-device:/dev/tpmrm0}   # another TPM: set TPM2TOOLS_TCTI
 IDX=0x01800263
 W=$(mktemp -d "$PWD/run.XXXX"); cd "$W"
 tpm2_getcap handles-nv-index > nv.before; tpm2_getcap handles-persistent > pers.before
