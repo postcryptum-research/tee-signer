@@ -2436,3 +2436,146 @@ fn reaudit_1206_f1_a_judgement_does_not_survive_a_change_of_policy() {
     let r = sign(&judged, &psbt);
     assert!(r.ok, "JUDGE then SIGN with nothing between: {:?}", r.reasons);
 }
+
+/// Issue #63 (the co-author's review of `main` `e644d60`, 2026-12-09; rated HIGH by the auditor): on a TPM-bound
+/// wallet the per-window cap is not enforced against the host. The counter proof certifies a VALUE, and every child
+/// sealed from one parent expects the same value, parent + 1. So the host judges k payouts from ONE parent blob —
+/// a restart between each, the counter untouched, so the parent stays the fresh blob and its proof arms every load
+/// with no owner — increments ONCE, and signs all k. No rollback, no substituted TPM.
+///
+/// This test RECORDS THE DEFECT: it passes while the defect is present. The fix (a design request to the auditor)
+/// turns the marked assertions around: of the siblings exactly one may sign, the others `STATE_STALE`.
+#[test]
+fn finding_issue_63_fan_out_from_one_blob_at_one_counter_value() {
+    let _guard = SESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let secp = Secp256k1::new();
+    let owner = p256_key(0xc1);
+    let recovery = p256_key(0xd2);
+    let entropy = [0x49u8; 32];
+
+    // --- a wallet with the tests' mandate (unlisted: 1,000,000 sat per transaction, 5,000,000 per window),
+    //     ten headers, anchored to the owner's TPM ---
+    call(op::TEST_RESET_SESSION, &[]);
+    let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: recovery.pk, genesis: None };
+    let treq = proto::TestInitRequest { init, seed: entropy, identity_sk: [0x66; 32], state: vec![] };
+    let r = call(op::TEST_INIT, &treq.encode());
+    assert!(r.ok, "{:?}", r.reasons);
+    let ir = proto::InitResponse::decode(&r.payload).unwrap();
+    let w = wallet(&entropy, bitcoin::Network::Regtest, 1);
+    let enclave_id = signer_core::sha256(&ir.identity_pk);
+    let genesis = Header {
+        version: bitcoin::block::Version::TWO,
+        prev_blockhash: bitcoin::BlockHash::all_zeros(),
+        merkle_root: bitcoin::TxMerkleNode::all_zeros(),
+        time: 1_000_000,
+        bits: CompactTarget::from_consensus(0x207f_ffff),
+        nonce: 0,
+    };
+    let cp = mine(&genesis, 1_000_000, 1);
+    let mandate = regtest_mandate(ir.fingerprint, &cp);
+    assert_eq!(mandate.destinations.unlisted.max_per_window, 5_000_000, "the cap this test is about");
+    let mut m = Message::PolicyUpdate { enclave_id, nonce: 0, mandate: mandate.encode(), sig: [0; 64] };
+    owner.sign(&mut m);
+    let r = call(
+        op::INSTALL,
+        &proto::SealedWith { sealed: ir.sealed.clone(), data: mandate.encode(), extra: Some(m.sig().to_vec()) }
+            .encode(),
+    );
+    assert!(r.ok, "install: {:?}", r.reasons);
+    let unbound = proto::SealedResponse::decode(&r.payload).unwrap().sealed;
+    let mut hs = Vec::new();
+    let mut prev = cp;
+    for i in 0..10u32 {
+        let h = mine(&prev, prev.time.checked_add(10).unwrap(), 100u32.checked_add(i).unwrap());
+        hs.push(serialize(&h));
+        prev = h;
+    }
+    let r = call(op::HEADERS, &proto::SealedWith { sealed: unbound, data: hs.concat(), extra: None }.encode());
+    assert!(r.ok, "headers: {:?}", r.reasons);
+    let unbound = proto::HeadersResponse::decode(&r.payload).unwrap().sealed;
+    let mut tpm = SoftTpm::new(0xe6, 0x5D, 3000);
+    let st = status_of(&unbound);
+    let mut anchor = Message::Anchor {
+        enclave_id,
+        nonce: 1,
+        boot_challenge: st.boot_challenge,
+        ak_pk: tpm.ak.pk,
+        nv_name: tpm.name,
+        counter: tpm.counter,
+        seq_seen: st.seq,
+        ops_seen: 0,
+        expected_policy: st.policy_digest,
+        sig: [0; 64],
+    };
+    owner.sign(&mut anchor);
+    let r = anchor_call(&tpm, &unbound, &anchor);
+    assert!(r.ok, "anchor: {:?}", r.reasons);
+    let parent = proto::SealedResponse::decode(&r.payload).unwrap().sealed;
+    tpm.increment();
+    let st = status_of(&parent);
+    assert!(st.tpm_bound && st.tpm_expected == 3001, "the parent is TPM-anchored and expects the live counter: {st:?}");
+
+    // eight payouts of 900,000 sat (902,000 with the fee), each from its own coin: every one is under the
+    // per-transaction cap, and the window has room for five
+    let payout = |i: u32| payout_psbt(&secp, &w, 1, 5u32.checked_add(i).unwrap(), 2_000_000, 900_000, 2_000).serialize();
+    let with = |sealed: &[u8], data: &[u8]| {
+        proto::SealedWith { sealed: sealed.to_vec(), data: data.to_vec(), extra: None }.encode()
+    };
+
+    // --- the control: the honest order (judge, increment, sign) on a TPM at the same value. The cap holds. ---
+    {
+        let mut honest = SoftTpm::new(0xe6, 0x5D, 3001); // the same key and index, its own timeline
+        call(op::TEST_RESET_SESSION, &[]);
+        let mut blob = parent.clone();
+        let mut signed = 0u32;
+        for i in 0..8u32 {
+            let r = fresh_call(&honest, op::JUDGE, &with(&blob, &payout(i)));
+            if !r.ok {
+                assert_eq!(r.reasons, vec!["CAP_UNLISTED_WINDOW"], "the honest order stops at the window cap");
+                break;
+            }
+            blob = proto::JudgeResponse::decode(&r.payload).unwrap().sealed;
+            honest.increment();
+            let r = fresh_call(&honest, op::SIGN, &with(&blob, &payout(i)));
+            assert!(r.ok, "honest sign {i}: {:?}", r.reasons);
+            signed = signed.checked_add(1).unwrap();
+        }
+        assert_eq!(signed, 5, "five payouts of 902,000 sat fit a 5,000,000-sat window, the sixth does not");
+    }
+
+    // --- the fan-out: eight judgements from the SAME parent, a restart between each, the counter untouched ---
+    let mut children = Vec::new();
+    for i in 0..8u32 {
+        call(op::TEST_RESET_SESSION, &[]); // a restart: the volatile marks are gone, nothing else changed
+        let r = fresh_call(&tpm, op::JUDGE, &with(&parent, &payout(i)));
+        // THE DEFECT: the parent is accepted as fresh every time, with no owner (the fix: still true for each —
+        // the judgement itself is harmless; what must change is how many of the children can ever sign)
+        assert!(r.ok, "judgement {i} from the same parent: {:?}", r.reasons);
+        let child = proto::JudgeResponse::decode(&r.payload).unwrap().sealed;
+        assert_eq!(status_of(&child).tpm_expected, 3002, "every sibling expects the same next counter value");
+        children.push(child);
+    }
+    assert_eq!(tpm.counter, 3001, "the counter has not moved through eight judgements");
+
+    // --- ONE increment, then sign every sibling ---
+    tpm.increment();
+    let mut txids = std::collections::BTreeSet::new();
+    let mut outflow = 0u64;
+    for (i, child) in children.iter().enumerate() {
+        call(op::TEST_RESET_SESSION, &[]);
+        let r = fresh_call(&tpm, op::SIGN, &with(child, &payout(u32::try_from(i).unwrap())));
+        // THE DEFECT (the fix turns this around: one sibling signs, seven are STATE_STALE)
+        assert!(r.ok, "sibling {i} signs after the single increment: {:?}", r.reasons);
+        let sr = proto::SignResponse::decode(&r.payload).unwrap();
+        let signed = Psbt::deserialize(&sr.psbt).unwrap();
+        assert_eq!(signed.inputs[0].partial_sigs.len(), 1, "sibling {i} carries the enclave's signature");
+        txids.insert(signed.unsigned_tx.compute_txid());
+        let receipt = Receipt::decode(&sr.receipt).unwrap();
+        assert_eq!(receipt.seq, 1, "every sibling is the wallet's 'first' payout: the same sequence number eight times");
+        outflow = outflow.checked_add(receipt.net_outflow).unwrap();
+    }
+    // THE DEFECT, in numbers (the fix: one transaction, 902,000 sat)
+    assert_eq!(txids.len(), 8, "eight distinct transactions signed");
+    assert_eq!(outflow, 7_216_000, "7,216,000 sat left a window whose cap is 5,000,000");
+    assert_eq!(tpm.counter, 3002, "for one increment of the hardware counter");
+}
