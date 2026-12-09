@@ -17,7 +17,8 @@ the code, the documents and the probe scripts himself; he did not run the reprod
   `open_full_fresh` accept on the certified counter equalling it: a value, with no binding to which blob.
 - **`docs/ENCLAVE.md` §4c was a false claim**, not covered by the existing labels: §4a's seq-fork is the tier without
   a counter, and "the bound holds against root inside the VM" was false as written.
-- **The documentation is corrected ahead of the fix** (#64; wording read and approved by the auditor).
+- The auditor asked for the documentation to be corrected ahead of the fix. **The owner decided otherwise the same
+  day:** the finding is the issue and the fix; the documents change with the fix. #64 was closed unmerged.
 - **The reproducer (#65)**: approved; it records the defect on the real dispatcher and marks the assertions the fix
   turns around.
 - **The node's migration to `v0.1.0` stays on hold** until the fix has an implementation pass.

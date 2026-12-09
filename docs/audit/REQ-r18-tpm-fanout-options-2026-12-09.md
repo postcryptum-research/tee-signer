@@ -1,14 +1,15 @@
 # REQ-r18 — the fan-out at one counter value (issue #63): five ways out, compared — DESIGN, options — 2026-12-09
 
-**Status:** for the owner's choice and the auditor's DESIGN review. No `core/` or `enclave/` code is written. The
-finding is issue #63 (HIGH); the documentation is corrected in #64; the reproducer is #65
+**Status:** for the auditor's DESIGN review; the choice among the options is made by the dev, the co-author and the
+auditor and reported to the owner (his word, 2026-12-09). No `core/` or `enclave/` code is written. The
+finding is issue #63 (HIGH); the documentation changes with the fix (the owner, 2026-12-09); the reproducer is #65
 (`finding_issue_63_fan_out_from_one_blob_at_one_counter_value`, green while the defect is present).
 
 **Answered 2026-12-09:** `RESP-r18-tpm-fanout-options-2026-12-09.md` — direction approved (option 5), not yet a
 DESIGN-PASS; K derived from the seed; the delete-and-re-create probe to be repeated on a second TPM implementation;
 the signing key in the enclave is for the owner to ratify.
 
-**What is asked.** The owner asked for the options set against each other. The dev recommends option 5 and asks the
+**What is asked.** The owner asked for the options set against each other. The dev chooses option 5 and asks the
 auditor to rule on it as the design; options 1–4 are recorded with the reason each is not the proposal.
 
 ## 1. The defect, in one paragraph
@@ -63,7 +64,7 @@ cpHash:**
 | 1 | Extend index; the host cannot delete it (the TPM's owner and lockout authorisations are kept off the server) | yes, while the secrets stay off the server | kept | small: the expectation becomes a hash | an operator secret typed on the server at setup; changes the TPM for every other user of it; a `TPM2_Clear` path must also be closed |
 | 2 | Extend index; the host never learns r (the enclave speaks to the TPM over a salted, parameter-encrypted session) | yes | kept | large: TPM session cryptography (KDFa, AES-CFB, session HMAC), command building | a pinned TPM decryption key |
 | 3 | A PCR and the attested reset count | yes, until a reboot | **lost on every reboot**; kept for a daemon restart | medium: a quote parser beside the NV one | a PCR nothing else extends; the attestation key in the endorsement hierarchy |
-| 4 | No hardware fix; #64's text stays | no | kept | none | the label: against root the bound is the hot float |
+| 4 | No hardware fix; the documentation is corrected to say so | no | kept | none | the label: against root the bound is the hot float |
 | **5** | **Extend index writable only with the enclave's signature (probe 2)** | **yes** | **kept** | **small: one P-256 signature and one SHA-256 per seal; the expectation becomes a hash** | the pinned index Name (already pinned), which now also fixes the write policy |
 
 Not verified beyond this table: options 1–3 were not built or probed; their rows are reasoning from the TPM
