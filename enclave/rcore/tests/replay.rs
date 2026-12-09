@@ -2517,7 +2517,8 @@ fn finding_issue_63_fan_out_from_one_blob_at_one_counter_value() {
 
     // eight payouts of 900,000 sat (902,000 with the fee), each from its own coin: every one is under the
     // per-transaction cap, and the window has room for five
-    let payout = |i: u32| payout_psbt(&secp, &w, 1, 5u32.checked_add(i).unwrap(), 2_000_000, 900_000, 2_000).serialize();
+    let payout =
+        |i: u32| payout_psbt(&secp, &w, 1, 5u32.checked_add(i).unwrap(), 2_000_000, 900_000, 2_000).serialize();
     let with = |sealed: &[u8], data: &[u8]| {
         proto::SealedWith { sealed: sealed.to_vec(), data: data.to_vec(), extra: None }.encode()
     };
@@ -2571,7 +2572,10 @@ fn finding_issue_63_fan_out_from_one_blob_at_one_counter_value() {
         assert_eq!(signed.inputs[0].partial_sigs.len(), 1, "sibling {i} carries the enclave's signature");
         txids.insert(signed.unsigned_tx.compute_txid());
         let receipt = Receipt::decode(&sr.receipt).unwrap();
-        assert_eq!(receipt.seq, 1, "every sibling is the wallet's 'first' payout: the same sequence number eight times");
+        assert_eq!(
+            receipt.seq, 1,
+            "every sibling is the wallet's 'first' payout: the same sequence number eight times"
+        );
         outflow = outflow.checked_add(receipt.net_outflow).unwrap();
     }
     // THE DEFECT, in numbers (the fix: one transaction, 902,000 sat)
