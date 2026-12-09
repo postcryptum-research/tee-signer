@@ -253,7 +253,7 @@ mod tests {
         assert_ne!(ix.name(), chain_name(0x0180_0263, &k.policy(), true));
     }
 
-    /// Probe 2, row 9 — the reason the first authorisation is issued by `INIT` and the owner's `Anchor` only: two
+    /// Probe 2, row 9 — the reason the first authorisation is issued by `INIT` alone: two
     /// authorisations over the unwritten index, the first used, the index re-created, the second is accepted.
     #[test]
     fn an_unspent_first_authorisation_survives_recreation() {
@@ -298,14 +298,14 @@ mod tests {
         assert_eq!(k.policy(), policy_signed_digest(&key_name(&k.public()).unwrap()));
         let mut ix = ChainIndex::define(handle, k.policy());
         let (s0, n0) = ix.start_session().unwrap();
-        let first = core::authorise_first_extend(&k, core::FirstExtend::Init, handle, &n0, &[0xA0; 32]).unwrap();
+        let first = core::authorise_first_extend_at_init(&k, handle, &n0, &[0xA0; 32]).unwrap();
         assert_eq!(ix.extend(s0, &k.public(), &first.sig, &first.r).unwrap(), first.child);
         let (s1, n1) = ix.start_session().unwrap();
         let next = core::authorise_extend(&k, handle, &n1, &first.child, &[0xA1; 32]).unwrap();
         assert_eq!(ix.extend(s1, &k.public(), &next.sig, &next.r).unwrap(), next.child);
         // a first-extend authorisation is of no use on a written index, and an ordinary one of none on an unwritten
         let (s2, n2) = ix.start_session().unwrap();
-        let again = core::authorise_first_extend(&k, core::FirstExtend::Anchor, handle, &n2, &[0xA2; 32]).unwrap();
+        let again = core::authorise_first_extend_at_init(&k, handle, &n2, &[0xA2; 32]).unwrap();
         assert!(ix.extend(s2, &k.public(), &again.sig, &again.r).is_err());
         ix.recreate(k.policy());
         let (s3, n3) = ix.start_session().unwrap();

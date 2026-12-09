@@ -37,7 +37,7 @@ pub const TO_SIGN_LEN: usize = 68;
 const K_LABEL: &[u8] = b"tee-signer/tpm-extend-auth/v1";
 
 /// K: the key whose signature the chain index's policy demands. Derived from the wallet seed, used for nothing but
-/// [`authorise_extend`] and [`authorise_first_extend`].
+/// [`authorise_extend`] and [`authorise_first_extend_at_init`].
 pub struct ChainKey(p256::ecdsa::SigningKey);
 
 impl ChainKey {
@@ -89,17 +89,6 @@ impl ChainKey {
     }
 }
 
-/// The two operations that may sign over the UNWRITTEN Name (RESP-r18 c2). An unspent authorisation of that kind is
-/// accepted by a deleted and re-created index (probe 2, row 9), so there must be exactly one per K outside the
-/// owner's hands: `INIT` creates the seed, hence K; `Anchor` is the owner's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FirstExtend {
-    /// `INIT` of a wallet born bound.
-    Init,
-    /// The owner's `Anchor`.
-    Anchor,
-}
-
 /// An authorisation for one extend: the data and K's signature. The host presents the signature in the policy
 /// session whose nonce it deposited, then extends with `r`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,11 +114,12 @@ pub fn authorise_extend(
     Some(ExtendAuth { r: *r, sig, child: child_value(v, r) })
 }
 
-/// Authorise the FIRST extend, from the unwritten index to SHA-256(0³² ‖ r). The caller names which of the two
-/// permitted operations it is; there is no third variant to name.
-pub fn authorise_first_extend(
+/// Authorise the FIRST extend, from the unwritten index to SHA-256(0³² ‖ r). **For `INIT` alone** (REQ-r18a §3b):
+/// an unspent authorisation of this kind is accepted by a deleted and re-created index (probe 2, row 9), and an
+/// unwritten index cannot be attested, so there must be exactly one per K — `INIT` creates the seed, hence K. The
+/// shell's `ops_table` test holds the list of callers at one.
+pub fn authorise_first_extend_at_init(
     k: &ChainKey,
-    _by: FirstExtend,
     handle: u32,
     session_nonce: &[u8],
     r: &[u8; CHAIN_LEN],
@@ -288,7 +278,7 @@ mod tests {
     fn the_first_extend_is_signed_over_the_unwritten_name() {
         let k = ChainKey::derive(&[9; 64]).unwrap();
         let (nonce, r) = ([1u8; 32], [3u8; 32]);
-        let first = authorise_first_extend(&k, FirstExtend::Init, 0x0180_0263, &nonce, &r).unwrap();
+        let first = authorise_first_extend_at_init(&k, 0x0180_0263, &nonce, &r).unwrap();
         assert_eq!(first.child, child_value(&[0; 32], &r));
         let mut m = [0u8; 68];
         m[..32].copy_from_slice(&nonce);
@@ -306,7 +296,7 @@ mod tests {
         for len in [0usize, 1, 16, 31, 33, 64] {
             let nonce = alloc::vec![0xAB; len];
             assert!(authorise_extend(&k, 1, &nonce, &[0; 32], &[1; 32]).is_none(), "len {len}");
-            assert!(authorise_first_extend(&k, FirstExtend::Anchor, 1, &nonce, &[1; 32]).is_none(), "len {len}");
+            assert!(authorise_first_extend_at_init(&k, 1, &nonce, &[1; 32]).is_none(), "len {len}");
         }
     }
 
