@@ -50,8 +50,12 @@ case "$out" in *REFUSED*"already in use"*) echo "  occupied ak handle (0x8100010
 if out=$("$SD" tpm-setup --tcti "$TCTI" --ak-handle "$AK" --nv-index 0x01c00002 --out "$S/never.json" 2>&1); then echo "UNEXPECTED: setup on an OCCUPIED nv index accepted: $out"; exit 1; fi
 case "$out" in *REFUSED*"already defined"*) echo "  occupied nv index (0x01c00002 = the EK certificate) → refused ✓";; *) echo "UNEXPECTED: $out"; exit 1;; esac
 tpm2_getcap handles-persistent > "$S/h.txt"; tpm2_getcap handles-nv-index >> "$S/h.txt"; diff -q "$S/handles-before.txt" "$S/h.txt" >/dev/null && echo "  refusals created nothing ✓"
-echo "=== tpm-setup at $AK / $NV ==="
-"$SD" tpm-setup --tcti "$TCTI" --ak-handle "$AK" --nv-index "$NV" --out "$S/tpm-setup.json" 2>/dev/null
+if out=$("$SD" tpm-setup --tcti "$TCTI" --ak-handle "$AK" --nv-index "$NV" --chain-index 0x01c00002 --out "$S/never.json" 2>&1); then echo "UNEXPECTED: setup with an OCCUPIED chain index accepted: $out"; exit 1; fi
+case "$out" in *REFUSED*"named for the chain"*) echo "  occupied chain index → refused, and nothing was created ✓";; *) echo "UNEXPECTED: $out"; exit 1;; esac
+tpm2_getcap handles-persistent > "$S/h.txt"; tpm2_getcap handles-nv-index >> "$S/h.txt"; diff -q "$S/handles-before.txt" "$S/h.txt" >/dev/null || { echo "UNEXPECTED: a refused setup left something"; exit 1; }
+echo "=== tpm-setup at $AK / $NV, the chain handle $CH checked free (the FAQ's command form) ==="
+"$SD" tpm-setup --tcti "$TCTI" --ak-handle "$AK" --nv-index "$NV" --chain-index "$CH" --out "$S/tpm-setup.json" 2>/dev/null
+grep -qi "^- $(norm "$CH")$" <(tpm2_getcap handles-nv-index) && { echo "UNEXPECTED: tpm-setup defined the chain index"; exit 1; } || echo "  the chain index is not created by tpm-setup ✓"
 # a new counter index does not start at 0: the TPM seeds it above the last value of any counter ever
 # deleted on it (monotonic across define/undefine, TPM 2.0 part 1) — only equality with the sealed
 # expectation ever matters, the absolute value is opaque

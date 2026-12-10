@@ -3,8 +3,12 @@
 # only on a node that HAS /dev/tpmrm0 (a Trusted-Launch vTPM, or a physical TPM) — compose refuses to
 # start the sidecar when the device is missing, which is the right answer.
 #   TEE_TPM_GID   the node's `tss` group id (`getent group tss | cut -d: -f3`): the sidecar runs as uid 999
-#   TEE_TPM_SPEC  the transport, default tss:device:/dev/tpmrm0?ak=0x81000200&nv=0x01800200 — the two
-#                 handles `signerd tpm-setup` was run with on this node (never defaults inside signerd)
+#   TEE_TPM_SPEC  the transport, default tss:device:/dev/tpmrm0?ak=0x81000200&nv=0x01800200&chain=0x01800201 —
+#                 the three handles `signerd tpm-setup` was run with on this node (never defaults inside
+#                 signerd). `chain=` is the chain index (REQ-r18, issue #63): a wallet initialised with it is
+#                 born with a chain; without it the wallet is bound to the counter alone, which the owner's
+#                 tool refuses unless asked for (`init --counter-only`). It changes nothing for a wallet that
+#                 already exists: a chain starts at `init` only.
 #   TEE_TPM_AUTH  the authValue of the key and the counter (mandatory: a shared TPM without it lets any
 #                 process on the node pause the signer by incrementing the counter)
 services:
@@ -14,5 +18,5 @@ services:
     group_add:
       - "${TEE_TPM_GID:?set TEE_TPM_GID to the node's tss group id}"
     environment:
-      SIGNERD_TPM: "${TEE_TPM_SPEC:-tss:device:/dev/tpmrm0?ak=0x81000200&nv=0x01800200}"
+      SIGNERD_TPM: "${TEE_TPM_SPEC:-tss:device:/dev/tpmrm0?ak=0x81000200&nv=0x01800200&chain=0x01800201}"
       SIGNERD_TPM_AUTH: "${TEE_TPM_AUTH:?set TEE_TPM_AUTH (the TPM objects' authValue)}"
