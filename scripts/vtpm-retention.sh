@@ -98,6 +98,7 @@ print('[$L] PASS: the state opened on the first fresh call and sealed twice:', {
   echo "[$L] recorded for the next round: counter $(sed -n 1p "$S/values.txt") chain $(sed -n 2p "$S/values.txt")" ;;
 contrast-setup)
   ! handles | grep -qi "^- $(norm "$CT")$" || { echo "REFUSED: $CT is in use on this TPM"; exit 1; }
+  : > "$S/contrast.defining"                 # said before the index exists, so a teardown after a failure here removes it
   tpm2_nvdefine -C o -s 8 -a "authread|authwrite|no_da|nt=counter|orderly" "$CT" >/dev/null
   tpm2_nvincrement -C "$CT" "$CT"; tpm2_nvincrement -C "$CT" "$CT"
   counter "$CT" > "$S/contrast.txt"; echo "contrast (orderly counter at $CT): $(cat "$S/contrast.txt")" ;;
@@ -108,9 +109,11 @@ contrast-check)
   [ -n "$X" ] && echo "$X" > "$S/contrast.txt" || true ;;
 teardown)
   "$SD" tpm-teardown --tcti "$TCTI" --ak-handle "$AK" --nv-index "$NV" --chain-index "$CH" --setup-file "$S/tpm-chain-record.json"
-  [ ! -e "$S/contrast.txt" ] || tpm2_nvundefine -C o "$CT" >/dev/null
+  if [ -e "$S/contrast.defining" ] && handles | grep -qi "^- $(norm "$CT")$"; then tpm2_nvundefine -C o "$CT" >/dev/null; fi
   handles > "$S/handles-after.txt"
-  diff -u "$S/handles-before.txt" "$S/handles-after.txt" && echo "TPM handle lists: identical to before"
+  # a leftover is a failure, and the records stay for whoever removes it by hand
+  if ! diff -u "$S/handles-before.txt" "$S/handles-after.txt"; then echo "TEARDOWN FAILED: the TPM's handle lists differ from before (records kept in $S)"; exit 1; fi
+  echo "TPM handle lists: identical to before"
   rm -rf "$S" ;;
 *) sed -n 2,17p "$0"; exit 2 ;;
 esac

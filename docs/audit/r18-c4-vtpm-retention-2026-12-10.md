@@ -39,10 +39,9 @@ TPM2_PT_FIRMWARE_VERSION_1: raw: 0x20200312
 TPM2_PT_FIRMWARE_VERSION_2: raw: 0x120004
 ```
 
-The node's record of 2026-11-17 holds four of these, and they are equal: revision `0x8A`, manufacturer
-`0x4D534654`, vendor string 1 `0x54504D20`, firmware version 1 `0x20200312`. **Not compared yet:** firmware
-version 2 and the other vendor strings are not in that record; one read-only `tpm2_getcap properties-fixed` on the
-node at the deploy gate closes it. A difference there means this run does not carry over.
+The public record of the node's vTPM (`deploy/README.md`, 2026-11-17) holds three of these, and they are equal:
+manufacturer `0x4D534654`, revision `0x8A`, firmware version 1 `0x20200312`. The other fields were **not compared
+at the time of the run**; the read on the node (last section) compares all thirteen.
 
 ## The run
 

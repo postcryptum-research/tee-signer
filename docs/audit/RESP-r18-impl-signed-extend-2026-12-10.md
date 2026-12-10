@@ -67,6 +67,9 @@ physical TPM; the real-TPM output on PR #67. On §4 the auditor withdrew his rea
 **A watch item, not a reopening:** the nightly libFuzzer job must finish green before the merge. A decode panic
 found there would be a separate fix of its own class (an abort on host-supplied bytes), not a question about the chain.
 
-Unchanged: the reset test on the node's vTPM is the deploy gate and the auditor sees its result; the pass is not the
+**c4, later the same day (relayed):** the auditor ruled that a run on a throwaway VM with the product's own
+binaries, plus a comparison of the vTPM's fixed properties with the node's, discharges c4 in place of a reset test
+on the node; the run, the comparison and his confirmation are in `r18-c4-vtpm-retention-2026-12-10.md` — c4 is
+discharged in full. Unchanged: the pass is not the
 co-author's sign-off on #67; the T2 migration waits for the owner's direct go after the deploy gate.
 
