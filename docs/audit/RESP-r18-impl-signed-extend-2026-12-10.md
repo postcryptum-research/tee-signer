@@ -55,3 +55,18 @@ policyDigest″ = H(policyDigest′ ‖ policyRef) — the second step is taken 
   resource manager the tools fail on the emulator (`out of memory for object contexts`), so those two rows are
   **not measured on the emulator** — their results stand as measured on the physical TPM (REQ-r18a §3a).
 - **The real-TPM runs** are recorded on PR #67.
+
+## 6. The pass is bound (relayed, 2026-12-10)
+
+**IMPL-PASS BOUND at `08df0be`.** The auditor confirmed the three conditions firsthand: CI run 48438469403 at
+`08df0be` green, with `policy_names_and_cphash_match_a_physical_tpm`, `key_name_matches_a_physical_tpm` and
+`r18_of_eight_siblings_one_signs` in its log; probe rows 1–8 on the emulator, rows 9 and 10 standing on the
+physical TPM; the real-TPM output on PR #67. On §4 the auditor withdrew his reading: `PolicyUpdate()` takes the
+`policyRef` step unconditionally, so the double hash is the specification's.
+
+**A watch item, not a reopening:** the nightly libFuzzer job must finish green before the merge. A decode panic
+found there would be a separate fix of its own class (an abort on host-supplied bytes), not a question about the chain.
+
+Unchanged: the reset test on the node's vTPM is the deploy gate and the auditor sees its result; the pass is not the
+co-author's sign-off on #67; the T2 migration waits for the owner's direct go after the deploy gate.
+
