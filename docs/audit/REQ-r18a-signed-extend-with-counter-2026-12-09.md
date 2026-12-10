@@ -103,6 +103,9 @@ The sequence that breaks it, found while working out the message format:
   attacker when the chain index is lost: re-provisioned on the same TPM, or the TPM cleared. (A replaced TPM was
   already a recovery before this change: a bound state accepts no `Anchor` that names another attestation key.)
   It gets a row in the failure table when the documents change with the fix.
+  **Narrowed by the co-author (review of #67, 2026-12-09):** a cleared TPM was a recovery already as well —
+  the attestation key `tpm-setup` makes is a primary of the owner hierarchy, and a clear changes that hierarchy's
+  seed. The new cost is one case: the chain index is lost while the attestation key and the counter stand.
   **Accepted by the owner (relayed, 2026-12-10):** the cost is accepted — root reaches the same outcome today by
   deleting the state file, so the lost index adds no power to root; it is a loss of availability on this server,
   answered by recovery from the seed.
