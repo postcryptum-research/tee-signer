@@ -135,3 +135,7 @@ separate go). The thirteen fields listed above — family, level, revision, day 
 vendor strings, the vendor TPM type, firmware versions 1 and 2 — are **identical** on the node and on the throwaway
 VM (`diff` of the two lists: empty). The run's result carries over to the node's vTPM. For the auditor to confirm.
 
+
+**Confirmed by the auditor (relayed, 2026-12-10):** read at `5cdaded`; c4 is discharged in full. The host-fault
+residual is a carried limit, not a gate. A discharged c4 does not authorise the deployment: the co-author's
+sign-off, the merge and the owner's direct go remain.
