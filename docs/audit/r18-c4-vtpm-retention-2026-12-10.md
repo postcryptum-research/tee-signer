@@ -118,3 +118,12 @@ lists identical to before the run.
 - **Residual, stated:** a fault of the host itself cannot be induced. For that case the result leans on the
   platform keeping the vTPM state, and on the enclave's two checks: a state opens only at the sealed counter and
   chain values.
+
+## The auditor's ruling (relayed, 2026-12-10)
+
+Read firsthand at `aba912c`. **c4 is discharged up to one open step:** a read-only `tpm2_getcap properties-fixed`
+on the node at the deploy gate, every field compared with the values above; a difference voids the carry-over.
+The D-series machine is accepted: the variable is the platform's vTPM, not the VM size, and the substitution was
+forced. The orderly contrast is what makes the check non-vacuous — it told a kept value from a lost one. The
+host-fault residual is the right one to carry. The host-side changes in the range since `08df0be` (`signerd`'s
+failed persist on a missing authorisation, `owner-cli`'s `anchor_chain`) were read and found to tighten, not loosen.
