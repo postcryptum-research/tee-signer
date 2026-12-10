@@ -127,3 +127,11 @@ The D-series machine is accepted: the variable is the platform's vTPM, not the V
 forced. The orderly contrast is what makes the check non-vacuous — it told a kept value from a lost one. The
 host-fault residual is the right one to carry. The host-side changes in the range since `08df0be` (`signerd`'s
 failed persist on a missing authorisation, `owner-cli`'s `anchor_chain`) were read and found to tighten, not loosen.
+
+## The node's vTPM, read 2026-12-10 (the open step)
+
+One read-only `tpm2_getcap properties-fixed` on the node (no write, no restart; owner's word that a read needs no
+separate go). The thirteen fields listed above — family, level, revision, day and year, manufacturer, the four
+vendor strings, the vendor TPM type, firmware versions 1 and 2 — are **identical** on the node and on the throwaway
+VM (`diff` of the two lists: empty). The run's result carries over to the node's vTPM. For the auditor to confirm.
+
