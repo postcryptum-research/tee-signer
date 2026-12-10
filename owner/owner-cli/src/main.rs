@@ -1501,6 +1501,11 @@ struct WalletRecord {
     /// second without `--i-have-investigated`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_seen_chain: Option<ChainSeen>,
+    /// REQ-r18: the owner asked, in writing, for a binding to the TPM counter ALONE (`--counter-only` at `init` or
+    /// at the first `anchor`): when, and at which command. Absent: never asked — `anchor` then refuses a state
+    /// without a chain until it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    counter_only_chosen: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -2331,6 +2336,10 @@ enum Cmd {
         /// with --i-have-investigated; both digests are logged.
         #[arg(long)]
         accept_policy: Option<String>,
+        /// REQ-r18: bind (or keep) a wallet WITHOUT a chain index on the TPM counter alone. Asked once; recorded.
+        /// On the counter alone root can make several children of one state sign (issue #63).
+        #[arg(long)]
+        counter_only: bool,
     },
     /// Hand the owner role to another key (a timelocked loosening, signed by the current owner).
     RotateOwner {
@@ -2905,7 +2914,11 @@ fn main() -> Result<()> {
                     chain,
                 }),
                 last_seen_chain: None,
+                counter_only_chosen: None,
             };
+            if *counter_only && rec.genesis.as_ref().is_some_and(|g| g.chain.is_none()) {
+                rec.counter_only_chosen = Some(format!("{} init --counter-only", now_utc()));
+            }
             if is_auto_arm(&rec.tier) {
                 eprintln!("AUTO_ARM: this enclave was built with the pause after a restart compiled OUT (REQ-r7 §2.6). Rollback protection is OFF: the loss bound against root is the hot-wallet float. It has its own MRENCLAVE and is never ceremony-signed.");
                 if !*accept_auto_arm {
@@ -3325,6 +3338,7 @@ fn main() -> Result<()> {
             proof_nonce_file,
             i_have_investigated,
             accept_policy,
+            counter_only,
         } => {
             let sd = client(&cli)?;
             let rec_path = cli.wallet_record.clone().ok_or_else(|| anyhow!("anchor needs --wallet-record <wallet.json> (or OWNER_WALLET): the counts and the policy you last saw live there (C-R7-5, REQ-r12)"))?;
@@ -3387,7 +3401,7 @@ fn main() -> Result<()> {
                     let born = w.genesis.as_ref().and_then(|g| g.chain.as_ref());
                     match born {
                         Some(c) if c.handle.eq_ignore_ascii_case(h) => {
-                            println!("chain: index {h}; the TPM must hold this wallet's index there (Name {}…) — a deleted or foreign index is refused by the enclave, and the wallet is then recovered from the seed", &c.name[..c.name.len().min(16)]);
+                            println!("chain: index {h}; the TPM must hold this wallet's index there (`signerd tpm-info` shows chain_name_hex {}) — a deleted or foreign index is refused by the enclave, and the wallet is then recovered from the seed", c.name);
                         }
                         Some(c) => bail!("REFUSED to anchor: the enclave attests a chain at {h}, your record says this wallet was born with its chain at {} — not the state of this wallet; tell the auditor", c.handle),
                         None => bail!("REFUSED to anchor: the enclave attests a chain at {h} and your record holds none for this wallet — not the state your record describes; tell the auditor"),
@@ -3398,7 +3412,15 @@ fn main() -> Result<()> {
                     if w.genesis.as_ref().is_some_and(|g| g.chain.is_some()) {
                         bail!("REFUSED to anchor: your record says this wallet was born with a chain and the enclave attests a state WITHOUT one — a chain is never dropped; not this wallet's state; tell the auditor");
                     }
-                    eprintln!("WARNING: this wallet is bound to the TPM counter ALONE (no chain index): root can make several children of one state sign, each within the policy (issue #63). A wallet gets a chain at `init`, on a server whose `SIGNERD_TPM` names one.");
+                    // the counter alone is the owner's STATED choice: asked for in writing once (here or at `init`),
+                    // recorded, and said again at every anchor
+                    if w.counter_only_chosen.is_none() {
+                        if !*counter_only {
+                            bail!("REFUSED to anchor: this would bind the wallet to the TPM counter ALONE (no chain index) — on the counter alone root can make several children of one state sign, each within the policy (issue #63). A wallet gets a chain only at `init`, on a server whose `SIGNERD_TPM` names one. If the counter alone is what you want for this wallet, repeat with --counter-only (recorded)");
+                        }
+                        w.counter_only_chosen = Some(format!("{} anchor --counter-only", now_utc()));
+                    }
+                    eprintln!("WARNING: COUNTER-ONLY binding, by your choice ({}): no chain index. Root can make several children of one state sign, each within the policy (issue #63). A wallet gets a chain at `init`, on a server whose `SIGNERD_TPM` names one.", w.counter_only_chosen.as_deref().unwrap_or(""));
                     None
                 }
             };

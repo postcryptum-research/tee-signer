@@ -102,3 +102,18 @@ chain on the software transport). CI on PR #67 is the gate for the merge.
 An IMPL-PASS for the core/enclave diff of `r18-signed-extend` against `main`, your ruling on §3 point 1, and your
 word on whether either of the first two items of §4 is a condition of the merge. The node is not touched by this
 change: the migration of the T2 wallet waits for your pass and the owner's direct go.
+
+## 6. After the pass: the co-author's reviews of the host side and the documents (2026-12-10)
+
+No file under `core/` or `enclave/` changed after `08df0be`. On the untrusted side and in the documents:
+
+- **`signerd`:** a write of a state WITH a chain that finds no authorisation waiting is a failed persist, said
+  before the counter moves (it was skipped without a word and the counter incremented — liveness only). Test in
+  `chain_tests`.
+- **`owner-cli`:** the route "born unbound, bound by the first `anchor`" reached the counter alone on a warning.
+  Now that anchor is refused until `--counter-only` is given, once; the record keeps when and where it was asked
+  (`counter_only_chosen`), as `init --counter-only` does. The anchor prints the index's Name whole.
+- **Documents:** the lost-index cost is narrowed to the one new case (the chain index lost while the attestation
+  key and the counter stand — a cleared or replaced TPM was a recovery already); `deploy/README.md` says an
+  existing wallet stays on the counter alone; `docs/RELEASES.md` says issue #63 is open in the tag `v0.1.0`.
+

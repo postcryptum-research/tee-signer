@@ -603,7 +603,9 @@ state was written, not which copy was written; the chain index holds a value tha
 move, one step per state, so of several copies made from one state only one ever opens. `tpm-setup` only checks
 that this handle is free: the signer creates the index itself at `init`, because its lock is a key the enclave
 makes for that wallet. A wallet has a chain only if it was born with one — on a server whose transport names
-`chain=` (the overlay below does). Now start the stack with
+`chain=` (the overlay below does). A wallet born without a TPM and anchored afterwards is bound to the counter
+alone: its first `anchor` refuses until you add `--counter-only`, once, and the record keeps that choice. Now
+start the stack with
 the TPM overlay, which maps `/dev/tpmrm0` into the sidecar and hands it the transport and the password:
 
 ```sh
@@ -634,7 +636,7 @@ itself when the counter agrees — no `arm` at night. When it does not agree (th
 state was restored from a backup, someone replaced the TPM) the signer pauses with `STATE_STALE` and
 the plugin page tells you; you repeat the four anchor steps — the pause is the protection working.
 One case has no anchor: a wallet born with a chain index whose index is gone — see
-["The chain index is gone"](#the-chain-index-is-gone-deleted-or-the-tpm-was-cleared-what-now).
+["The chain index is gone"](#the-chain-index-is-gone-what-now).
 
 **From the R14 build on: the wallet is born bound to the TPM.** With the R14 enclave the TPM steps come
 *before* `init`, and there is no separate anchor for a new wallet: the enclave proves the TPM at `init`
@@ -704,7 +706,7 @@ signerd daemon proves the counter at `install` by itself. If `init` stopped betw
 and the counter step (a crash, a power cut), do not repair it: wipe the daemon's state directory and run
 `init` again — nothing exists yet but keys you have not funded.
 
-### The chain index is gone (deleted, or the TPM was cleared). What now?
+### The chain index is gone. What now?
 
 The wallet does not open on this server again, and no `anchor` brings it back. The enclave gives the permission
 for an index's very first step once, at `init`; a new index at the same handle starts empty and nothing will
@@ -712,7 +714,9 @@ ever write it. This is deliberate: it is what stops a copy of an old state from 
 index. Your coins are not on the server: restore the seed from the recovery blob
 (["The server died…"](#the-server-died--the-disk-is-gone--the-provider-deleted-the-vm-are-the-coins-lost)), sweep
 to a new wallet, and `init` a new one — on a free chain handle, or after `tpm-teardown --chain-index` removed the
-dead index. `tpm-teardown --chain-index 0x…` removes a chain index only with a `tpm-info` file taken **after**
+dead index. (A cleared or replaced TPM ended the wallet on that server before the chain existed too: the
+attestation key goes with it. What is new is the case where only the chain index is lost.)
+`tpm-teardown --chain-index 0x…` removes a chain index only with a `tpm-info` file taken **after**
 `init` (it holds the index's Name; `tpm-setup.json` does not, the index did not exist yet) — keep one beside
 `tpm-setup.json`. Root on the server could always stop your wallet by deleting its state file; deleting the
 index is the same power, with the same answer.

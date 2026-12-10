@@ -232,13 +232,16 @@ chain's handle (signed), and the enclave takes the live value from the TPM's att
 
 **What it costs.** A stop between the write of the blob and the extend leaves the blob one step ahead of the
 index: `STATE_STALE` until the owner anchors, as with the counter. **A chain index that is deleted cannot be
-brought back** — nothing signs over an unwritten Name again — so a wallet whose index is gone (deleted by root,
-re-provisioned, or the TPM cleared) does not open on that server any more and is recovered from the seed. Root
+brought back** — nothing signs over an unwritten Name again — so a wallet whose index is gone (deleted by root or
+re-provisioned, while the attestation key and the counter stand) does not open on that server any more and is
+recovered from the seed. (A cleared or replaced TPM was a recovery before R18 as well: the attestation key is a
+primary of the owner hierarchy, and a bound state accepts no `Anchor` for another key.) Root
 could always stop the wallet by deleting its state file; this adds no power to root, it removes the owner's
 `Anchor` as the way back from that one event. A wallet without a chain (born before R18, born unbound and
 anchored later, or born on a transport without a chain index) is bound to the counter alone; the attested card
-and status say which binding a wallet has, and the owner's tool refuses a born-bound card without a chain
-unless that tier is asked for in writing (`init --counter-only`).
+and status say which binding a wallet has, and the owner's tool takes that tier only when it is asked for in
+writing, once, recorded: `init --counter-only` for a born-bound card without a chain, `anchor --counter-only`
+for the anchor that would bind a state without one.
 
 **Host side.** `SIGNERD_TPM=tss:<tcti>?ak=0x81……&nv=0x01……&chain=0x01……`; the `software` transport carries a
 chain index in a new file; the `remote` agent has none (the counter alone). `tpm-setup --chain-index 0x…` only

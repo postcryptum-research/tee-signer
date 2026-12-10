@@ -105,7 +105,10 @@ openssl rand -hex 32 > "$S/anchor-nonce.txt"
 python3 -c "import json;d=json.load(open('$S/anchor-proof.json'))['response'];print('  real TPMS_ATTEST:', len(d['attest_hex'])//2, 'bytes (magic', d['attest_hex'][:8], 'type', d['attest_hex'][8:12] + '), sig', len(d['sig_hex'])//2, 'bytes')"
 echo "--- REQ-r9a, the 2026-11-18 case against the real TPM: two state writes between the owner's certify and the anchor's apply; the anchor pins the LIVE counter ---"
 "$OC" freeze >/dev/null; "${OCW[@]}" unfreeze --key "$S/owner.key" >/dev/null   # two persists → the PTT counter is 2 past the attested value
-"${OCW[@]}" anchor --key "$S/owner.key" --tpm-info-file "$S/tpm-info.json" --proof-file "$S/anchor-proof.json" --proof-nonce-file "$S/anchor-nonce.txt" | grep -E "attested counter|anchored"
+# REQ-r18: this wallet was born unbound, so the anchor binds it to the counter ALONE — refused until asked for in writing
+if out=$("${OCW[@]}" anchor --key "$S/owner.key" --tpm-info-file "$S/tpm-info.json" --proof-file "$S/anchor-proof.json" --proof-nonce-file "$S/anchor-nonce.txt" 2>&1); then echo "UNEXPECTED: a counter-only anchor accepted without --counter-only: $out"; exit 1; fi
+case "$out" in *"REFUSED to anchor"*"--counter-only"*) echo "  an anchor to the counter alone → refused until --counter-only";; *) echo "UNEXPECTED: $out"; exit 1;; esac
+"${OCW[@]}" anchor --key "$S/owner.key" --tpm-info-file "$S/tpm-info.json" --proof-file "$S/anchor-proof.json" --proof-nonce-file "$S/anchor-nonce.txt" --counter-only | grep -E "attested counter|anchored"
 C0=$(python3 -c "import json;print(json.load(open('$S/tpm-info.json'))['response']['counter'])")
 "$SD" tpm-info --state-dir "$S/state" --url http://127.0.0.1:7393 --out "$S/tpm-info-anchored.json"
 "${OCW[@]}" status | python3 -c "

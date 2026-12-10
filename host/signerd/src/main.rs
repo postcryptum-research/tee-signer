@@ -361,6 +361,7 @@ impl Daemon {
         std::fs::rename(&tmp, &path)?;
         let dir = std::fs::File::open(&self.state_dir)?;
         dir.sync_all()?;
+        let sealed_now = sealed.clone();
         self.sealed = Some(sealed);
         // REQ-r9: every persisted blob expects the counter one higher — increment after the blob is
         // durable (seal → persist → increment). A failure here leaves blob = N+1, counter = N: the
@@ -379,6 +380,23 @@ impl Daemon {
                         return Err(anyhow!("the state was written but the TPM chain index could not be extended ({e:#}): the enclave refuses STATE_STALE until the owner anchors (owner-cli anchor)"));
                     }
                     tracing::debug!("tpm chain index extended");
+                } else {
+                    // no authorisation is waiting. Right for a state without a chain; for a state WITH one the
+                    // extend this blob expects can no longer happen — said now, as the failed persist it is, and
+                    // before the counter moves (the status is the enclave's own reading of the blob just written)
+                    let chained = self
+                        .enclave
+                        .call(op::STATUS, &sealed_now)
+                        .ok()
+                        .filter(|r| r.ok)
+                        .and_then(|r| proto::StatusResponse::decode(&r.payload).ok())
+                        .is_some_and(|st| st.tpm_chain.is_some());
+                    if chained {
+                        error!(
+                            "the state written expects a chain extend and the enclave holds no authorisation for it"
+                        );
+                        return Err(anyhow!("the state was written but the enclave holds no authorisation for the TPM chain index's extend (taken already, or lost with a restart): the enclave refuses STATE_STALE until the owner anchors (owner-cli anchor)"));
+                    }
                 }
             }
             // F6 (re-audit of 2026-12-06): this is a failed persist, not a log line — the caller gets the error,
@@ -1994,8 +2012,13 @@ mod chain_tests {
         // the handle is never taken over
         let e = d.tpm.as_mut().unwrap().chain_define(&k_pk).unwrap_err().to_string();
         assert!(e.contains("REFUSED"), "{e}");
-        // the authorisation was taken once: nothing is left to extend with
+        // the authorisation was taken once: nothing is left to extend with — and a write of a state with a chain
+        // that finds none is a failed persist, said before the counter moves (the co-author's review of #67)
         assert!(!d.call(op::CHAIN_AUTH, &[]).unwrap().ok);
+        let e = d.persist(ir.sealed.clone()).unwrap_err().to_string();
+        assert!(e.contains("no authorisation") && e.contains("anchor"), "{e}");
+        assert_eq!(d.health().0, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(tpm_file(&scratch)["counter"], 1, "the counter is not moved past a missing extend");
         let _ = std::fs::remove_dir_all(&scratch);
     }
 
