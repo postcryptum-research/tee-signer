@@ -2028,6 +2028,43 @@ fn check_card_genesis(
     Ok(())
 }
 
+/// REQ-r18, at `anchor`: the chain of the state the enclave ATTESTS against the owner's record. A chain is never
+/// started or dropped by an anchor; a state without one is bound to the counter ALONE, and that is taken only when
+/// the owner asked for it in writing — once, at `init` or here (`--counter-only`), kept in the record.
+fn anchor_chain(w: &mut WalletRecord, st: &serde_json::Value, counter_only: bool) -> Result<Option<u32>> {
+    let chain = match st["tpm_chain"]["handle"].as_str() {
+        Some(h) => {
+            let handle = u32::from_str_radix(h.trim_start_matches("0x"), 16)
+                .map_err(|_| anyhow!("status: tpm_chain.handle `{h}`"))?;
+            let born = w.genesis.as_ref().and_then(|g| g.chain.as_ref());
+            match born {
+                Some(c) if c.handle.eq_ignore_ascii_case(h) => {
+                    println!("chain: index {h}; the TPM must hold this wallet's index there (`signerd tpm-info` shows chain_name_hex {}) — a deleted or foreign index is refused by the enclave, and the wallet is then recovered from the seed", c.name);
+                }
+                Some(c) => bail!("REFUSED to anchor: the enclave attests a chain at {h}, your record says this wallet was born with its chain at {} — not the state of this wallet; tell the auditor", c.handle),
+                None => bail!("REFUSED to anchor: the enclave attests a chain at {h} and your record holds none for this wallet — not the state your record describes; tell the auditor"),
+            }
+            Some(handle)
+        }
+        None => {
+            if w.genesis.as_ref().is_some_and(|g| g.chain.is_some()) {
+                bail!("REFUSED to anchor: your record says this wallet was born with a chain and the enclave attests a state WITHOUT one — a chain is never dropped; not this wallet's state; tell the auditor");
+            }
+            // the counter alone is the owner's STATED choice: asked for in writing once (here or at `init`),
+            // recorded, and said again at every anchor
+            if w.counter_only_chosen.is_none() {
+                if !counter_only {
+                    bail!("REFUSED to anchor: this would bind the wallet to the TPM counter ALONE (no chain index) — on the counter alone root can make several children of one state sign, each within the policy (issue #63). A wallet gets a chain only at `init`, on a server whose `SIGNERD_TPM` names one. If the counter alone is what you want for this wallet, repeat with --counter-only (recorded)");
+                }
+                w.counter_only_chosen = Some(format!("{} anchor --counter-only", now_utc()));
+            }
+            eprintln!("WARNING: COUNTER-ONLY binding, by your choice ({}): no chain index. Root can make several children of one state sign, each within the policy (issue #63). A wallet gets a chain at `init`, on a server whose `SIGNERD_TPM` names one.", w.counter_only_chosen.as_deref().unwrap_or(""));
+            None
+        }
+    };
+    Ok(chain)
+}
+
 /// REQ-r18 (issue #63): which binding the wallet was born with, by its ATTESTED card. A card that names a chain
 /// gives the handle, the enclave's key and the birth value; this tool computes the index's Name from them. A card
 /// of a wallet born bound to a TPM WITHOUT a chain is refused unless the owner asked for that tier in writing
@@ -3394,36 +3431,7 @@ fn main() -> Result<()> {
             // REQ-r18: a state with a chain is anchored WITH it — the handle goes into the signed message (the
             // enclave takes the chain's value from the TPM's attestation, and refuses another handle). An anchor
             // never starts a chain and never drops one.
-            let chain = match st["tpm_chain"]["handle"].as_str() {
-                Some(h) => {
-                    let handle = u32::from_str_radix(h.trim_start_matches("0x"), 16)
-                        .map_err(|_| anyhow!("status: tpm_chain.handle `{h}`"))?;
-                    let born = w.genesis.as_ref().and_then(|g| g.chain.as_ref());
-                    match born {
-                        Some(c) if c.handle.eq_ignore_ascii_case(h) => {
-                            println!("chain: index {h}; the TPM must hold this wallet's index there (`signerd tpm-info` shows chain_name_hex {}) — a deleted or foreign index is refused by the enclave, and the wallet is then recovered from the seed", c.name);
-                        }
-                        Some(c) => bail!("REFUSED to anchor: the enclave attests a chain at {h}, your record says this wallet was born with its chain at {} — not the state of this wallet; tell the auditor", c.handle),
-                        None => bail!("REFUSED to anchor: the enclave attests a chain at {h} and your record holds none for this wallet — not the state your record describes; tell the auditor"),
-                    }
-                    Some(handle)
-                }
-                None => {
-                    if w.genesis.as_ref().is_some_and(|g| g.chain.is_some()) {
-                        bail!("REFUSED to anchor: your record says this wallet was born with a chain and the enclave attests a state WITHOUT one — a chain is never dropped; not this wallet's state; tell the auditor");
-                    }
-                    // the counter alone is the owner's STATED choice: asked for in writing once (here or at `init`),
-                    // recorded, and said again at every anchor
-                    if w.counter_only_chosen.is_none() {
-                        if !*counter_only {
-                            bail!("REFUSED to anchor: this would bind the wallet to the TPM counter ALONE (no chain index) — on the counter alone root can make several children of one state sign, each within the policy (issue #63). A wallet gets a chain only at `init`, on a server whose `SIGNERD_TPM` names one. If the counter alone is what you want for this wallet, repeat with --counter-only (recorded)");
-                        }
-                        w.counter_only_chosen = Some(format!("{} anchor --counter-only", now_utc()));
-                    }
-                    eprintln!("WARNING: COUNTER-ONLY binding, by your choice ({}): no chain index. Root can make several children of one state sign, each within the policy (issue #63). A wallet gets a chain at `init`, on a server whose `SIGNERD_TPM` names one.", w.counter_only_chosen.as_deref().unwrap_or(""));
-                    None
-                }
-            };
+            let chain = anchor_chain(&mut w, &st, *counter_only)?;
             let b = override_check(&mut w, &rec_path, &st, *i_have_investigated, accept_policy, "anchor")?;
             let boot_challenge = <[u8; 32]>::try_from(hex::decode(&challenge_hex)?.as_slice())
                 .map_err(|_| anyhow!("boot challenge is not 32 bytes"))?;
@@ -4644,6 +4652,27 @@ mod reaudit_r13 {
         card.genesis = Some((signer_core::proto::GenesisId { ak_pk: ak, nv_name: nv, chain: None }, 2000));
         card.chain_birth = Some((k_pk, [0x11; 32]));
         assert!(check_card_chain(&card, true).unwrap_err().to_string().starts_with("CARD_CHAIN_INCONSISTENT"));
+    }
+
+    /// REQ-r18 (the co-author's review of #67): the anchor that would bind a state WITHOUT a chain to the counter
+    /// alone is refused until asked for in writing, once; a chain is never started or dropped by an anchor.
+    #[test]
+    fn an_anchor_to_the_counter_alone_is_asked_for_in_writing_once() {
+        let no_chain = serde_json::json!({});
+        let mut w = crate::reconcile_tests::record(None);
+        let e = anchor_chain(&mut w, &no_chain, false).unwrap_err().to_string();
+        assert!(e.starts_with("REFUSED to anchor") && e.contains("--counter-only"), "{e}");
+        assert!(w.counter_only_chosen.is_none(), "a refusal records nothing");
+        assert_eq!(anchor_chain(&mut w, &no_chain, true).unwrap(), None);
+        let chosen = w.counter_only_chosen.clone().unwrap();
+        assert!(chosen.ends_with("anchor --counter-only"), "{chosen}");
+        // asked once: the next anchor needs no flag, and the record keeps the first choice
+        assert_eq!(anchor_chain(&mut w, &no_chain, false).unwrap(), None);
+        assert_eq!(w.counter_only_chosen.as_deref(), Some(chosen.as_str()));
+        // the enclave attests a chain the record does not hold: not this wallet's state, flag or no flag
+        let chained = serde_json::json!({"tpm_chain": {"handle": "0x01800201"}});
+        let e = anchor_chain(&mut crate::reconcile_tests::record(None), &chained, true).unwrap_err().to_string();
+        assert!(e.starts_with("REFUSED to anchor") && e.contains("your record holds none"), "{e}");
     }
 
     /// REQ-r18 (RESP-r18 c5): what the record says of two attested states of a wallet with a chain.
