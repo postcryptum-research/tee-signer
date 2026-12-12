@@ -1,0 +1,11 @@
+{
+  "name": "tee-signer",
+  "version": "0.0.1",
+  "description": "Not an npm package: tee-signer (a policy-enforcing SGX signer for BTCPay Server) is written in Rust. This only says where to get it.",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/postcryptum-research/tee-signer",
+  "repository": { "type": "git", "url": "git+https://github.com/postcryptum-research/tee-signer.git", "directory": "packaging/npm/tee-signer" },
+  "main": "index.js",
+  "files": ["index.js", "README.md"],
+  "keywords": ["tee-signer", "btcpay", "bitcoin", "sgx", "psbt"]
+}

@@ -41,3 +41,8 @@ fuzz/fuzz-*.log
 # .NET build output of the plugin and its tests
 btcpay/BTCPayServer.Plugins.TeeSigner*/bin/
 btcpay/BTCPayServer.Plugins.TeeSigner*/obj/
+
+# pointer packages: what `uv build` and `npm pack` leave behind
+packaging/pypi/*/dist/
+packaging/npm/*/*.tgz
+__pycache__/

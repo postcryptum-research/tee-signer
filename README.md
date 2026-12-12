@@ -2,9 +2,15 @@
 
 **Sealed in the enclave. Never a file. Signs only what the owner allows.**
 
-A BTCPay Server hot wallet without a hot seed. The key is generated inside an Intel SGX enclave on the
-merchant's own server and never leaves it in clear. The enclave judges every payout against a mandate the merchant
-signed on a separate device, and refuses everything else, whatever BTCPay, a plugin or the host asks for.
+A BTCPay Server hot wallet keeps its BIP39 seed in NBXplorer's database and signs with it inside the BTCPay
+process. Anyone who can act as BTCPay, through a stolen admin login, a plugin or root on the box, can read the
+seed and sign any transaction, without limit.
+
+tee-signer removes both risks. The seed is generated inside an Intel SGX enclave on the merchant's own server and
+never leaves it in clear, so there is nothing to read. The enclave judges every payout against a mandate the
+merchant signed on a separate device and refuses everything else, so a stolen admin login or a malicious plugin
+can pay out no more than the mandate allows. What root on the server can still do is in
+[If the worst happens](#if-the-worst-happens).
 
 [![license: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](#license)
 [![ci](https://github.com/postcryptum-research/tee-signer/actions/workflows/ci.yml/badge.svg)](https://github.com/postcryptum-research/tee-signer/actions/workflows/ci.yml)
@@ -19,9 +25,8 @@ signed on a separate device, and refuses everything else, whatever BTCPay, a plu
 ## Why it exists
 
 On 2026-11-01 BTCPay Server instances running 2.4.1 or older had their **hot wallets swept**. The attacker
-logged in as a BTCPay *admin*; the mechanism is still under investigation (BTCPay's statement, forklog). A
-BTCPay hot wallet is a BIP39 seed stored in NBXplorer's database and used by the BTCPay process itself to
-sign, so anyone who can act as BTCPay can read the seed and sign any transaction. Today both are one login away.
+logged in as a BTCPay *admin*; the mechanism is still under investigation (BTCPay's statement, forklog). With
+the seed and the signing inside BTCPay, reading the seed and signing any transaction were both one login away.
 
 BTCPay's own statement (2026-11-02): *"Funds in wallets whose spending keys are held off the server,
 including hardware wallets, were unaffected by these thefts."* A hardware wallet needs a human per
