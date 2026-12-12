@@ -1,0 +1,19 @@
+[build-system]
+requires = ["uv_build>=0.11,<0.12"]
+build-backend = "uv_build"
+
+[project]
+name = "tee-signer"
+version = "0.0.1"
+description = "Not a Python package: tee-signer, a policy-enforcing SGX signer for BTCPay Server, is written in Rust. This only says where to get it."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.8"
+keywords = ["tee-signer", "btcpay", "bitcoin", "sgx", "psbt"]
+
+[project.urls]
+Homepage = "https://github.com/postcryptum-research/tee-signer"
+Repository = "https://github.com/postcryptum-research/tee-signer"
+
+[project.scripts]
+tee-signer = "tee_signer:main"
