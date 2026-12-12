@@ -132,8 +132,10 @@ nothing.
      (required reviewers who cannot approve their own run, deployment limited to `main`, no bypass for
      administrators), and, in the crate's settings on crates.io under "Trusted Publishing", a GitHub entry with
      the owner `postcryptum-research`, the repository `tee-signer`, the workflow's file name `publish-crates.yml`
-     and the environment `crates-io`. A tag whose tree has no `scripts/publish-crates.sh` (`v0.1.0`) cannot go
-     this way.
+     and the environment `crates-io`. Both exist since 2026-12-12 (UTC; the entry is the owner's step). The
+     workflow has not uploaded yet: only an upload asks crates.io for the token, so the next release is its first
+     use, and a mismatch between the entry and the run stops it before anything is uploaded. A tag whose tree has
+     no `scripts/publish-crates.sh` (`v0.1.0`) cannot go this way.
    - **By hand,** as `0.1.0` was: from a checkout with the tags, `VERSION=<number> scripts/publish-crates.sh`
      (the check: it packages and builds the copy, uploads nothing); then `cargo login`,
      `VERSION=<number> scripts/publish-crates.sh --publish --no-verify` (the check above built the same copy,
