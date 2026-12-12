@@ -27,13 +27,15 @@ and the receipt sequence are for; and the enclave can be restarted at will.
 
 ```
 Envelope v2 since R14 (canonical encoding, then sgx_seal_data, MRENCLAVE policy on T1):
-  version        u16  = 3   (R17: the judged mandate's hash in last_judged; a build decodes its own version only)
+  version        u16  = 4   (R18: the genesis may name a chain index; R17: the judged mandate's hash in
+                        last_judged; a build decodes its own version only)
   network        u8
   seed           [32]   BIP39 entropy (256 bits) from sgx_read_rand — the only copy
   identity_sk    [32]   secp256k1 secret for receipts and the identity card; from sgx_read_rand,
                         NEVER derived from the seed (C-R1-2)
   genesis        Option<TpmAnchor>  R14: the TPM the wallet was born bound to at `init` and the birth counter
-                        (frozen; a born-bound INSTALL is proven at birth + 1)
+                        (frozen; a born-bound INSTALL is proven at birth + 1); R18: with a chain index, its
+                        handle and its birth value as well (§4d)
   state          bytes  signer_core::state::State::encode() — state encoding v4 since R15 (the window as a
                         ring of N + 1 bucket sums); R16: a build decodes its own version only
   last_judged    Option<{ psbt_hash[32], txid[32], seq u64, mandate_hash[32], receipt }>   the record the two-phase sign checks (§4)
@@ -60,6 +62,8 @@ before return; nothing derived from the seed is cached across ecalls.
 | `sign` | **charged** sealed blob, PSBT | signed PSBT, receipt + identity signature | signs only if `last_judged` names this PSBT's bytes, `last_judged.seq == state.seq` and `last_judged.mandate_hash` is the hash of the mandate in force (§4) |
 | `tpm_nonce` (R9) | — | 32 random bytes | the nonce the next state-changing or signing call's counter proof must carry; single-use, a new one forgets the old one and any deposited proof |
 | `tpm_proof` (R9) | `TPMS_ATTEST` bytes + P-256 signature | ok | deposited unverified for the live nonce; the next state-changing or signing call verifies it against the blob it is handed (§4c) |
+| `chain_nonce` (R18) | 32 bytes: the nonce of a TPM policy session the host just started | ok | kept for the ONE next call; a call that seals a state with a chain signs its one extend for that session, and refuses `TPM_NONCE` without it (§4d) |
+| `chain_auth` (R18) | — | r (32 B), K's signature (64 B), K's public key (65 B) | the authorisation of the extend the last seal expects; taken once (§4d) |
 
 Test-only ops `TEST_INIT` (known seed and identity key, a ready state) and `TEST_RESET_SESSION`
 (forget the volatile session mark) exist behind the `rcore` feature `test-init` so the vector
@@ -194,6 +198,58 @@ TPM seeds it above the last value of any counter ever deleted on it — only equ
 expectation matters), and a hybrid counter **jumps forward** after an unorderly shutdown (power loss, a
 hard reset of the VM), which the enclave reports as `STATE_STALE` until the owner re-anchors — a virtual
 TPM has no flash to spare and may prefer `--no-orderly`.
+
+## 4d. The TPM chain index — one child per state (R18, issue #63)
+
+The counter of §4c says how many times the state was written; it does not say **which** blob was written. Root
+could run several loads of the enclave on one state, keep each child, then increment the counter once: every
+child expected that value, and every child signed within the policy (issue #63). The chain index closes that.
+
+**The second object.** Beside the counter the TPM holds an *extend* index (32 bytes; attributes
+`POLICYWRITE | NT=EXTEND | OWNERREAD | AUTHREAD | NO_DA`, never orderly): its value only ever becomes
+SHA-256(old value ‖ data), and its policy is `TPM2_PolicySigned` by one P-256 key **K**. K is derived inside the
+enclave from the wallet's seed (HKDF-SHA256, a label of its own; used for nothing else) and never leaves it. The
+enclave computes the key's Name, the policy digest, the index's Name (before and after the first extend) and the
+command hash itself (`core/src/tpm_chain.rs`; the values are checked in its tests against a physical TPM's) —
+none of them is an input.
+
+**One seal, one extend.** A state with a chain expects a pair: the counter value c and the chain value v. Every
+seal draws a fresh r, stores the child's expectation (c + 1, SHA-256(v ‖ r)) and signs **one** authorisation
+with K: for the `TPM2_NV_Extend` of this index by this r, in the policy session whose nonce the host deposited
+(`chain_nonce`; 32 bytes, expiration 0). The host persists the blob, takes the authorisation (`chain_auth`),
+has the TPM check it and extend, then increments the counter. Two children of one parent expect two different
+chain values; the index reaches one of them. A blob opens only when **both** attestations — in one deposit, over
+one nonce — match its expectations (`STATE_STALE` otherwise; an unwritten index cannot be attested:
+`TPM_REQUIRED`). The claim against multiplied and rolled-back states rests on the chain alone: the counter stays
+as an independent coarse net, and nothing depends on the two attestations being one reading.
+
+**Birth.** The first extend is over the index's *unwritten* Name, and an unwritten index cannot be attested —
+so that authorisation is issued by `init` alone, once per K (one function, one call site, held by a test; a
+release build has no other way to it — the `nm` gate of §7 keeps `TEST_INIT` out). The keys-only blob and the
+identity card (v4) record the birth value v₀; a born-bound `install` opens on counter = birth + 1 **and** chain
+= v₀. The `Anchor` message never starts a chain and never drops one: on a state with a chain it must name the
+chain's handle (signed), and the enclave takes the live value from the TPM's attestation.
+
+**What it costs.** A stop between the write of the blob and the extend leaves the blob one step ahead of the
+index: `STATE_STALE` until the owner anchors, as with the counter. **A chain index that is deleted cannot be
+brought back** — nothing signs over an unwritten Name again — so a wallet whose index is gone (deleted by root or
+re-provisioned, while the attestation key and the counter stand) does not open on that server any more and is
+recovered from the seed. (A cleared or replaced TPM was a recovery before R18 as well: the attestation key is a
+primary of the owner hierarchy, and a bound state accepts no `Anchor` for another key.) Root
+could always stop the wallet by deleting its state file; this adds no power to root, it removes the owner's
+`Anchor` as the way back from that one event. A wallet without a chain (born before R18, born unbound and
+anchored later, or born on a transport without a chain index) is bound to the counter alone; the attested card
+and status say which binding a wallet has, and the owner's tool takes that tier only when it is asked for in
+writing, once, recorded: `init --counter-only` for a born-bound card without a chain, `anchor --counter-only`
+for the anchor that would bind a state without one.
+
+**Host side.** `SIGNERD_TPM=tss:<tcti>?ak=0x81……&nv=0x01……&chain=0x01……`; the `software` transport carries a
+chain index in a new file; the `remote` agent has none (the counter alone). `tpm-setup --chain-index 0x…` only
+checks that the handle is free: the daemon defines the index at `init`, from the key the card names, and refuses
+a handle that is already defined. `tpm-teardown --chain-index 0x…` removes it only by a `tpm-info` record taken
+after `init` (the index's Name). Run against a physical TPM: `scripts/e2e-tss-local.sh` (birth, restart,
+rollback, the anchor with the chain) and the daemon's two `real_tpm_…` tests — the TPM accepts the enclave's
+authorisation, refuses another wallet's, and of three children of one parent exactly one opens.
 
 ## 4b. The boot-arm — no signature after a restart until the owner arms this load (R7)
 

@@ -8,7 +8,7 @@ use signer_core::state::State;
 use zeroize::Zeroize;
 
 /// Envelope version.
-pub const VERSION: u16 = 3;
+pub const VERSION: u16 = 4;
 /// Sealing AAD.
 pub const AAD: &[u8] = b"tee-signer/envelope/v1";
 
@@ -46,6 +46,8 @@ pub struct Envelope {
     /// `expected`, the counter value the enclave CERTIFIED there (frozen: the birth record). The keys-only blob expects
     /// `expected + 1` (the host increments after persisting it); `INSTALL` births the state bound to this identity, and
     /// every later open re-checks that the state's anchor names the same identity (C-R14-1). `None` without a TPM.
+    /// REQ-r18: with a chain, `chain.value` is the chain's birth value — the value after the one first extend `INIT`
+    /// authorised — frozen like the birth counter.
     pub genesis: Option<signer_core::tpm_attest::TpmAnchor>,
     /// Core state, once a mandate is installed.
     pub state: Option<State>,
@@ -71,7 +73,10 @@ impl Envelope {
             .fixed(&self.owner_pk)
             .fixed(&self.recovery_pk)
             .option(self.genesis.as_ref(), |e, g| {
-                e.fixed(&g.ak_pk).fixed(&g.nv_name).u64(g.expected);
+                // REQ-r18: with a chain, its handle and its birth value SHA-256(0³² ‖ r₀) — what INSTALL is proven at
+                e.fixed(&g.ak_pk).fixed(&g.nv_name).u64(g.expected).option(g.chain.as_ref(), |e, c| {
+                    e.u32(c.handle).fixed(&c.value);
+                });
             })
             .option(self.state.as_ref(), |e, s| {
                 e.bytes(&s.encode());
@@ -94,7 +99,13 @@ impl Envelope {
         let owner_pk = d.fixed()?;
         let recovery_pk = d.fixed()?;
         let genesis = d.option(|d| {
-            Ok(signer_core::tpm_attest::TpmAnchor { ak_pk: d.fixed()?, nv_name: d.fixed()?, expected: d.u64()? })
+            Ok(signer_core::tpm_attest::TpmAnchor {
+                ak_pk: d.fixed()?,
+                nv_name: d.fixed()?,
+                expected: d.u64()?,
+                chain: d
+                    .option(|d| Ok(signer_core::tpm_attest::ChainAnchor { handle: d.u32()?, value: d.fixed()? }))?,
+            })
         })?;
         let state = d.option(|d| State::decode(&d.bytes(signer_core::proto::limits::MAX_SEALED)?))?;
         let last_judged = d.option(|d| {

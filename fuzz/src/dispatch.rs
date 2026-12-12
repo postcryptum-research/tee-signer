@@ -81,10 +81,11 @@ const OUT_CAP: usize = 1024 * 1024;
 
 const TAG: &[u8] = b"NOSGX-SEAL-V1";
 const AAD: &[u8] = b"tee-signer/envelope/v1";
-const ENVELOPE_VERSION: u16 = 3; // R17-S1: the judged mandate's hash in the sign record (2 = R14, the genesis anchor)
+const ENVELOPE_VERSION: u16 = 4; // REQ-r18: the genesis anchor's chain (3 = R17-S1, the judged mandate's hash; 2 = R14)
 /// `session::TPM_PROOF_MAX` (R13 L-06): the largest proof the decoder accepts — 4 + `MAX_ATTEST_LEN` + 64 = 580
-/// bytes (73 words; 576 before R13) — a longer deposit is refused at the deposit (`TPM_NONCE`).
-const PROOF_STORE: usize = 580;
+/// bytes (73 words; 576 before R13) — a longer deposit is refused at the deposit (`TPM_NONCE`). REQ-r18: the one
+/// deposit also carries the chain's attestation — 580 + the option byte + 580 = 1161 bytes.
+const PROOF_STORE: usize = 1161;
 
 /// The known op codes, for the raw mode's selector and the dictionary.
 pub const OPS: [u32; 14] = [
@@ -206,7 +207,9 @@ fn encode_env(e: &Env) -> Vec<u8> {
         .fixed(&e.owner_pk)
         .fixed(&e.recovery_pk)
         .option(e.genesis.as_ref(), |enc, g| {
-            enc.fixed(&g.ak_pk).fixed(&g.nv_name).u64(g.expected);
+            enc.fixed(&g.ak_pk).fixed(&g.nv_name).u64(g.expected).option(g.chain.as_ref(), |enc, c| {
+                enc.u32(c.handle).fixed(&c.value);
+            });
         })
         .option(e.state.as_ref(), |enc, s| {
             enc.bytes(&s.encode());
@@ -229,7 +232,13 @@ fn decode_env_versioned(b: &[u8]) -> Option<(Env, Option<u16>)> {
     let recovery_pk = d.fixed().ok()?;
     let genesis = d
         .option(|d| {
-            Ok(signer_core::tpm_attest::TpmAnchor { ak_pk: d.fixed()?, nv_name: d.fixed()?, expected: d.u64()? })
+            Ok(signer_core::tpm_attest::TpmAnchor {
+                ak_pk: d.fixed()?,
+                nv_name: d.fixed()?,
+                expected: d.u64()?,
+                chain: d
+                    .option(|d| Ok(signer_core::tpm_attest::ChainAnchor { handle: d.u32()?, value: d.fixed()? }))?,
+            })
         })
         .ok()?;
     let mut old_state = None;
@@ -312,7 +321,7 @@ fn seal_env(env: &Env, advance_ops: bool) -> Vec<u8> {
         if advance_ops {
             s.bump_ops().expect("the model never reaches u64::MAX operations");
         }
-        s.bump_tpm().expect("the model never reaches u64::MAX on the counter");
+        s.bump_tpm(None).expect("the model never reaches u64::MAX on the counter");
     }
     seal_container(&encode_env(&e))
 }
@@ -467,7 +476,7 @@ impl Tpm {
             build_nv_attest(&self.signer_name, &n, &name, counter)
         };
         let sig = seeds::sign_attest(key, &attest);
-        TpmProof { attest, sig }.encode()
+        TpmProof { attest, sig, chain: None }.encode()
     }
 }
 
@@ -621,7 +630,7 @@ impl H {
         dep: Option<([u8; 32], Vec<u8>)>,
     ) -> Result<Option<TpmAnchor>, Reason> {
         let Some(g) = g else { return Ok(None) };
-        let anchor = TpmAnchor { ak_pk: g.ak_pk, nv_name: g.nv_name, expected: 0 };
+        let anchor = TpmAnchor { ak_pk: g.ak_pk, nv_name: g.nv_name, expected: 0, chain: None };
         if !anchor.well_formed() {
             self.shell.last_fresh = false;
             return Err(Reason::InitAnchorInvalid);
@@ -690,7 +699,7 @@ impl H {
                 return Err(r);
             }
         };
-        if !(TpmAnchor { ak_pk, nv_name, expected: 0 }).well_formed() {
+        if !(TpmAnchor { ak_pk, nv_name, expected: 0, chain: None }).well_formed() {
             self.shell.last_fresh = false;
             return Err(Reason::PolicyInvalid.into());
         }
@@ -848,6 +857,7 @@ impl H {
                 tpm_bound: env.genesis.is_some(),
                 tpm_expected: env.genesis.as_ref().map(|g| g.expected.saturating_add(1)).unwrap_or(0),
                 tpm_last_fresh: self.shell.last_fresh,
+                tpm_chain: None,
                 ops: 0,
                 policy_digest: [0; 32],
                 owner_pk: env.owner_pk,
@@ -889,6 +899,7 @@ impl H {
                     tpm_bound: st.tpm.is_some(),
                     tpm_expected: st.tpm.as_ref().map(|t| t.expected).unwrap_or(0),
                     tpm_last_fresh: self.shell.last_fresh,
+                    tpm_chain: None,
                     ops: st.ops,
                     policy_digest: st.policy_digest(),
                     owner_pk: st.owner_pk,
@@ -951,7 +962,11 @@ impl H {
             tier: tier(),
             owner_pk: env.owner_pk,
             recovery_pk: env.recovery_pk,
-            genesis: env.genesis.as_ref().map(|g| (GenesisId { ak_pk: g.ak_pk, nv_name: g.nv_name }, g.expected)),
+            genesis: env
+                .genesis
+                .as_ref()
+                .map(|g| (GenesisId { ak_pk: g.ak_pk, nv_name: g.nv_name, chain: None }, g.expected)),
+            chain_birth: None,
         };
         let mut nonce = [0u8; quote::NONCE_LEN];
         nonce.copy_from_slice(&req.data[quote::TARGET_INFO_LEN..quote::INPUT_LEN]);
@@ -1046,7 +1061,7 @@ impl H {
             Message::Arm { .. } => s.apply_arm(&msg, &challenge),
             Message::Anchor { .. } => match self.anchor_live(&s, &msg) {
                 Ok(live) => {
-                    let x = s.apply_anchor(&msg, &challenge, live);
+                    let x = s.apply_anchor(&msg, &challenge, live, None);
                     if x.is_err() {
                         self.shell.last_fresh = false;
                     }
@@ -1362,7 +1377,10 @@ impl H {
             tier: tier(),
             owner_pk,
             recovery_pk,
-            genesis: genesis.as_ref().map(|g| (GenesisId { ak_pk: g.ak_pk, nv_name: g.nv_name }, g.expected)),
+            genesis: genesis
+                .as_ref()
+                .map(|g| (GenesisId { ak_pk: g.ak_pk, nv_name: g.nv_name, chain: None }, g.expected)),
+            chain_birth: None,
         };
         assert_eq!(card, want_card, "F10 {what}: the identity card");
         let id_sk = SecretKey::from_slice(&env.identity_sk).expect("valid: the reading refused otherwise");
@@ -1474,7 +1492,7 @@ impl H {
         // the injected state is sealed as given (bumped if TPM-bound)
         let env = open_env(&self.blob).expect("adopted");
         let want = state.map(|mut s| {
-            s.bump_tpm().expect("an injected counter below u64::MAX");
+            s.bump_tpm(None).expect("an injected counter below u64::MAX");
             s
         });
         assert_eq!(env.state, want, "F10 TEST_INIT: the sealed state is not the injected one");
@@ -1650,6 +1668,7 @@ impl H {
                     n
                 },
                 counter: self.tpm.counter.wrapping_add(u64::from(d & 4 != 0)),
+                chain: None,
                 seq_seen,
                 ops_seen: seq_seen,
                 expected_policy: if d & 16 != 0 { [0x5a; 32] } else { self.current_policy_digest() },
@@ -1746,7 +1765,11 @@ impl H {
                 recovery_pk: self.keys.recovery.pk,
                 // R14: bit 128 names the harness TPM as the genesis anchor (beside a keys-only blob: a born-bound wallet;
                 // beside an injected state that names no or another TPM: C-R14-1's ANCHOR_TPM_MISMATCH at the seal)
-                genesis: (flags & 128 != 0).then_some(GenesisId { ak_pk: self.tpm.ak.pk, nv_name: self.tpm.name }),
+                genesis: (flags & 128 != 0).then_some(GenesisId {
+                    ak_pk: self.tpm.ak.pk,
+                    nv_name: self.tpm.name,
+                    chain: None,
+                }),
             },
             seed,
             identity_sk,
@@ -1849,6 +1872,7 @@ impl H {
                 let genesis = (c % 4 == 2 && e & 1 != 0).then_some(GenesisId {
                     ak_pk: if e & 2 != 0 { [0x04; 65] } else { self.tpm.ak.pk },
                     nv_name: self.tpm.name,
+                    chain: None,
                 });
                 if genesis.is_some() {
                     self.deposit(f % 8, d);
@@ -1931,14 +1955,14 @@ impl H {
 }
 
 /// The model's own reading of the status attestation (R13, F-2026-12-02-04): the identity key signs
-/// `domain_digest("tee-signer/status-attest/v2", <the canonical response minus its trailing 64-byte signature>)`.
+/// `domain_digest("tee-signer/status-attest/v3", <the canonical response minus its trailing 64-byte signature>)`.
 /// The domain is a literal here and the body is cut from the canonical bytes, not taken from `attest_digest()`, so a
 /// collapsed domain constant or a digest over a subset of the response in `core/` turns the gate red
 /// (`fuzz/injected-defects.sh`, the R12/R13 status-attestation cases).
 fn status_attest_digest(s: &StatusResponse) -> [u8; 32] {
     let bytes = s.encode();
     let body_len = bytes.len().checked_sub(64).expect("a status carries its 64-byte signature last");
-    signer_core::domain_digest("tee-signer/status-attest/v2", &bytes[..body_len])
+    signer_core::domain_digest("tee-signer/status-attest/v3", &bytes[..body_len])
 }
 
 /// `TEE_FUZZ_TRACE=1`: print every call's verdict (seed review; never set in CI).

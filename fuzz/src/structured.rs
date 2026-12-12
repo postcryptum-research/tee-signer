@@ -953,6 +953,7 @@ pub fn state_ops(data: &[u8]) {
                         ak_pk,
                         nv_name: h.anchor.nv_name,
                         counter,
+                        chain: None,
                         seq_seen,
                         ops_seen,
                         expected_policy,
@@ -963,7 +964,7 @@ pub fn state_ops(data: &[u8]) {
                 let r = if kind == 6 {
                     s.apply_arm(&m, &HONEST_CHALLENGE)
                 } else {
-                    s.apply_anchor(&m, &HONEST_CHALLENGE, live)
+                    s.apply_anchor(&m, &HONEST_CHALLENGE, live, None)
                 };
                 let ak_ok = signer_core::update::parse_p256_pubkey(&ak_pk).is_some();
                 if flags & 32 != 0 {
@@ -1005,7 +1006,7 @@ pub fn state_ops(data: &[u8]) {
                     if kind == 7 {
                         assert_eq!(
                             after.tpm,
-                            Some(TpmAnchor { ak_pk, nv_name: h.anchor.nv_name, expected: live }),
+                            Some(TpmAnchor { ak_pk, nv_name: h.anchor.nv_name, expected: live, chain: None }),
                             "R9: the anchor did not pin the live counter under the named AK"
                         );
                     }
@@ -1040,6 +1041,7 @@ pub fn state_ops(data: &[u8]) {
                         ak_pk: h.ak.pk,
                         nv_name: h.anchor.nv_name,
                         counter: u64::from(b),
+                        chain: None,
                         seq_seen: 0,
                         ops_seen: 0,
                         expected_policy: [0; 32],

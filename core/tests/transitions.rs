@@ -842,6 +842,7 @@ fn arm_and_anchor_verify_against_the_owner_at_the_operation() {
             ak_pk: ak.pk,
             nv_name,
             counter: 5,
+            chain: None,
             seq_seen: 0,
             ops_seen: 0,
             expected_policy: policy,
@@ -858,7 +859,7 @@ fn arm_and_anchor_verify_against_the_owner_at_the_operation() {
     // control: no rotation in flight — the owner arms and anchors
     let p0 = s0.policy_digest();
     assert!(s0.apply_arm(&arm(1, &k.owner, p0), &challenge).is_ok());
-    assert!(s0.apply_anchor(&anchor(1, &k.owner, p0), &challenge, 6).is_ok());
+    assert!(s0.apply_anchor(&anchor(1, &k.owner, p0), &challenge, 6, None).is_ok());
     // a rotation to the witness key, due at H + 144
     let mut rot = Message::RotateOwner { enclave_id: ENCLAVE_ID, nonce: 1, new_owner_pk: k.witness.pk, sig: [0; 64] };
     k.owner.sign(&mut rot);
@@ -869,9 +870,9 @@ fn arm_and_anchor_verify_against_the_owner_at_the_operation() {
     let pb = before.policy_digest();
     assert!(before.apply_arm(&arm(2, &k.owner, pb), &challenge).is_ok(), "old owner arms before the rotation is due");
     assert_eq!(first_reason(&before.apply_arm(&arm(2, &k.witness, pb), &challenge).unwrap_err()), "POLICY_SIG");
-    assert!(before.apply_anchor(&anchor(2, &k.owner, pb), &challenge, 6).is_ok());
+    assert!(before.apply_anchor(&anchor(2, &k.owner, pb), &challenge, 6, None).is_ok());
     assert_eq!(
-        first_reason(&before.apply_anchor(&anchor(2, &k.witness, pb), &challenge, 6).unwrap_err()),
+        first_reason(&before.apply_anchor(&anchor(2, &k.witness, pb), &challenge, 6, None).unwrap_err()),
         "POLICY_SIG"
     );
     // at the activation height: the rotation activates with the operation — the NEW owner signs, the key being
@@ -889,11 +890,11 @@ fn arm_and_anchor_verify_against_the_owner_at_the_operation() {
         "the retired key must not arm"
     );
     let anchored = due
-        .apply_anchor(&anchor(2, &k.witness, pd), &challenge, 6)
+        .apply_anchor(&anchor(2, &k.witness, pd), &challenge, 6, None)
         .expect("the new owner anchors at the activation height");
     assert_eq!(anchored.tpm.as_ref().map(|t| t.expected), Some(6));
     assert_eq!(
-        first_reason(&due.apply_anchor(&anchor(2, &k.owner, pd), &challenge, 6).unwrap_err()),
+        first_reason(&due.apply_anchor(&anchor(2, &k.owner, pd), &challenge, 6, None).unwrap_err()),
         "POLICY_SIG",
         "the retired key must not re-root the anchor"
     );

@@ -1234,6 +1234,21 @@ fn note_status(path: &Path, st: &serde_json::Value) -> Result<()> {
             w.last_seen_nonce = Some(n);
         }
     }
+    // REQ-r18: the chain as last seen. A finding is said and the record keeps what it held (arm/anchor refuse
+    // over it); otherwise the record follows the status, unless a count went down (that is `override_check`'s).
+    if let Some(now) = chain_seen(st) {
+        match chain_finding(w.last_seen_chain.as_ref(), &now) {
+            Some(f) => eprintln!("ALARM (not accepted; arm/anchor will refuse): {f}"),
+            None => {
+                let behind = now.seq < w.last_seen_seq.unwrap_or(0)
+                    || now.ops < w.last_seen_ops.unwrap_or(0)
+                    || now.nonce < w.last_seen_nonce.unwrap_or(0);
+                if !behind {
+                    w.last_seen_chain = Some(now);
+                }
+            }
+        }
+    }
     // what the record could not accept is said at every read (arm/anchor refuse over it; `status` only tells)
     for d in reconcile_policy(&mut w, st) {
         eprintln!("POLICY DIFFERS (not accepted; arm/anchor will refuse): {d}");
@@ -1305,6 +1320,11 @@ fn override_check(
         regressions
             .push(format!("nonce {nonce} < {last_nonce} ({} owner messages undone)", last_nonce.saturating_sub(nonce)));
     }
+    // REQ-r18 (RESP-r18 c5): a second child of the same parent, or a state from before unseen writes
+    let chain_now = chain_seen(st);
+    if let Some(f) = chain_now.as_ref().and_then(|now| chain_finding(w.last_seen_chain.as_ref(), now)) {
+        regressions.push(f);
+    }
     // What the message binds: the attested counts the owner has just been shown. The enclave reads them as a floor —
     // it refuses a blob that remembers less (`check_override_bindings`) — so the floor is what the owner saw in THIS
     // session, never an older record: with the record's counts here, a blob rolled back to anywhere between the
@@ -1322,6 +1342,9 @@ fn override_check(
         w.last_seen_seq = Some(seq);
         w.last_seen_ops = Some(ops);
         w.last_seen_nonce = Some(nonce);
+        if chain_now.is_some() {
+            w.last_seen_chain = chain_now;
+        }
     }
     // F2 (re-audit of 2026-12-06): `w` was read before the status, whose read raised the counts on disk; this
     // function writes `w` back, so it raises them here too — never lower than an attested status has shown. The
@@ -1472,6 +1495,80 @@ struct WalletRecord {
     /// wallet is TPM-bound from its first status: `tpm_bound: false` is then a revert, never a first observation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     genesis: Option<GenesisRecord>,
+    /// REQ-r18 (issue #63): the last attested state of a wallet with a chain as this machine saw it — the three
+    /// counts, the counter it expects and the chain value it expects. Two states with the same counts and the same
+    /// counter expectation and different chain values are two children of one parent: `arm`/`anchor` refuse the
+    /// second without `--i-have-investigated`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_seen_chain: Option<ChainSeen>,
+    /// REQ-r18: the owner asked, in writing, for a binding to the TPM counter ALONE (`--counter-only` at `init` or
+    /// at the first `anchor`): when, and at which command. Absent: never asked — `anchor` then refuses a state
+    /// without a chain until it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    counter_only_chosen: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+struct ChainSeen {
+    seq: u64,
+    ops: u64,
+    nonce: u64,
+    expected: u64,
+    value: String,
+}
+
+/// REQ-r18: the chain a wallet was born with, as its attested card names it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+struct ChainRecord {
+    /// The NV handle of the chain index, `0x01……`.
+    handle: String,
+    /// The enclave's key the index's policy names (SEC1, hex).
+    k_pk: String,
+    /// The value the index holds after its first extend.
+    birth_value: String,
+    /// The index's Name once written, computed here from the handle and the key: what `signerd tpm-info` shows
+    /// as `chain_name_hex` for THIS wallet's index.
+    name: String,
+}
+
+/// What an attested status says of the chain: (counts, counter expectation, chain value). `None` for a state
+/// without a chain.
+fn chain_seen(st: &serde_json::Value) -> Option<ChainSeen> {
+    Some(ChainSeen {
+        seq: st["seq"].as_u64()?,
+        ops: st["ops"].as_u64()?,
+        nonce: st["nonce"].as_u64()?,
+        expected: st["tpm_expected"].as_u64()?,
+        value: st["tpm_chain"]["value"].as_str()?.to_string(),
+    })
+}
+
+/// REQ-r18 (RESP-r18 c5): compare an attested status with the last one this machine saw. At the same three
+/// counts a later state expects a higher counter (the header feed seals without raising a count); the same
+/// counter expectation with another chain value is a second child of the same parent, and a lower one is a state
+/// from before writes the counts do not show. Either is returned as a finding; `None` when there is nothing to say.
+fn chain_finding(last: Option<&ChainSeen>, now: &ChainSeen) -> Option<String> {
+    let last = last?;
+    if (last.seq, last.ops, last.nonce) != (now.seq, now.ops, now.nonce) {
+        return None;
+    }
+    if now.expected == last.expected && now.value != last.value {
+        return Some(format!(
+            "SIBLING STATE: the same counts and the same counter expectation ({}) as the state you last saw, and another chain value ({}… against {}…) — a second child of the same parent (issue #63)",
+            now.expected,
+            &now.value[..now.value.len().min(12)],
+            &last.value[..last.value.len().min(12)]
+        ));
+    }
+    if now.expected < last.expected {
+        return Some(format!(
+            "counter expectation {} < {} at the same counts ({} state writes undone that the counts do not show — header feeds, or a child of an earlier state)",
+            now.expected,
+            last.expected,
+            last.expected.saturating_sub(now.expected)
+        ));
+    }
+    None
 }
 
 /// R14: the genesis anchor as the owner's record holds it.
@@ -1484,6 +1581,10 @@ struct GenesisRecord {
     /// part B: `verified: root <sha256>, <time>` or `none`.
     #[serde(default)]
     provenance: String,
+    /// REQ-r18: the chain the wallet was born with. Absent: bound to the counter alone — the owner's stated
+    /// choice (`init --counter-only`), or a wallet from before the chain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chain: Option<ChainRecord>,
 }
 
 /// REQ-r12 §2.4: the owner's expected policy and the changes this tool has authorized but not yet observed.
@@ -1746,7 +1847,7 @@ fn WalletRecord_policy_fresh(
 /// REQ-r12 §2.8, R13 (F-2026-12-02-04): the one door a relayed status passes when a record exists. The daemon is
 /// root's; the only thing it relays that is believed is `attested_hex` — the enclave's encoded `StatusResponse`.
 /// It is decoded, its signature verified under the record's identity key over the WHOLE structure
-/// (`status-attest/v2`), its identity key compared with the record's, and its policy digest recomputed from its
+/// (`status-attest/v3`), its identity key compared with the record's, and its policy digest recomputed from its
 /// own fields (`STATUS_DIGEST_MISMATCH` if the enclave does not add up). What comes back is a JSON value built
 /// from the decoded structure alone — the same field names the daemon uses, so every display, record update and
 /// comparison downstream reads attested data without knowing it; the daemon's own fields are not read. The
@@ -1800,7 +1901,7 @@ fn verify_status_attestation(st: &serde_json::Value, identity_pk_hex: &str) -> R
 fn attested_value(r: &signer_core::proto::StatusResponse, daemon: &serde_json::Value) -> serde_json::Value {
     let mut best = r.best_hash;
     best.reverse();
-    serde_json::json!({
+    let mut v = serde_json::json!({
         "initialised": true,
         "installed": r.installed,
         "tier": r.tier.as_str(),
@@ -1843,7 +1944,12 @@ fn attested_value(r: &signer_core::proto::StatusResponse, daemon: &serde_json::V
             "tpm_transport": daemon["tpm_transport"].clone(),
             "persist_error": daemon["persist_error"].clone(),
         },
-    })
+    });
+    // REQ-r18: the chain index the state is bound to and the value it expects there (absent: the counter alone)
+    if let Some((h, value)) = r.tpm_chain {
+        v["tpm_chain"] = serde_json::json!({ "handle": format!("0x{h:08x}"), "value": hex::encode(value) });
+    }
+    v
 }
 
 /// R13 (F-2026-12-02-01): the attested card must name the keys THIS tool holds and sent — the owner key it
@@ -1920,6 +2026,81 @@ fn check_card_genesis(
         }
     }
     Ok(())
+}
+
+/// REQ-r18, at `anchor`: the chain of the state the enclave ATTESTS against the owner's record. A chain is never
+/// started or dropped by an anchor; a state without one is bound to the counter ALONE, and that is taken only when
+/// the owner asked for it in writing — once, at `init` or here (`--counter-only`), kept in the record.
+fn anchor_chain(w: &mut WalletRecord, st: &serde_json::Value, counter_only: bool) -> Result<Option<u32>> {
+    let chain = match st["tpm_chain"]["handle"].as_str() {
+        Some(h) => {
+            let handle = u32::from_str_radix(h.trim_start_matches("0x"), 16)
+                .map_err(|_| anyhow!("status: tpm_chain.handle `{h}`"))?;
+            let born = w.genesis.as_ref().and_then(|g| g.chain.as_ref());
+            match born {
+                Some(c) if c.handle.eq_ignore_ascii_case(h) => {
+                    println!("chain: index {h}; the TPM must hold this wallet's index there (`signerd tpm-info` shows chain_name_hex {}) — a deleted or foreign index is refused by the enclave, and the wallet is then recovered from the seed", c.name);
+                }
+                Some(c) => bail!("REFUSED to anchor: the enclave attests a chain at {h}, your record says this wallet was born with its chain at {} — not the state of this wallet; tell the auditor", c.handle),
+                None => bail!("REFUSED to anchor: the enclave attests a chain at {h} and your record holds none for this wallet — not the state your record describes; tell the auditor"),
+            }
+            Some(handle)
+        }
+        None => {
+            if w.genesis.as_ref().is_some_and(|g| g.chain.is_some()) {
+                bail!("REFUSED to anchor: your record says this wallet was born with a chain and the enclave attests a state WITHOUT one — a chain is never dropped; not this wallet's state; tell the auditor");
+            }
+            // the counter alone is the owner's STATED choice: asked for in writing once (here or at `init`),
+            // recorded, and said again at every anchor
+            if w.counter_only_chosen.is_none() {
+                if !counter_only {
+                    bail!("REFUSED to anchor: this would bind the wallet to the TPM counter ALONE (no chain index) — on the counter alone root can make several children of one state sign, each within the policy (issue #63). A wallet gets a chain only at `init`, on a server whose `SIGNERD_TPM` names one. If the counter alone is what you want for this wallet, repeat with --counter-only (recorded)");
+                }
+                w.counter_only_chosen = Some(format!("{} anchor --counter-only", now_utc()));
+            }
+            eprintln!("WARNING: COUNTER-ONLY binding, by your choice ({}): no chain index. Root can make several children of one state sign, each within the policy (issue #63). A wallet gets a chain at `init`, on a server whose `SIGNERD_TPM` names one.", w.counter_only_chosen.as_deref().unwrap_or(""));
+            None
+        }
+    };
+    Ok(chain)
+}
+
+/// REQ-r18 (issue #63): which binding the wallet was born with, by its ATTESTED card. A card that names a chain
+/// gives the handle, the enclave's key and the birth value; this tool computes the index's Name from them. A card
+/// of a wallet born bound to a TPM WITHOUT a chain is refused unless the owner asked for that tier in writing
+/// (`--counter-only`): on the counter alone, root can make several children of one state sign (issue #63).
+fn check_card_chain(card: &IdentityCard, counter_only: bool) -> Result<Option<ChainRecord>> {
+    let handle = card.genesis.as_ref().and_then(|(g, _)| g.chain);
+    match (handle, card.chain_birth.as_ref()) {
+        (Some(handle), Some((k_pk, birth))) => {
+            let policy = signer_core::tpm_chain::policy_signed_digest(&signer_core::tpm_chain::key_name(k_pk));
+            let name = signer_core::tpm_chain::chain_name(handle, &policy, true);
+            if counter_only {
+                eprintln!("note: --counter-only was given and the wallet was born WITH a chain (the stronger binding); recorded as it is");
+            }
+            println!(
+                "TPM chain: index 0x{handle:08x}, born at {}…; after init `signerd tpm-info` must show chain_name_hex {}",
+                hex::encode(&birth[..6]),
+                hex::encode(name)
+            );
+            Ok(Some(ChainRecord {
+                handle: format!("0x{handle:08x}"),
+                k_pk: hex::encode(k_pk),
+                birth_value: hex::encode(birth),
+                name: hex::encode(name),
+            }))
+        }
+        (None, None) => {
+            if card.genesis.is_some() {
+                if !counter_only {
+                    bail!("CARD_NO_CHAIN: the enclave's attested card binds this wallet to the TPM counter ALONE — no chain index. On the counter alone root can make several children of one state sign (issue #63). The server runs without a chain index (`SIGNERD_TPM` without `chain=`), or stripped it. Nothing was recorded; do NOT fund or install this wallet. If the counter alone is what you want, repeat with --counter-only (recorded)");
+                }
+                eprintln!("WARNING: COUNTER-ONLY binding, by your choice (--counter-only): no chain index. Root can make several children of one state sign, each within the policy (issue #63). Recorded; said again at every anchor.");
+            }
+            Ok(None)
+        }
+        _ => bail!("CARD_CHAIN_INCONSISTENT: the attested card names a chain handle without a birth value, or a birth value without a handle — not a card this tool accepts; nothing was recorded; tell the auditor"),
+    }
 }
 
 /// R13 (F-2026-12-02-01, the belt): the recovery key the owner holds must be the one the enclave attested at
@@ -2070,6 +2251,10 @@ enum Cmd {
         /// attestation key), or `none` — a TPM without a certified platform key (the laptop), stated in the record.
         #[arg(long, requires = "tpm_info_file")]
         tpm_provenance: Option<String>,
+        /// REQ-r18: accept a wallet bound to the TPM counter ALONE (no chain index). Without this flag such a
+        /// wallet is refused: on the counter alone root can make several children of one state sign (issue #63).
+        #[arg(long, requires = "tpm_info_file")]
+        counter_only: bool,
     },
     /// R14 part B: verify, on this machine, that the platform's certified attestation key (Azure vTPM: the AK at
     /// 0x81000003 with its Microsoft-issued certificate) certified YOUR attestation key over YOUR nonce; writes the
@@ -2188,6 +2373,10 @@ enum Cmd {
         /// with --i-have-investigated; both digests are logged.
         #[arg(long)]
         accept_policy: Option<String>,
+        /// REQ-r18: bind (or keep) a wallet WITHOUT a chain index on the TPM counter alone. Asked once; recorded.
+        /// On the counter alone root can make several children of one state sign (issue #63).
+        #[arg(long)]
+        counter_only: bool,
     },
     /// Hand the owner role to another key (a timelocked loosening, signed by the current owner).
     RotateOwner {
@@ -2632,6 +2821,7 @@ fn main() -> Result<()> {
             tpm_proof_file,
             tpm_proof_nonce_file,
             tpm_provenance,
+            counter_only,
         } => {
             let recovery_pk = &value_or_file(recovery_pk, recovery_pk_file, "--recovery-pk or --recovery-pk-file")?;
             // R14: the TPM the wallet is born bound to, verified on THIS machine before anything is sent
@@ -2724,6 +2914,8 @@ fn main() -> Result<()> {
             check_card_keys(&card, &opk, recovery_pk)?;
             // R14: and the genesis anchor this tool sent (or none), with a birth counter not below the owner's read
             check_card_genesis(&card, sent_genesis.as_ref(), genesis.as_ref().map(|g| g.2))?;
+            // REQ-r18: and which binding it was born with — a chain, or the counter alone only when asked for
+            let chain = check_card_chain(&card, *counter_only)?;
             let mut rec = WalletRecord {
                 network: network.clone(),
                 xpub: r["xpub"].as_str().unwrap_or("").into(),
@@ -2756,8 +2948,14 @@ fn main() -> Result<()> {
                     counter_at_init: *born,
                     owner_read: genesis.as_ref().map(|x| x.2).unwrap_or(0),
                     provenance: genesis.as_ref().map(|x| x.3.clone()).unwrap_or_default(),
+                    chain,
                 }),
+                last_seen_chain: None,
+                counter_only_chosen: None,
             };
+            if *counter_only && rec.genesis.as_ref().is_some_and(|g| g.chain.is_none()) {
+                rec.counter_only_chosen = Some(format!("{} init --counter-only", now_utc()));
+            }
             if is_auto_arm(&rec.tier) {
                 eprintln!("AUTO_ARM: this enclave was built with the pause after a restart compiled OUT (REQ-r7 §2.6). Rollback protection is OFF: the loss bound against root is the hot-wallet float. It has its own MRENCLAVE and is never ceremony-signed.");
                 if !*accept_auto_arm {
@@ -3177,6 +3375,7 @@ fn main() -> Result<()> {
             proof_nonce_file,
             i_have_investigated,
             accept_policy,
+            counter_only,
         } => {
             let sd = client(&cli)?;
             let rec_path = cli.wallet_record.clone().ok_or_else(|| anyhow!("anchor needs --wallet-record <wallet.json> (or OWNER_WALLET): the counts and the policy you last saw live there (C-R7-5, REQ-r12)"))?;
@@ -3206,7 +3405,7 @@ fn main() -> Result<()> {
             let sig = <[u8; 64]>::try_from(sig_v.as_slice()).map_err(|_| anyhow!("proof sig: 64 bytes"))?;
             let parsed = signer_core::tpm_attest::parse_nv_attest(&attest)
                 .map_err(|r| anyhow!("the certify proof does not parse: {}", r.code()))?;
-            let probe = signer_core::tpm_attest::TpmAnchor { ak_pk, nv_name, expected: parsed.counter };
+            let probe = signer_core::tpm_attest::TpmAnchor { ak_pk, nv_name, expected: parsed.counter, chain: None };
             let counter = signer_core::tpm_attest::verify_nv_certify(&attest, &sig, &probe, &proof_nonce)
                 .map_err(|r| anyhow!("the certify proof is REFUSED ({}): not this key, not this index, or not your nonce — do not anchor", r.code()))?;
             println!(
@@ -3229,6 +3428,10 @@ fn main() -> Result<()> {
             if let Some(p) = w.policy.as_mut() {
                 p.authorized_anchor = true;
             }
+            // REQ-r18: a state with a chain is anchored WITH it — the handle goes into the signed message (the
+            // enclave takes the chain's value from the TPM's attestation, and refuses another handle). An anchor
+            // never starts a chain and never drops one.
+            let chain = anchor_chain(&mut w, &st, *counter_only)?;
             let b = override_check(&mut w, &rec_path, &st, *i_have_investigated, accept_policy, "anchor")?;
             let boot_challenge = <[u8; 32]>::try_from(hex::decode(&challenge_hex)?.as_slice())
                 .map_err(|_| anyhow!("boot challenge is not 32 bytes"))?;
@@ -3240,6 +3443,7 @@ fn main() -> Result<()> {
                 ak_pk,
                 nv_name,
                 counter,
+                chain,
                 seq_seen: b.seq_seen,
                 ops_seen: b.ops_seen,
                 expected_policy: b.expected_policy,
@@ -4150,6 +4354,7 @@ mod reaudit_r13 {
             tpm_bound: false,
             tpm_expected: 0,
             tpm_last_fresh: false,
+            tpm_chain: None,
             ops,
             policy_digest,
             owner_pk: OWNER,
@@ -4406,7 +4611,8 @@ mod reaudit_r13 {
             tier: "T2-release".into(),
             owner_pk: OWNER,
             recovery_pk: RECOVERY,
-            genesis: Some((signer_core::proto::GenesisId { ak_pk: ak, nv_name: nv }, 2000)),
+            genesis: Some((signer_core::proto::GenesisId { ak_pk: ak, nv_name: nv, chain: None }, 2000)),
+            chain_birth: None,
         };
         assert!(check_card_genesis(&card, Some(&(ak, nv)), Some(2000)).is_ok(), "the same counter");
         assert!(check_card_genesis(&card, Some(&(ak, nv)), Some(1990)).is_ok(), "moved forward: harmless");
@@ -4422,6 +4628,82 @@ mod reaudit_r13 {
         let e = check_card_genesis(&card, Some(&(ak, nv)), Some(2000)).unwrap_err().to_string();
         assert!(e.starts_with("CARD_ANCHOR_MISMATCH"), "stripped: {e}");
         assert!(check_card_genesis(&card, None, None).is_ok(), "no TPM sent, none named");
+
+        // REQ-r18: which binding the wallet was born with. No TPM at all: nothing to say.
+        assert_eq!(check_card_chain(&card, false).unwrap(), None);
+        // bound to a TPM without a chain: refused, unless the owner asked for the counter alone in writing
+        card.genesis = Some((signer_core::proto::GenesisId { ak_pk: ak, nv_name: nv, chain: None }, 2000));
+        let e = check_card_chain(&card, false).unwrap_err().to_string();
+        assert!(e.starts_with("CARD_NO_CHAIN") && e.contains("--counter-only"), "{e}");
+        assert_eq!(check_card_chain(&card, true).unwrap(), None, "the stated choice");
+        // born with a chain: the record holds the handle, the key, the birth value and the Name computed from them
+        // (the Name formulas themselves are checked against a physical TPM in signer-core's tpm_chain tests)
+        let mut k_pk = [0x37u8; 65];
+        k_pk[0] = 0x04;
+        card.genesis = Some((signer_core::proto::GenesisId { ak_pk: ak, nv_name: nv, chain: Some(0x0180_0263) }, 2000));
+        card.chain_birth = Some((k_pk, [0x11; 32]));
+        let c = check_card_chain(&card, false).unwrap().expect("a chain");
+        assert_eq!((c.handle.as_str(), c.birth_value.as_str()), ("0x01800263", "11".repeat(32).as_str()));
+        let policy = signer_core::tpm_chain::policy_signed_digest(&signer_core::tpm_chain::key_name(&k_pk));
+        assert_eq!(c.name, hex::encode(signer_core::tpm_chain::chain_name(0x0180_0263, &policy, true)));
+        // a handle without a birth value, or the reverse, is not a card
+        card.chain_birth = None;
+        assert!(check_card_chain(&card, true).unwrap_err().to_string().starts_with("CARD_CHAIN_INCONSISTENT"));
+        card.genesis = Some((signer_core::proto::GenesisId { ak_pk: ak, nv_name: nv, chain: None }, 2000));
+        card.chain_birth = Some((k_pk, [0x11; 32]));
+        assert!(check_card_chain(&card, true).unwrap_err().to_string().starts_with("CARD_CHAIN_INCONSISTENT"));
+    }
+
+    /// REQ-r18 (the co-author's review of #67): the anchor that would bind a state WITHOUT a chain to the counter
+    /// alone is refused until asked for in writing, once; a chain is never started or dropped by an anchor.
+    #[test]
+    fn an_anchor_to_the_counter_alone_is_asked_for_in_writing_once() {
+        let no_chain = serde_json::json!({});
+        let mut w = crate::reconcile_tests::record(None);
+        let e = anchor_chain(&mut w, &no_chain, false).unwrap_err().to_string();
+        assert!(e.starts_with("REFUSED to anchor") && e.contains("--counter-only"), "{e}");
+        assert!(w.counter_only_chosen.is_none(), "a refusal records nothing");
+        assert_eq!(anchor_chain(&mut w, &no_chain, true).unwrap(), None);
+        let chosen = w.counter_only_chosen.clone().unwrap();
+        assert!(chosen.ends_with("anchor --counter-only"), "{chosen}");
+        // asked once: the next anchor needs no flag, and the record keeps the first choice
+        assert_eq!(anchor_chain(&mut w, &no_chain, false).unwrap(), None);
+        assert_eq!(w.counter_only_chosen.as_deref(), Some(chosen.as_str()));
+        // the enclave attests a chain the record does not hold: not this wallet's state, flag or no flag
+        let chained = serde_json::json!({"tpm_chain": {"handle": "0x01800201"}});
+        let e = anchor_chain(&mut crate::reconcile_tests::record(None), &chained, true).unwrap_err().to_string();
+        assert!(e.starts_with("REFUSED to anchor") && e.contains("your record holds none"), "{e}");
+    }
+
+    /// REQ-r18 (RESP-r18 c5): what the record says of two attested states of a wallet with a chain.
+    #[test]
+    fn a_sibling_is_the_same_counts_the_same_counter_and_another_chain_value() {
+        let seen = |seq: u64, ops: u64, nonce: u64, expected: u64, value: &str| ChainSeen {
+            seq,
+            ops,
+            nonce,
+            expected,
+            value: value.repeat(32),
+        };
+        let last = seen(5, 9, 3, 100, "aa");
+        assert_eq!(chain_finding(None, &last), None, "a first sight");
+        assert_eq!(chain_finding(Some(&last), &last), None, "the same state");
+        // the header feed: the same counts, a higher counter, another value
+        assert_eq!(chain_finding(Some(&last), &seen(5, 9, 3, 101, "bb")), None);
+        // an operation: other counts
+        assert_eq!(chain_finding(Some(&last), &seen(5, 10, 3, 101, "bb")), None);
+        // the owner's own anchor when the counter did not move: the nonce went up
+        assert_eq!(chain_finding(Some(&last), &seen(5, 9, 4, 100, "cc")), None);
+        // a second child of the same parent
+        let f = chain_finding(Some(&last), &seen(5, 9, 3, 100, "bb")).unwrap();
+        assert!(f.starts_with("SIBLING STATE"), "{f}");
+        // a state from before writes the counts do not show
+        let f = chain_finding(Some(&last), &seen(5, 9, 3, 98, "dd")).unwrap();
+        assert!(f.contains("2 state writes undone"), "{f}");
+        // and a status without a chain says nothing of chains
+        assert_eq!(chain_seen(&serde_json::json!({"seq": 5, "ops": 9, "nonce": 3, "tpm_expected": 100})), None);
+        let st = serde_json::json!({"seq": 5, "ops": 9, "nonce": 3, "tpm_expected": 100, "tpm_chain": {"handle": "0x01800263", "value": "aa".repeat(32)}});
+        assert_eq!(chain_seen(&st), Some(last));
     }
 
     /// R14: a born-bound wallet's first status is TPM-bound and adopted as such; a first status WITHOUT the binding is
@@ -4435,6 +4717,7 @@ mod reaudit_r13 {
             counter_at_init: 2000,
             owner_read: 2000,
             provenance: "none".into(),
+            chain: None,
         };
         let mut w = record(None);
         w.genesis = Some(g.clone());
@@ -4462,6 +4745,7 @@ mod reaudit_r13 {
             counter_at_init: 2000,
             owner_read: 2000,
             provenance: "none".into(),
+            chain: None,
         });
         let mut p = new_policy_record(w.genesis.is_some());
         p.authorized_mandates.push("aa".into());
@@ -4488,6 +4772,7 @@ mod reaudit_r13 {
             owner_pk: OWNER,
             recovery_pk: RECOVERY,
             genesis: None,
+            chain_birth: None,
         };
         assert!(check_card_keys(&card, &OWNER, &hex::encode(RECOVERY)).is_ok());
         assert!(check_card_keys(&card, &OWNER, &hex::encode(RECOVERY).to_uppercase()).is_ok(), "case-insensitive hex");

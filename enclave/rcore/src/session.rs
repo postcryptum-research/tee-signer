@@ -33,17 +33,29 @@ static ARMED: AtomicBool = AtomicBool::new(false);
 // whether the last verified proof was fresh. Volatile like everything here.
 static TPM_NONCE: [AtomicU64; 4] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
 static TPM_NONCE_LIVE: AtomicBool = AtomicBool::new(false);
-/// Proof storage: `MAX_ATTEST_LEN` (512) + 64 bytes of signature, as 72 little-endian words.
-static TPM_PROOF: [AtomicU64; 73] = [const { AtomicU64::new(0) }; 73];
+/// Proof storage, as little-endian words: the largest `TpmProof` the decoder accepts (`TPM_PROOF_MAX`).
+static TPM_PROOF: [AtomicU64; 146] = [const { AtomicU64::new(0) }; 146];
 /// The most a deposited proof may be: the 72 words (`MAX_ATTEST_LEN` 512 + the 64-byte signature).
 /// L-06 (R13): the largest proof `TpmProof::decode` accepts — the 4-byte length prefix, an attest of
 /// `tpm_attest::MAX_ATTEST_LEN` (512) and the 64-byte signature; 580 bytes, 73 words. Before R13 the slot was 576
 /// bytes: an attest of 509–512 bytes decoded but could not be deposited (`TPM_NONCE`), a size-dependent refusal no
-/// vector covered. The `slot_sizes` test pins the sum.
-const TPM_PROOF_MAX: usize = 580;
+/// vector covered. REQ-r18 (RESP-r18 c6): the one deposit carries the chain's attestation too — the option byte and
+/// a second length prefix, attest and signature: 580 + 1 + 580 = 1161 bytes, 146 words. The `slot_sizes` test pins
+/// the sum.
+const TPM_PROOF_MAX: usize = 1161;
 static TPM_PROOF_LEN: AtomicU64 = AtomicU64::new(0);
 static TPM_PROOF_PRESENT: AtomicBool = AtomicBool::new(false);
 static TPM_LAST_FRESH: AtomicBool = AtomicBool::new(false);
+
+// REQ-r18: the chain index. The nonce of the TPM policy session the host opened for the next sealing call
+// (deposited by the host; single-use), and the authorisation the last seal produced (r ‖ signature ‖ K's public
+// key, 161 bytes; taken once). Volatile like everything here.
+static CHAIN_NONCE: [AtomicU64; 4] = [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)];
+static CHAIN_NONCE_LIVE: AtomicBool = AtomicBool::new(false);
+/// r (32) ‖ signature (64) ‖ K's public key (65).
+pub const CHAIN_AUTH_LEN: usize = 161;
+static CHAIN_AUTH: [AtomicU64; 21] = [const { AtomicU64::new(0) }; 21];
+static CHAIN_AUTH_PRESENT: AtomicBool = AtomicBool::new(false);
 
 /// A little-endian word from exactly eight bytes; the callers hand it `chunks_exact(8)` pieces, so the
 /// fallback is unreachable (and a zero word would be a wrong session id or challenge, which the owner's
@@ -195,7 +207,7 @@ pub fn tpm_proof_store(bytes: &[u8]) -> bool {
     if !TPM_NONCE_LIVE.load(Ordering::Acquire) || bytes.len() > TPM_PROOF_MAX {
         return false;
     }
-    // the proof as 73 words, the last one zero-padded; words beyond the proof are zero (the length is kept)
+    // the proof as words, the last one zero-padded; words beyond the proof are zero (the length is kept)
     let mut chunks = bytes.chunks(8);
     for w in TPM_PROOF.iter() {
         let mut word_bytes = [0u8; 8];
@@ -226,6 +238,76 @@ pub fn tpm_proof_take() -> Option<([u8; 32], alloc::vec::Vec<u8>)> {
     }
     out.truncate(len);
     Some((nonce, out))
+}
+
+/// REQ-r18 (RESP-r18 c3): deposit the nonce of the host's TPM policy session. Exactly 32 bytes, or refused and
+/// nothing kept — a signature made without the session nonce authorises its extend in every session, for ever.
+/// A new deposit replaces the old one.
+pub fn chain_nonce_store(bytes: &[u8]) -> bool {
+    ensure();
+    if bytes.len() != 32 {
+        CHAIN_NONCE_LIVE.store(false, Ordering::Release);
+        return false;
+    }
+    for (w, chunk) in CHAIN_NONCE.iter().zip(bytes.chunks_exact(8)) {
+        w.store(word(chunk), Ordering::Relaxed);
+    }
+    CHAIN_NONCE_LIVE.store(true, Ordering::Release);
+    true
+}
+
+/// REQ-r18: take the deposited session nonce for THIS seal (single-use). `None` when there is none.
+pub fn chain_nonce_take() -> Option<[u8; 32]> {
+    ensure();
+    if !CHAIN_NONCE_LIVE.swap(false, Ordering::AcqRel) {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (chunk, w) in out.chunks_exact_mut(8).zip(CHAIN_NONCE.iter()) {
+        chunk.copy_from_slice(&w.load(Ordering::Relaxed).to_le_bytes());
+    }
+    Some(out)
+}
+
+/// REQ-r18: is a session nonce deposited for this call? (A look, not a take.)
+pub fn chain_nonce_live() -> bool {
+    ensure();
+    CHAIN_NONCE_LIVE.load(Ordering::Acquire)
+}
+
+/// REQ-r18: forget a deposited session nonce. Called after every operation that is not itself a deposit, so a nonce
+/// serves the one call it was deposited for and a refused call leaves nothing for a later seal to sign over.
+pub fn chain_nonce_clear() {
+    CHAIN_NONCE_LIVE.store(false, Ordering::Release);
+}
+
+/// REQ-r18: keep the authorisation of the blob just sealed, replacing any earlier one.
+pub fn chain_auth_store(bytes: &[u8; CHAIN_AUTH_LEN]) {
+    ensure();
+    let mut chunks = bytes.chunks(8);
+    for w in CHAIN_AUTH.iter() {
+        let mut word_bytes = [0u8; 8];
+        if let Some(c) = chunks.next() {
+            word_bytes[..c.len()].copy_from_slice(c);
+        }
+        w.store(u64::from_le_bytes(word_bytes), Ordering::Relaxed);
+    }
+    CHAIN_AUTH_PRESENT.store(true, Ordering::Release);
+}
+
+/// REQ-r18: hand the kept authorisation out, once.
+pub fn chain_auth_take() -> Option<[u8; CHAIN_AUTH_LEN]> {
+    ensure();
+    if !CHAIN_AUTH_PRESENT.swap(false, Ordering::AcqRel) {
+        return None;
+    }
+    let mut all = [0u8; 168];
+    for (chunk, w) in all.chunks_exact_mut(8).zip(CHAIN_AUTH.iter()) {
+        chunk.copy_from_slice(&w.load(Ordering::Relaxed).to_le_bytes());
+    }
+    let mut out = [0u8; CHAIN_AUTH_LEN];
+    out.copy_from_slice(&all[..CHAIN_AUTH_LEN]);
+    Some(out)
 }
 
 /// REQ-r9: record the verdict of the last proof-gated call (for `STATUS`): true only when that call
@@ -260,6 +342,8 @@ pub fn reset() {
     TPM_NONCE_LIVE.store(false, Ordering::Release);
     TPM_PROOF_PRESENT.store(false, Ordering::Release);
     TPM_LAST_FRESH.store(false, Ordering::Release);
+    CHAIN_NONCE_LIVE.store(false, Ordering::Release);
+    CHAIN_AUTH_PRESENT.store(false, Ordering::Release);
 }
 
 /// R13 rule 1, the belt's own vectors: the arm is a (count, anchor) pair, not a flag. Reachable from the ops only
@@ -315,9 +399,16 @@ mod slot_sizes {
     /// L-06: the slot is exactly as large as the largest proof the decoder accepts, and the words cover it.
     #[test]
     fn the_proof_slot_matches_the_decoder_bound() {
-        let largest =
+        let one =
             4usize.checked_add(signer_core::tpm_attest::MAX_ATTEST_LEN).and_then(|n| n.checked_add(64)).expect("fits");
-        assert_eq!(TPM_PROOF_MAX, largest, "4 + MAX_ATTEST_LEN + 64");
+        let largest = one.checked_add(1).and_then(|n| n.checked_add(one)).expect("fits");
+        assert_eq!(TPM_PROOF_MAX, largest, "(4 + MAX_ATTEST_LEN + 64) + the option byte + the same for the chain");
+        let full = signer_core::proto::TpmProof {
+            attest: alloc::vec![0xA5; signer_core::tpm_attest::MAX_ATTEST_LEN],
+            sig: [1; 64],
+            chain: Some((alloc::vec![0x5A; signer_core::tpm_attest::MAX_ATTEST_LEN], [2; 64])),
+        };
+        assert_eq!(full.encode().len(), TPM_PROOF_MAX, "the largest proof the decoder accepts");
         assert!(TPM_PROOF.len().checked_mul(8).expect("fits") >= TPM_PROOF_MAX, "the words cover the slot");
         assert!(
             TPM_PROOF.len().checked_sub(1).and_then(|n| n.checked_mul(8)).expect("fits") < TPM_PROOF_MAX,

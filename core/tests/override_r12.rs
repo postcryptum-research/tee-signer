@@ -44,6 +44,7 @@ fn anchor(k: &Keys, nonce: u64, challenge: [u8; 32], seq_seen: u64, ops_seen: u6
         ak_pk: ak.pk,
         nv_name,
         counter: 5,
+        chain: None,
         seq_seen,
         ops_seen,
         expected_policy: policy,
@@ -95,7 +96,7 @@ fn arm_and_anchor_refuse_identically_on_the_same_bindings() {
     for (seq_seen, ops_seen, policy) in cases {
         let a = s.apply_arm(&arm(&k, 1, c, seq_seen, ops_seen, policy), &c).map(|_| ()).map_err(|r| first_reason(&r));
         let b = s
-            .apply_anchor(&anchor(&k, 1, c, seq_seen, ops_seen, policy), &c, 6)
+            .apply_anchor(&anchor(&k, 1, c, seq_seen, ops_seen, policy), &c, 6, None)
             .map(|_| ())
             .map_err(|r| first_reason(&r));
         assert_eq!(a, b, "arm and anchor must agree on ({seq_seen}, {ops_seen}, {})", hex::encode(policy));
@@ -131,7 +132,8 @@ fn policy_digest_moves_with_every_named_field_and_no_other() {
     let mut t = s.clone();
     let mut nv = [0u8; signer_core::tpm_attest::NV_NAME_LEN];
     nv[1] = 0x0B;
-    t.tpm = Some(signer_core::tpm_attest::TpmAnchor { ak_pk: p256_key(0xd4).pk, nv_name: nv, expected: 3 });
+    t.tpm =
+        Some(signer_core::tpm_attest::TpmAnchor { ak_pk: p256_key(0xd4).pk, nv_name: nv, expected: 3, chain: None });
     assert_ne!(t.policy_digest(), p, "tpm_bound (C-R12-2)");
     // and the excluded fields do not move it: the chain view, the window, the counts, the TPM's expected value
     let mut t = s.clone();
@@ -143,7 +145,7 @@ fn policy_digest_moves_with_every_named_field_and_no_other() {
     assert_eq!(t.policy_digest(), p, "chain, window, counts and the own-index bound are not policy");
 }
 
-/// §2.6 + REQ-r15: the current version (4) round-trips `ops`, the TPM anchor as an option and the window ring.
+/// §2.6 + REQ-r15: the current version (5) round-trips `ops`, the TPM anchor as an option (REQ-r18: with its chain) and the window ring.
 /// REQ-r16 §2 (issue #41): a build decodes its own version only — a well-formed version-3, -2 or -1 blob is refused,
 /// and so is the current body under any other version number.
 #[test]
@@ -157,14 +159,15 @@ fn state_encoding_roundtrips_and_other_versions_are_refused() {
     assert_eq!(back, s);
     let mut nv = [0u8; signer_core::tpm_attest::NV_NAME_LEN];
     nv[1] = 0x0B;
-    s.tpm = Some(signer_core::tpm_attest::TpmAnchor { ak_pk: p256_key(0xd4).pk, nv_name: nv, expected: 3 });
+    s.tpm =
+        Some(signer_core::tpm_attest::TpmAnchor { ak_pk: p256_key(0xd4).pk, nv_name: nv, expected: 3, chain: None });
     spend_in_head(&mut s, 777, 0, 0);
     assert_eq!(State::decode(&s.encode()).unwrap(), s, "v4 with the anchor present");
     // older layouts, built from the v4 bytes: the window section (v4: origin, head, bucket, three rings, trusted
     // rings; v1–v3: start, three sums, trusted sums) and the tail differ
     let v4 = s.encode();
     let anchor_len =
-        1usize.checked_add(65).and_then(|x| x.checked_add(nv.len())).and_then(|x| x.checked_add(8)).unwrap();
+        1usize.checked_add(65).and_then(|x| x.checked_add(nv.len())).and_then(|x| x.checked_add(9)).unwrap(); // … ‖ counter ‖ the chain's option byte
     let tail_len = 16usize.checked_add(anchor_len).and_then(|x| x.checked_add(8)).unwrap(); // own_index_bound ‖ seq ‖ anchor ‖ ops
     let ring_bytes = s.window.ring_len().checked_mul(8).and_then(|x| x.checked_add(4)).unwrap();
     let window_len = 12usize.checked_add(ring_bytes.checked_mul(3).unwrap()).and_then(|x| x.checked_add(4)).unwrap();
@@ -190,8 +193,15 @@ fn state_encoding_roundtrips_and_other_versions_are_refused() {
     v2_tail.extend_from_slice(&3u64.to_le_bytes());
     assert!(State::decode(&body(2, &v2_tail)).is_err(), "a well-formed version-2 blob is refused");
     assert!(State::decode(&body(1, &[])).is_err(), "a well-formed version-1 blob is refused");
+    // REQ-r18: version 4 is this body without the anchor's chain option (one byte, after tag ‖ key ‖ Name ‖ counter)
+    let mut v4_tail = anchor_and_ops.to_vec();
+    assert_eq!(v4_tail.remove(108), 0, "the state under test has no chain");
+    let mut as_v4 = v4[..w_end.checked_add(16).unwrap()].to_vec();
+    as_v4[..2].copy_from_slice(&4u16.to_le_bytes());
+    as_v4.extend_from_slice(&v4_tail);
+    assert!(State::decode(&as_v4).is_err(), "a well-formed version-4 blob is refused");
     // the current body under every other version number
-    for version in [0u16, 1, 2, 3, 5, u16::MAX] {
+    for version in [0u16, 1, 2, 3, 4, 6, u16::MAX] {
         let mut b = v4.clone();
         b[..2].copy_from_slice(&version.to_le_bytes());
         assert!(State::decode(&b).is_err(), "version {version} is refused");

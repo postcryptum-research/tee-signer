@@ -42,6 +42,12 @@ pub mod op {
     /// REQ-r9: `TpmProof` → empty `ok`. Stores the proof (unverified) for the next blob-reading
     /// call, which verifies it against the blob's expected counter and the live nonce, then consumes both.
     pub const TPM_PROOF: u32 = 12;
+    /// REQ-r18: 32 bytes, the nonce of the TPM policy session the host opened for the next sealing call → empty
+    /// `ok`. Single-use: the next call that seals a state with a chain signs its one extend over it and forgets
+    /// it; any other length is refused and nothing is ever signed over it (RESP-r18 c3).
+    pub const CHAIN_NONCE: u32 = 13;
+    /// REQ-r18: no input → `ChainAuth`, the authorisation of the last seal of this load. Single take.
+    pub const CHAIN_AUTH: u32 = 14;
     /// test builds only: `TestInitRequest` → `InitResponse`.
     pub const TEST_INIT: u32 = 100;
     /// test builds only: reset the volatile session (a new "enclave load") → empty `ok`.
@@ -69,19 +75,56 @@ pub struct TpmProof {
     pub attest: Vec<u8>,
     /// ECDSA P-256 signature over SHA-256(attest), raw `r ‖ s`, low-s.
     pub sig: [u8; 64],
+    /// REQ-r18 (RESP-r18 c6): the same for the chain index, over the SAME nonce, in the SAME deposit — the two are
+    /// taken and verified together or not at all. `None` for a binding without a chain.
+    pub chain: Option<(Vec<u8>, [u8; 64])>,
+}
+
+/// REQ-r18: what `CHAIN_AUTH` returns — the one extend the last seal authorised, and K's public key (the host
+/// defines the index from it after `INIT`, and names it to the TPM as the signer).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChainAuth {
+    /// The data to extend the index with.
+    pub r: [u8; 32],
+    /// K's signature over the policy session's nonce and that extend, raw `r ‖ s`.
+    pub sig: [u8; 64],
+    /// K's public key, SEC1 uncompressed P-256.
+    pub k_pk: [u8; 65],
+}
+
+impl ChainAuth {
+    /// Canonical bytes.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut e = Enc::new();
+        e.fixed(&self.r).fixed(&self.sig).fixed(&self.k_pk);
+        e.finish()
+    }
+    /// Strict decode.
+    pub fn decode(b: &[u8]) -> Result<Self, DecodeError> {
+        let mut d = Dec::new(b);
+        let r = ChainAuth { r: d.fixed()?, sig: d.fixed()?, k_pk: d.fixed()? };
+        d.finish()?;
+        Ok(r)
+    }
 }
 
 impl TpmProof {
     /// Canonical bytes.
     pub fn encode(&self) -> Vec<u8> {
         let mut e = Enc::new();
-        e.bytes(&self.attest).fixed(&self.sig);
+        e.bytes(&self.attest).fixed(&self.sig).option(self.chain.as_ref(), |e, (a, s)| {
+            e.bytes(a).fixed(s);
+        });
         e.finish()
     }
     /// Strict decode (attest bounded by `tpm_attest::MAX_ATTEST_LEN`).
     pub fn decode(b: &[u8]) -> Result<Self, DecodeError> {
         let mut d = Dec::new(b);
-        let r = TpmProof { attest: d.bytes(crate::tpm_attest::MAX_ATTEST_LEN)?, sig: d.fixed()? };
+        let r = TpmProof {
+            attest: d.bytes(crate::tpm_attest::MAX_ATTEST_LEN)?,
+            sig: d.fixed()?,
+            chain: d.option(|d| Ok((d.bytes(crate::tpm_attest::MAX_ATTEST_LEN)?, d.fixed()?)))?,
+        };
         d.finish()?;
         Ok(r)
     }
@@ -152,15 +195,29 @@ pub struct GenesisId {
     pub ak_pk: [u8; 65],
     /// The counter index Name (SHA-256 Name).
     pub nv_name: [u8; crate::tpm_attest::NV_NAME_LEN],
+    /// REQ-r18: the handle of the chain index (`None`: the counter alone — the owner's stated choice).
+    pub chain: Option<u32>,
+}
+
+impl GenesisId {
+    fn enc(&self, e: &mut Enc) {
+        e.fixed(&self.ak_pk).fixed(&self.nv_name).option(self.chain.as_ref(), |e, h| {
+            e.u32(*h);
+        });
+    }
+    fn dec(d: &mut Dec) -> Result<Self, DecodeError> {
+        Ok(GenesisId { ak_pk: d.fixed()?, nv_name: d.fixed()?, chain: d.option(|d| d.u32())? })
+    }
 }
 
 impl InitRequest {
     /// Canonical bytes.
     pub fn encode(&self) -> Vec<u8> {
         let mut e = Enc::new();
-        e.u8(self.network).fixed(&self.owner_pk).fixed(&self.recovery_pk).option(self.genesis.as_ref(), |e, g| {
-            e.fixed(&g.ak_pk).fixed(&g.nv_name);
-        });
+        e.u8(self.network)
+            .fixed(&self.owner_pk)
+            .fixed(&self.recovery_pk)
+            .option(self.genesis.as_ref(), |e, g| g.enc(e));
         e.finish()
     }
     /// Strict decode.
@@ -170,7 +227,7 @@ impl InitRequest {
             network: d.u8()?,
             owner_pk: d.fixed()?,
             recovery_pk: d.fixed()?,
-            genesis: d.option(|d| Ok(GenesisId { ak_pk: d.fixed()?, nv_name: d.fixed()? }))?,
+            genesis: d.option(GenesisId::dec)?,
         };
         d.finish()?;
         Ok(r)
@@ -306,15 +363,19 @@ pub struct IdentityCard {
     /// `INIT` (`None` without a TPM). The owner's tool compares the identity with the one IT sent and the counter with
     /// its own attested read taken before (`CARD_ANCHOR_MISMATCH`, `GENESIS_COUNTER_BEHIND`).
     pub genesis: Option<(GenesisId, u64)>,
+    /// REQ-r18: for a wallet born with a chain — K's public key and the chain's birth value, SHA-256(0³² ‖ r₀). The
+    /// owner's tool computes the index Names from the key and the handle above, and checks its attested read of the
+    /// index against them. `None` exactly when `genesis` names no chain.
+    pub chain_birth: Option<([u8; 65], [u8; 32])>,
 }
 
 /// The most an encoded identity card may be: the fixed fields (32+1+78+4+33+65+65), the tier string with its length
-/// prefix, and the genesis option (1+65+34+8) — generous, so a v3 card always fits.
-pub const MAX_CARD_BYTES: usize = 512;
+/// prefix, the genesis option (1+65+34+1+4+8) and the chain's birth (1+65+32) — generous, so a v4 card always fits.
+pub const MAX_CARD_BYTES: usize = 640;
 
-/// Signature domain of the identity card. `v3` (R14): the card names the genesis anchor; a `v2` card (R13) does not
+/// Signature domain of the identity card. `v4` (REQ-r18): the card names the chain; `v3` (R14) named the genesis anchor; an older card does not
 /// decode under this version — a new measurement is a new wallet, there is no v2 wallet to keep.
-pub const IDENTITY_DOMAIN: &str = "tee-signer/identity/v3";
+pub const IDENTITY_DOMAIN: &str = "tee-signer/identity/v4";
 
 impl IdentityCard {
     /// Canonical bytes.
@@ -329,7 +390,11 @@ impl IdentityCard {
             .fixed(&self.owner_pk)
             .fixed(&self.recovery_pk)
             .option(self.genesis.as_ref(), |e, (g, c)| {
-                e.fixed(&g.ak_pk).fixed(&g.nv_name).u64(*c);
+                g.enc(e);
+                e.u64(*c);
+            })
+            .option(self.chain_birth.as_ref(), |e, (k, v)| {
+                e.fixed(k).fixed(v);
             });
         e.finish()
     }
@@ -345,7 +410,8 @@ impl IdentityCard {
             tier: d.str(32)?,
             owner_pk: d.fixed()?,
             recovery_pk: d.fixed()?,
-            genesis: d.option(|d| Ok((GenesisId { ak_pk: d.fixed()?, nv_name: d.fixed()? }, d.u64()?)))?,
+            genesis: d.option(|d| Ok((GenesisId::dec(d)?, d.u64()?)))?,
+            chain_birth: d.option(|d| Ok((d.fixed()?, d.fixed()?)))?,
         };
         d.finish()?;
         Ok(c)
@@ -419,6 +485,9 @@ pub struct StatusResponse {
     pub tpm_expected: u64,
     /// REQ-r9: the last counter proof verified in this enclave load was fresh (volatile).
     pub tpm_last_fresh: bool,
+    /// REQ-r18: the chain index this blob is bound to and the value it expects there (`None`: no chain — unbound,
+    /// or the counter alone). Possibly stale, like `tpm_expected`: information, never a decision.
+    pub tpm_chain: Option<(u32, [u8; 32])>,
     /// REQ-r12: the operation count (0 before install).
     pub ops: u64,
     /// REQ-r12 §2.8: `State::policy_digest()` of the loaded blob (zeros before install).
@@ -431,7 +500,7 @@ pub struct StatusResponse {
     /// `policy_digest` from attested fields alone.
     pub pending_owner_pk: Option<[u8; 65]>,
     /// REQ-r12 §2.8, R13 (F-2026-12-02-04): the identity key's signature over `attest_digest()` — the WHOLE
-    /// response under `status-attest/v2`; the owner's tool decodes the attested bytes, verifies this, and reads
+    /// response under `status-attest/v3`; the owner's tool decodes the attested bytes, verifies this, and reads
     /// nothing else (`STATUS_UNATTESTED` otherwise).
     pub attest_sig: [u8; 64],
 }
@@ -473,6 +542,9 @@ impl StatusResponse {
             .bool(self.tpm_bound)
             .u64(self.tpm_expected)
             .bool(self.tpm_last_fresh)
+            .option(self.tpm_chain.as_ref(), |e, (h, v)| {
+                e.u32(*h).fixed(v);
+            })
             .u64(self.ops)
             .fixed(&self.policy_digest)
             .fixed(&self.owner_pk)
@@ -529,6 +601,7 @@ impl StatusResponse {
             tpm_bound: d.bool()?,
             tpm_expected: d.u64()?,
             tpm_last_fresh: d.bool()?,
+            tpm_chain: d.option(|d| Ok((d.u32()?, d.fixed()?)))?,
             ops: d.u64()?,
             policy_digest: d.fixed()?,
             owner_pk: d.fixed()?,
@@ -543,7 +616,7 @@ impl StatusResponse {
 
 /// REQ-r12 §2.8, R13: the domain of the status attestation's signature (distinct from the receipt's and the
 /// card's). `v2`: the signature covers the whole response (F-2026-12-02-04).
-pub const STATUS_ATTEST_DOMAIN: &str = "tee-signer/status-attest/v2";
+pub const STATUS_ATTEST_DOMAIN: &str = "tee-signer/status-attest/v3";
 
 /// `POLICY` response.
 #[derive(Clone, Debug, PartialEq, Eq)]

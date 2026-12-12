@@ -30,7 +30,7 @@ pub mod domain {
     /// `Arm` (REQ-r7).
     pub const ARM: &str = "tee-signer/arm/v2";
     /// `Anchor` (REQ-r9).
-    pub const ANCHOR: &str = "tee-signer/anchor/v2";
+    pub const ANCHOR: &str = "tee-signer/anchor/v3";
 }
 
 /// Parse a SEC1 uncompressed P-256 public key. `None` if not a valid point.
@@ -138,6 +138,9 @@ pub enum Message {
         nv_name: [u8; crate::tpm_attest::NV_NAME_LEN],
         /// The counter's live value, taken from an attested read.
         counter: u64,
+        /// REQ-r18: the handle of the chain index the owner believes this wallet bound to (`None`: the counter
+        /// alone). Must equal the state's own; an `Anchor` neither adds a chain nor drops one.
+        chain: Option<u32>,
         /// The highest sequence the owner has seen; must be ≤ the enclave's.
         seq_seen: u64,
         /// REQ-r12: the highest operation count the owner has seen; must be ≤ the enclave's.
@@ -233,6 +236,7 @@ impl Message {
                 ak_pk,
                 nv_name,
                 counter,
+                chain,
                 seq_seen,
                 ops_seen,
                 expected_policy,
@@ -244,6 +248,9 @@ impl Message {
                     .fixed(ak_pk)
                     .fixed(nv_name)
                     .u64(*counter)
+                    .option(chain.as_ref(), |e, h| {
+                        e.u32(*h);
+                    })
                     .u64(*seq_seen)
                     .u64(*ops_seen)
                     .fixed(expected_policy);
@@ -338,6 +345,7 @@ impl Message {
                 ak_pk,
                 nv_name,
                 counter,
+                chain,
                 seq_seen,
                 ops_seen,
                 expected_policy,
@@ -350,6 +358,9 @@ impl Message {
                     .fixed(ak_pk)
                     .fixed(nv_name)
                     .u64(*counter)
+                    .option(chain.as_ref(), |e, h| {
+                        e.u32(*h);
+                    })
                     .u64(*seq_seen)
                     .u64(*ops_seen)
                     .fixed(expected_policy)
@@ -405,6 +416,7 @@ impl Message {
                 ak_pk: d.fixed()?,
                 nv_name: d.fixed()?,
                 counter: d.u64()?,
+                chain: d.option(|d| d.u32())?,
                 seq_seen: d.u64()?,
                 ops_seen: d.u64()?,
                 expected_policy: d.fixed()?,

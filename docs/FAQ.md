@@ -584,9 +584,9 @@ yet running against the TPM:
 
 ```sh
 sudo apt-get install -y tpm2-tools
-tpm2_getcap handles-persistent; tpm2_getcap handles-nv-index      # pick two handles nobody uses
+tpm2_getcap handles-persistent; tpm2_getcap handles-nv-index      # pick three handles nobody uses
 export TEE_TPM_AUTH='<a secret of yours>'                          # the password of the two TPM objects
-docker run --rm --device /dev/tpmrm0 --group-add $(getent group tss | cut -d: -f3) -e SIGNERD_TPM_AUTH="$TEE_TPM_AUTH" -v ~/tee-signer-exchange:/exchange --entrypoint /usr/local/bin/signerd tee-signer/signerd:t2 tpm-setup --ak-handle 0x81000200 --nv-index 0x01800200 --no-orderly --out /exchange/tpm-setup.json
+docker run --rm --device /dev/tpmrm0 --group-add $(getent group tss | cut -d: -f3) -e SIGNERD_TPM_AUTH="$TEE_TPM_AUTH" -v ~/tee-signer-exchange:/exchange --entrypoint /usr/local/bin/signerd tee-signer/signerd:t2 tpm-setup --ak-handle 0x81000200 --nv-index 0x01800200 --chain-index 0x01800201 --no-orderly --out /exchange/tpm-setup.json
 ```
 
 `tpm-setup` creates two objects inside the TPM: an attestation key (it can only sign what the TPM
@@ -596,7 +596,16 @@ hurt anything; pick another handle. Keep `tpm-setup.json`: it is the only thing 
 the two objects again (`tpm-teardown`). The password matters: without it any process on the server
 could advance the counter and pause your signer — never spend anything, but pause it. `--no-orderly`
 makes a plain counter; the default hybrid one saves a physical TPM's flash but jumps forward after a
-power loss, which the enclave treats as "unknown state" until you re-anchor. Now start the stack with
+power loss, which the enclave treats as "unknown state" until you re-anchor.
+
+The third handle, `--chain-index`, is for the **chain index** (issue #63). The counter says how many times the
+state was written, not which copy was written; the chain index holds a value that only the enclave's own key can
+move, one step per state, so of several copies made from one state only one ever opens. `tpm-setup` only checks
+that this handle is free: the signer creates the index itself at `init`, because its lock is a key the enclave
+makes for that wallet. A wallet has a chain only if it was born with one — on a server whose transport names
+`chain=` (the overlay below does). A wallet born without a TPM and anchored afterwards is bound to the counter
+alone: its first `anchor` refuses until you add `--counter-only`, once, and the record keeps that choice. Now
+start the stack with
 the TPM overlay, which maps `/dev/tpmrm0` into the sidecar and hands it the transport and the password:
 
 ```sh
@@ -626,6 +635,8 @@ From now on every payout and every state change carries a fresh counter proof, a
 itself when the counter agrees — no `arm` at night. When it does not agree (the counter jumped, the
 state was restored from a backup, someone replaced the TPM) the signer pauses with `STATE_STALE` and
 the plugin page tells you; you repeat the four anchor steps — the pause is the protection working.
+One case has no anchor: a wallet born with a chain index whose index is gone — see
+["The chain index is gone"](#the-chain-index-is-gone-what-now).
 
 **From the R14 build on: the wallet is born bound to the TPM.** With the R14 enclave the TPM steps come
 *before* `init`, and there is no separate anchor for a new wallet: the enclave proves the TPM at `init`
@@ -686,10 +697,29 @@ docker exec tee-btcpay-tee-signer-1 signerd init --state-dir /var/lib/signerd --
 
 `owner-cli init` refuses — and writes no record — when the attested identity card names another TPM than
 the one you sent, or none (`CARD_ANCHOR_MISMATCH`: the server stripped or swapped it), or a counter lower
-than your own reading (`GENESIS_COUNTER_BEHIND`: another TPM answered). Then install as usual; the
+than your own reading (`GENESIS_COUNTER_BEHIND`: another TPM answered), or when the card binds the wallet to
+the counter **alone** (`CARD_NO_CHAIN`: the server runs without `chain=`, or dropped it). On the counter alone
+root can make several copies of one state sign, each within your limits; if that is what you want on this
+server, repeat with `--counter-only` — the record says so and every `anchor` reminds you. With a chain the tool
+prints the index's handle and the Name `signerd tpm-info` must show for it afterwards. Then install as usual; the
 signerd daemon proves the counter at `install` by itself. If `init` stopped between the enclave's answer
 and the counter step (a crash, a power cut), do not repair it: wipe the daemon's state directory and run
 `init` again — nothing exists yet but keys you have not funded.
+
+### The chain index is gone. What now?
+
+The wallet does not open on this server again, and no `anchor` brings it back. The enclave gives the permission
+for an index's very first step once, at `init`; a new index at the same handle starts empty and nothing will
+ever write it. This is deliberate: it is what stops a copy of an old state from being walked forward on a fresh
+index. Your coins are not on the server: restore the seed from the recovery blob
+(["The server died…"](#the-server-died--the-disk-is-gone--the-provider-deleted-the-vm-are-the-coins-lost)), sweep
+to a new wallet, and `init` a new one — on a free chain handle, or after `tpm-teardown --chain-index` removed the
+dead index. (A cleared or replaced TPM ended the wallet on that server before the chain existed too: the
+attestation key goes with it. What is new is the case where only the chain index is lost.)
+`tpm-teardown --chain-index 0x…` removes a chain index only with a `tpm-info` file taken **after**
+`init` (it holds the index's Name; `tpm-setup.json` does not, the index did not exist yet) — keep one beside
+`tpm-setup.json`. Root on the server could always stop your wallet by deleting its state file; deleting the
+index is the same power, with the same answer.
 
 ### The signer said `STATE_STALE` seconds after my anchor. Did the TPM betray me?
 

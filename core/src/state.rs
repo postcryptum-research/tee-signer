@@ -16,7 +16,7 @@ use crate::update::{parse_p256_pubkey, Message};
 /// its own version only — sealing is bound to the measurement, so no other build's state can reach `decode`, and a
 /// migration path would be unreachable trusted code. The number still increments with every change of the encoding.
 /// Spent numbers: 1 (before REQ-r9), 2 (REQ-r9, the TPM anchor), 3 (REQ-r12, the operation count).
-pub const STATE_VERSION_WINDOW: u16 = 4;
+pub const STATE_VERSION_WINDOW: u16 = 5;
 /// REQ-r12 §2.8: the domain of the policy digest the attended override is bound to.
 pub const POLICY_DIGEST_DOMAIN: &str = "tee-signer/policy-digest/v1";
 
@@ -392,12 +392,24 @@ impl State {
     /// REQ-r9 (C-R9-B): the one place the expected counter moves by `+1` — called by the shell's
     /// single seal helper for every blob it seals, never per path. `None` when it cannot advance
     /// (REQ-r17 §6): the seal is refused, as for the operation count — never wrapped, never saturated.
+    ///
+    /// REQ-r18: with a chain, the same call moves the expected chain value to `chain_child` — the value the index
+    /// holds after the one extend this seal authorises. A child for a state without a chain, or none for a state
+    /// with one, refuses the seal: the pair moves together or not at all.
     #[must_use]
-    pub fn bump_tpm(&mut self) -> Option<()> {
-        if let Some(t) = self.tpm.as_mut() {
-            t.expected = t.expected.checked_add(1)?;
+    pub fn bump_tpm(&mut self, chain_child: Option<[u8; 32]>) -> Option<()> {
+        match self.tpm.as_mut() {
+            None => chain_child.is_none().then_some(()),
+            Some(t) => {
+                match (t.chain.as_mut(), chain_child) {
+                    (Some(c), Some(v)) => c.value = v,
+                    (None, None) => {}
+                    _ => return None,
+                }
+                t.expected = t.expected.checked_add(1)?;
+                Some(())
+            }
         }
-        Some(())
     }
 
     /// Canonical bytes for sealing.
@@ -456,7 +468,9 @@ impl State {
         e.u32(self.own_index_bound[1]);
         e.u64(self.seq);
         e.option(self.tpm.as_ref(), |e, t| {
-            e.fixed(&t.ak_pk).fixed(&t.nv_name).u64(t.expected);
+            e.fixed(&t.ak_pk).fixed(&t.nv_name).u64(t.expected).option(t.chain.as_ref(), |e, c| {
+                e.u32(c.handle).fixed(&c.value);
+            });
         });
         e.u64(self.ops);
         e.finish()
@@ -525,7 +539,12 @@ impl State {
         let own_index_bound = [d.u32()?, d.u32()?];
         let seq = d.u64()?;
         let anchor = |d: &mut Dec| -> Result<crate::tpm_attest::TpmAnchor, DecodeError> {
-            Ok(crate::tpm_attest::TpmAnchor { ak_pk: d.fixed()?, nv_name: d.fixed()?, expected: d.u64()? })
+            Ok(crate::tpm_attest::TpmAnchor {
+                ak_pk: d.fixed()?,
+                nv_name: d.fixed()?,
+                expected: d.u64()?,
+                chain: d.option(|d| Ok(crate::tpm_attest::ChainAnchor { handle: d.u32()?, value: d.fixed()? }))?,
+            })
         };
         let (tpm, ops) = (d.option(anchor)?, d.u64()?);
         d.finish()?;
@@ -816,9 +835,16 @@ impl State {
     /// re-point the anti-rollback counter to itself. Only an unbound state (the first, binding
     /// anchor) takes the message's identity: trust-on-first-use, the labeled residual.
     pub fn anchor_identity(&self, msg: &Message) -> Result<([u8; 65], [u8; crate::tpm_attest::NV_NAME_LEN]), Refusal> {
-        let Message::Anchor { ak_pk, nv_name, .. } = msg else {
+        let Message::Anchor { ak_pk, nv_name, chain, .. } = msg else {
             return Err(Reason::PolicyInvalid.into());
         };
+        // REQ-r18a §3b: the chain is the wallet's from `INIT` or never. A state with a chain accepts only an
+        // `Anchor` that names the same handle (no downgrade to the counter alone); a state without one — unbound
+        // or bound to the counter alone — accepts none that names a chain (an `Anchor` cannot start one: the first
+        // extend is authorised by `INIT` alone).
+        if self.chain_handle() != *chain {
+            return Err(Reason::AnchorTpmMismatch.into());
+        }
         match self.tpm.as_ref() {
             Some(bound) => {
                 if bound.ak_pk != *ak_pk || bound.nv_name != *nv_name {
@@ -830,6 +856,11 @@ impl State {
         }
     }
 
+    /// REQ-r18: the handle of the chain index this state is bound to, if any.
+    pub fn chain_handle(&self) -> Option<u32> {
+        self.tpm.as_ref().and_then(|t| t.chain.as_ref()).map(|c| c.handle)
+    }
+
     /// The anchor transition (REQ-r9 §2.5, REQ-r9a): every check of `apply_arm` — owner signature,
     /// enclave id, next nonce (consumed), this load's challenge, the sequence the owner saw — plus the
     /// structural check of the pinned material and the identity rule of `anchor_identity`; then the
@@ -839,7 +870,18 @@ impl State {
     /// owner's attested `counter` is the LOWER BOUND: a live value below it is a lying host or a
     /// replaced TPM (`ANCHOR_COUNTER_BEHIND`). The shell seals the result (which bumps `expected` to
     /// `live_counter + 1`) and arms the load.
-    pub fn apply_anchor(&self, msg: &Message, boot_challenge: &[u8; 32], live_counter: u64) -> Result<State, Refusal> {
+    ///
+    /// REQ-r18: on a state with a chain the shell also hands in `live_chain`, the chain value it verified in the
+    /// same deposit (RESP-r18 c6), and the state expects that value (the seal then moves it by its one extend).
+    /// Without it such a state is not anchored (`TPM_REQUIRED`); a chain value for a state without a chain is
+    /// refused.
+    pub fn apply_anchor(
+        &self,
+        msg: &Message,
+        boot_challenge: &[u8; 32],
+        live_counter: u64,
+        live_chain: Option<[u8; 32]>,
+    ) -> Result<State, Refusal> {
         let Message::Anchor { nonce, boot_challenge: c, counter, seq_seen, ops_seen, expected_policy, .. } = msg else {
             return Err(Reason::PolicyInvalid.into());
         };
@@ -862,7 +904,13 @@ impl State {
         if live_counter < *counter {
             return Err(Reason::AnchorCounterBehind.into());
         }
-        let anchor = crate::tpm_attest::TpmAnchor { ak_pk, nv_name, expected: live_counter };
+        let chain = match (s.chain_handle(), live_chain) {
+            (Some(handle), Some(value)) => Some(crate::tpm_attest::ChainAnchor { handle, value }),
+            (Some(_), None) => return Err(Reason::TpmRequired.into()),
+            (None, Some(_)) => return Err(Reason::PolicyInvalid.into()),
+            (None, None) => None,
+        };
+        let anchor = crate::tpm_attest::TpmAnchor { ak_pk, nv_name, expected: live_counter, chain };
         if !anchor.well_formed() {
             return Err(Reason::PolicyInvalid.into());
         }

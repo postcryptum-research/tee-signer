@@ -34,17 +34,38 @@ pub struct TpmAnchor {
     pub nv_name: [u8; NV_NAME_LEN],
     /// The counter value this blob expects the TPM to certify.
     pub expected: u64,
+    /// REQ-r18: the chain index this blob is bound to and the value it expects there. `None` is the binding without
+    /// a chain (the counter alone): a wallet has a chain from `INIT` or never (REQ-r18a §3b).
+    pub chain: Option<ChainAnchor>,
+}
+
+/// REQ-r18: the chain index of a bound state. The Names are computed from the handle and K (`tpm_chain`), never
+/// stored and never taken from the host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChainAnchor {
+    /// The NV index handle.
+    pub handle: u32,
+    /// The value this blob expects the TPM to certify there.
+    pub value: [u8; 32],
 }
 
 impl TpmAnchor {
     /// R13 (F-2026-12-02-02 rule 1): the identity of the anchor without its counter — `SHA-256(ak_pk ‖ nv_name)` —
     /// what the enclave shell binds a volatile arm to, so an arm granted on an anchored blob covers no blob of
     /// another anchor and no unanchored one.
+    /// REQ-r18: with a chain, the handle is part of the identity — `SHA-256(ak_pk ‖ nv_name ‖ handle)` — so the two
+    /// bindings of one TPM are two identities.
     pub fn identity_digest(&self) -> [u8; 32] {
-        let mut b = [0u8; 65 + NV_NAME_LEN];
+        let mut b = [0u8; 65 + NV_NAME_LEN + 4];
         b[..65].copy_from_slice(&self.ak_pk);
-        b[65..].copy_from_slice(&self.nv_name);
-        crate::sha256(&b)
+        b[65..99].copy_from_slice(&self.nv_name);
+        match self.chain.as_ref() {
+            None => crate::sha256(&b[..99]),
+            Some(c) => {
+                b[99..].copy_from_slice(&c.handle.to_be_bytes());
+                crate::sha256(&b)
+            }
+        }
     }
     /// Structural check at anchoring: a valid P-256 point and a SHA-256 Name.
     pub fn well_formed(&self) -> bool {
@@ -111,9 +132,24 @@ pub struct NvAttest {
     pub counter: u64,
 }
 
+/// The fields of an NV attestation before the contents are judged: REQ-r18 reads a 32-byte extend index through the
+/// same walk as the 8-byte counter.
+struct NvAttestRaw<'a> {
+    extra: [u8; 32],
+    index_name: [u8; NV_NAME_LEN],
+    contents: &'a [u8],
+}
+
 /// Parse a `TPMS_ATTEST` of type `TPM_ST_ATTEST_NV`. Anything unexpected → `TPM_PARSE`, except
 /// the two pinned fields that get their own reasons downstream (returned raw here).
 pub fn parse_nv_attest(attest: &[u8]) -> Result<NvAttest, Reason> {
+    let raw = parse_nv_attest_raw(attest)?;
+    let c = <[u8; 8]>::try_from(raw.contents).map_err(|_| Reason::TpmParse)?;
+    Ok(NvAttest { extra: raw.extra, index_name: raw.index_name, counter: u64::from_be_bytes(c) })
+}
+
+/// The walk itself: every field of `parse_nv_attest` but the length of the contents (at most 64 bytes).
+fn parse_nv_attest_raw(attest: &[u8]) -> Result<NvAttestRaw<'_>, Reason> {
     if attest.len() > MAX_ATTEST_LEN {
         return Err(Reason::TpmParse);
     }
@@ -155,16 +191,38 @@ pub fn parse_nv_attest(attest: &[u8]) -> Result<NvAttest, Reason> {
         return Err(p());
     }
     let contents = r.tpm2b(64).ok_or_else(p)?;
-    if contents.len() != 8 {
-        return Err(p());
-    }
-    let mut c = [0u8; 8];
-    c.copy_from_slice(contents);
-    let counter = u64::from_be_bytes(c);
     if !r.at_end() {
         return Err(p());
     }
-    Ok(NvAttest { extra, index_name, counter })
+    Ok(NvAttestRaw { extra, index_name, contents })
+}
+
+/// REQ-r18: the contents an honest `TPM2_NV_Certify` certifies for THIS nonce, under THIS attestation key, for THIS
+/// index, copied into `out` — whose length the contents must have exactly (`TPM_PARSE` otherwise). The same order
+/// of checks and the same reasons as [`certified_counter`].
+pub fn certified_contents(
+    attest: &[u8],
+    sig: &[u8; 64],
+    ak_pk: &[u8; 65],
+    nv_name: &[u8; NV_NAME_LEN],
+    nonce: &[u8; 32],
+    out: &mut [u8],
+) -> Result<(), Reason> {
+    let a = parse_nv_attest_raw(attest)?;
+    if a.contents.len() != out.len() {
+        return Err(Reason::TpmParse);
+    }
+    if a.extra != *nonce {
+        return Err(Reason::TpmNonce);
+    }
+    if a.index_name != *nv_name {
+        return Err(Reason::TpmIndex);
+    }
+    if !verify_p256(ak_pk, &crate::sha256(attest), sig) {
+        return Err(Reason::TpmSig);
+    }
+    out.copy_from_slice(a.contents);
+    Ok(())
 }
 
 /// The counter an honest `TPM2_NV_Certify` certifies for THIS nonce, under THIS attestation key,
@@ -214,6 +272,16 @@ pub fn build_nv_attest(
     index_name: &[u8; NV_NAME_LEN],
     counter: u64,
 ) -> alloc::vec::Vec<u8> {
+    build_nv_attest_bytes(signer_name, nonce, index_name, &counter.to_be_bytes())
+}
+
+/// The same for any contents (REQ-r18: the 32 bytes of the chain index) — the software stand-in and the tests.
+pub fn build_nv_attest_bytes(
+    signer_name: &[u8],
+    nonce: &[u8; 32],
+    index_name: &[u8; NV_NAME_LEN],
+    contents: &[u8],
+) -> alloc::vec::Vec<u8> {
     let mut v = alloc::vec::Vec::with_capacity(200);
     v.extend_from_slice(&TPM_GENERATED.to_be_bytes());
     v.extend_from_slice(&ST_ATTEST_NV.to_be_bytes());
@@ -230,7 +298,7 @@ pub fn build_nv_attest(
     v.extend_from_slice(&u16::try_from(NV_NAME_LEN).unwrap_or(u16::MAX).to_be_bytes());
     v.extend_from_slice(index_name);
     v.extend_from_slice(&0u16.to_be_bytes()); // offset
-    v.extend_from_slice(&8u16.to_be_bytes());
-    v.extend_from_slice(&counter.to_be_bytes());
+    v.extend_from_slice(&u16::try_from(contents.len()).unwrap_or(u16::MAX).to_be_bytes());
+    v.extend_from_slice(contents);
     v
 }

@@ -50,24 +50,29 @@ pub struct TssSpec {
     pub tcti: String,
     pub ak: u32,
     pub nv: u32,
+    /// REQ-r18: the NV index of the chain (`chain=0x01……`). Optional: without it the state is bound to the counter
+    /// alone. The index is defined by the daemon at `INIT`, never by `tpm-setup` (its policy names the enclave's key).
+    pub chain: Option<u32>,
 }
 
 impl TssSpec {
     pub fn parse(rest: &str) -> Result<Self> {
         let (tcti, query) = rest.split_once('?').ok_or_else(|| anyhow!("tss: missing `?ak=0x…&nv=0x…`"))?;
         let tcti = if tcti.is_empty() { DEFAULT_TCTI.to_string() } else { tcti.to_string() };
-        let (mut ak, mut nv) = (None, None);
+        let (mut ak, mut nv, mut chain) = (None, None, None);
         for kv in query.split('&').filter(|s| !s.is_empty()) {
             match kv.split_once('=') {
                 Some(("ak", v)) => ak = Some(parse_handle(v, "ak")?),
                 Some(("nv", v)) => nv = Some(parse_handle(v, "nv")?),
-                _ => bail!("tss: unknown parameter `{kv}` (ak=, nv= only)"),
+                Some(("chain", v)) => chain = Some(parse_handle(v, "chain")?),
+                _ => bail!("tss: unknown parameter `{kv}` (ak=, nv=, chain= only)"),
             }
         }
         let spec = TssSpec {
             tcti,
             ak: ak.ok_or_else(|| anyhow!("tss: `ak=0x81……` (the attestation key's persistent handle) is mandatory"))?,
             nv: nv.ok_or_else(|| anyhow!("tss: `nv=0x01……` (the counter's NV index) is mandatory"))?,
+            chain,
         };
         spec.check_ranges()?;
         Ok(spec)
@@ -83,11 +88,20 @@ impl TssSpec {
         if !(NV_FIRST..=NV_LAST).contains(&self.nv) {
             bail!("nv index 0x{:08x} is not in the NV range 0x{NV_FIRST:08x}–0x{NV_LAST:08x}", self.nv);
         }
+        if let Some(c) = self.chain {
+            if !(NV_FIRST..=NV_LAST).contains(&c) {
+                bail!("chain index 0x{c:08x} is not in the NV range 0x{NV_FIRST:08x}–0x{NV_LAST:08x}");
+            }
+            if c == self.nv {
+                bail!("the chain index and the counter index are two objects: both are 0x{c:08x}");
+            }
+        }
         Ok(())
     }
 
     pub fn describe(&self) -> String {
-        format!("tss:{}?ak=0x{:08x}&nv=0x{:08x}", self.tcti, self.ak, self.nv)
+        let chain = self.chain.map(|c| format!("&chain=0x{c:08x}")).unwrap_or_default();
+        format!("tss:{}?ak=0x{:08x}&nv=0x{:08x}{chain}", self.tcti, self.ak, self.nv)
     }
 }
 
@@ -297,7 +311,13 @@ impl Esys {
 
     /// `TPM2_NV_Certify(ak, nv)` over `nonce`: the raw `TPMS_ATTEST` and the ECDSA signature as
     /// `r ‖ s`, low-s (the enclave accepts only the low half, `tpm_attest::verify_nv_certify`).
-    fn nv_certify(&mut self, ak: sys::ESYS_TR, nv: sys::ESYS_TR, nonce: &[u8; 32]) -> Result<(Vec<u8>, [u8; 64])> {
+    fn nv_certify(
+        &mut self,
+        ak: sys::ESYS_TR,
+        nv: sys::ESYS_TR,
+        nonce: &[u8; 32],
+        size: u16,
+    ) -> Result<(Vec<u8>, [u8; 64])> {
         // SAFETY: zeroed TPM2Bs are valid (size 0); we then fill size and bytes.
         let mut qd: sys::TPM2B_DATA = unsafe { std::mem::zeroed() };
         qd.size = 32;
@@ -321,7 +341,7 @@ impl Esys {
                 sys::ESYS_TR_NONE,
                 &qd,
                 &scheme,
-                8,
+                size,
                 0,
                 &mut attest,
                 &mut sig,
@@ -364,6 +384,214 @@ impl Esys {
     }
 }
 
+/// `TPM_SE_POLICY`.
+const TPM2_SE_POLICY: u8 = 0x01;
+/// `TPM_ECC_NIST_P256`.
+const TPM2_ECC_NIST_P256: u16 = 0x0003;
+/// The attributes `TPM2_LoadExternal` gives the enclave's public key: sign | decrypt | userWithAuth. Part of the
+/// key's Name, so part of the index's policy: the enclave computes the same (`signer_core::tpm_chain::key_name`).
+const EXTERNAL_KEY_ATTRIBUTES: u32 = 0x0006_0040;
+
+// REQ-r18 (issue #63): the chain index. Five raw commands; the enclave decides what is extended — these only carry
+// its authorisation to the TPM, which checks the signature itself.
+impl Esys {
+    /// `TPM2_StartAuthSession` (policy, SHA-256, unbound, unsalted): the session and its nonceTPM.
+    fn policy_session(&mut self) -> Result<(sys::ESYS_TR, [u8; 32])> {
+        // SAFETY: a zeroed TPMT_SYM_DEF is valid; the algorithm is then set to NULL (no parameter encryption).
+        let mut sym: sys::TPMT_SYM_DEF = unsafe { std::mem::zeroed() };
+        sym.algorithm = TPM2_ALG_NULL;
+        let mut session: sys::ESYS_TR = 0;
+        // SAFETY: valid context, live input struct, an out-param; a NULL nonceCaller lets ESAPI draw one.
+        let r = unsafe {
+            sys::Esys_StartAuthSession(
+                self.ctx,
+                sys::ESYS_TR_NONE,
+                sys::ESYS_TR_NONE,
+                sys::ESYS_TR_NONE,
+                sys::ESYS_TR_NONE,
+                sys::ESYS_TR_NONE,
+                std::ptr::null(),
+                TPM2_SE_POLICY,
+                &sym,
+                TPM2_ALG_SHA256,
+                &mut session,
+            )
+        };
+        rc(r, "StartAuthSession (policy)")?;
+        let mut nonce: *mut sys::TPM2B_NONCE = null_mut();
+        // SAFETY: valid context, the session just created, an out-param.
+        let r = unsafe { sys::Esys_TRSess_GetNonceTPM(self.ctx, session, &mut nonce) };
+        if r != 0 {
+            self.flush(session);
+            rc(r, "TRSess_GetNonceTPM")?;
+        }
+        // SAFETY: allocated and initialized by ESAPI; copied out then freed.
+        let out = unsafe {
+            let n = &*nonce;
+            let res = crate::tpm::tpm2b_bytes(&n.buffer, n.size, "nonceTPM").and_then(|b| {
+                <[u8; 32]>::try_from(b).map_err(|_| anyhow!("nonceTPM is {} bytes, expected 32", n.size))
+            });
+            sys::Esys_Free(nonce as *mut c_void);
+            res
+        };
+        match out {
+            Ok(n) => Ok((session, n)),
+            Err(e) => {
+                self.flush(session);
+                Err(e)
+            }
+        }
+    }
+
+    /// `TPM2_FlushContext`, best effort: a session the TPM already dropped is not an error worth a line.
+    fn flush(&mut self, tr: sys::ESYS_TR) {
+        // SAFETY: valid context; an unknown handle only yields an error code.
+        let _ = unsafe { sys::Esys_FlushContext(self.ctx, tr) };
+    }
+
+    /// Forget an ESYS object for a persistent or NV handle (nothing changes in the TPM).
+    fn close(&mut self, mut tr: sys::ESYS_TR) {
+        // SAFETY: valid context; the handle is ours and not used after this.
+        let _ = unsafe { sys::Esys_TR_Close(self.ctx, &mut tr) };
+    }
+
+    /// `TPM2_LoadExternal` of a P-256 public key (no private part, the NULL hierarchy).
+    fn load_public_p256(&mut self, pk: &[u8; 65]) -> Result<sys::ESYS_TR> {
+        if pk[0] != 0x04 {
+            bail!("the enclave's chain key is not an uncompressed P-256 point");
+        }
+        // SAFETY: a zeroed TPM2B_PUBLIC is valid; every field the template names is then set.
+        let mut p: sys::TPM2B_PUBLIC = unsafe { std::mem::zeroed() };
+        p.publicArea.type_ = TPM2_ALG_ECC;
+        p.publicArea.nameAlg = TPM2_ALG_SHA256;
+        p.publicArea.objectAttributes = EXTERNAL_KEY_ATTRIBUTES;
+        // SAFETY: writing the `eccDetail` / `ecc` members of unions in a zeroed struct of type ECC.
+        unsafe {
+            let e = &mut p.publicArea.parameters.eccDetail;
+            e.symmetric.algorithm = TPM2_ALG_NULL;
+            e.scheme.scheme = TPM2_ALG_NULL;
+            e.curveID = TPM2_ECC_NIST_P256;
+            e.kdf.scheme = TPM2_ALG_NULL;
+            let u = &mut p.publicArea.unique.ecc;
+            u.x.size = 32;
+            u.x.buffer[..32].copy_from_slice(&pk[1..33]);
+            u.y.size = 32;
+            u.y.buffer[..32].copy_from_slice(&pk[33..]);
+        }
+        let mut key: sys::ESYS_TR = 0;
+        // SAFETY: valid context, a NULL private part, a live public struct, an out-param.
+        let r = unsafe {
+            sys::Esys_LoadExternal(
+                self.ctx,
+                sys::ESYS_TR_NONE,
+                sys::ESYS_TR_NONE,
+                sys::ESYS_TR_NONE,
+                std::ptr::null(),
+                &p,
+                sys::ESYS_TR_RH_NULL,
+                &mut key,
+            )
+        };
+        rc(r, "LoadExternal (the enclave's chain key)")?;
+        Ok(key)
+    }
+
+    /// `TPM2_PolicySigned`: `key`'s signature over this session's nonce, expiration 0 and `cphash`.
+    fn policy_signed(
+        &mut self,
+        key: sys::ESYS_TR,
+        session: sys::ESYS_TR,
+        nonce: &[u8; 32],
+        cphash: &[u8; 32],
+        sig64: &[u8; 64],
+    ) -> Result<()> {
+        // SAFETY: zeroed TPM2Bs and a zeroed signature are valid; sizes and bytes are then filled.
+        let mut n: sys::TPM2B_NONCE = unsafe { std::mem::zeroed() };
+        n.size = 32;
+        n.buffer[..32].copy_from_slice(nonce);
+        let mut cp: sys::TPM2B_DIGEST = unsafe { std::mem::zeroed() };
+        cp.size = 32;
+        cp.buffer[..32].copy_from_slice(cphash);
+        let policy_ref: sys::TPM2B_NONCE = unsafe { std::mem::zeroed() };
+        let mut sig: sys::TPMT_SIGNATURE = unsafe { std::mem::zeroed() };
+        sig.sigAlg = TPM2_ALG_ECDSA;
+        // SAFETY: writing the `ecdsa` member of the union, selected by `sigAlg` above.
+        unsafe {
+            let e = &mut sig.signature.ecdsa;
+            e.hash = TPM2_ALG_SHA256;
+            e.signatureR.size = 32;
+            e.signatureR.buffer[..32].copy_from_slice(&sig64[..32]);
+            e.signatureS.size = 32;
+            e.signatureS.buffer[..32].copy_from_slice(&sig64[32..]);
+        }
+        // SAFETY: valid context, resolved objects, live input structs; the two out-params are not wanted (NULL).
+        let r = unsafe {
+            sys::Esys_PolicySigned(
+                self.ctx,
+                key,
+                session,
+                sys::ESYS_TR_NONE,
+                sys::ESYS_TR_NONE,
+                sys::ESYS_TR_NONE,
+                &n,
+                &cp,
+                &policy_ref,
+                0,
+                &sig,
+                null_mut(),
+                null_mut(),
+            )
+        };
+        rc(r, "PolicySigned")
+    }
+
+    /// `TPM2_NV_Extend(index, data)` authorised by the policy session.
+    fn nv_extend(&mut self, nv: sys::ESYS_TR, session: sys::ESYS_TR, data: &[u8; 32]) -> Result<()> {
+        // SAFETY: a zeroed TPM2B is valid; size and bytes are then filled.
+        let mut d: sys::TPM2B_MAX_NV_BUFFER = unsafe { std::mem::zeroed() };
+        d.size = 32;
+        d.buffer[..32].copy_from_slice(data);
+        // SAFETY: valid context, resolved objects, a live input struct.
+        let r = unsafe { sys::Esys_NV_Extend(self.ctx, nv, nv, session, sys::ESYS_TR_NONE, sys::ESYS_TR_NONE, &d) };
+        rc(r, "NV_Extend")
+    }
+
+    /// `TPM2_NV_DefineSpace` (owner hierarchy) of the chain index: 32 bytes, extend-type, written by its policy
+    /// only, read with its own auth or the owner's, no dictionary lockout, not orderly.
+    fn nv_define_chain(&mut self, handle: u32, policy: &[u8; 32], auth: Option<[u8; 32]>) -> Result<()> {
+        // SAFETY: zeroed structs are valid; every field is then set.
+        let mut a: sys::TPM2B_AUTH = unsafe { std::mem::zeroed() };
+        if let Some(v) = auth {
+            a.size = 32;
+            a.buffer[..32].copy_from_slice(&v);
+        }
+        let mut p: sys::TPM2B_NV_PUBLIC = unsafe { std::mem::zeroed() };
+        p.nvPublic.nvIndex = handle;
+        p.nvPublic.nameAlg = TPM2_ALG_SHA256;
+        p.nvPublic.attributes = crate::tpm_chain::CHAIN_ATTRIBUTES;
+        p.nvPublic.authPolicy.size = 32;
+        p.nvPublic.authPolicy.buffer[..32].copy_from_slice(policy);
+        p.nvPublic.dataSize = 32;
+        let mut tr: sys::ESYS_TR = 0;
+        // SAFETY: valid context, live input structs, an out-param; the owner hierarchy authorises by password.
+        let r = unsafe {
+            sys::Esys_NV_DefineSpace(
+                self.ctx,
+                sys::ESYS_TR_RH_OWNER,
+                sys::ESYS_TR_PASSWORD,
+                sys::ESYS_TR_NONE,
+                sys::ESYS_TR_NONE,
+                &a,
+                &p,
+                &mut tr,
+            )
+        };
+        rc(r, &format!("NV_DefineSpace 0x{handle:08x} (the chain index)"))?;
+        self.close(tr);
+        Ok(())
+    }
+}
+
 impl Drop for Esys {
     fn drop(&mut self) {
         // SAFETY: both were initialized in `connect` and are finalized exactly once, ESAPI first.
@@ -398,6 +626,8 @@ pub struct TssTpm {
     esys: Esys,
     ak: sys::ESYS_TR,
     nv: sys::ESYS_TR,
+    /// REQ-r18: the one live policy session and its nonceTPM.
+    session: Option<(sys::ESYS_TR, [u8; 32])>,
 }
 
 impl TssTpm {
@@ -410,7 +640,28 @@ impl TssTpm {
             esys.set_auth(ak, &a)?;
             esys.set_auth(nv, &a)?;
         }
-        Ok(TssTpm { spec, esys, ak, nv })
+        Ok(TssTpm { spec, esys, ak, nv, session: None })
+    }
+
+    /// The chain index as it is in the TPM now — resolved at every use: its Name changes at the first extend, and
+    /// root may delete it under a running daemon. `None`: nothing at the handle.
+    fn chain_tr(&mut self) -> Option<sys::ESYS_TR> {
+        let tr = self.esys.tr_from_handle(self.spec.chain?).ok()?;
+        if let Some(a) = auth_value() {
+            if self.esys.set_auth(tr, &a).is_err() {
+                self.esys.close(tr);
+                return None;
+            }
+        }
+        Some(tr)
+    }
+}
+
+impl Drop for TssTpm {
+    fn drop(&mut self) {
+        if let Some((s, _)) = self.session.take() {
+            self.esys.flush(s);
+        }
     }
 }
 
@@ -426,11 +677,78 @@ impl TpmTransport for TssTpm {
             nv_public_hex: hex::encode(nv_public),
             counter: self.esys.nv_read_counter(self.nv)?,
             transport: self.describe(),
+            chain_handle: self.spec.chain,
+            chain_name_hex: match self.chain_tr() {
+                Some(tr) => {
+                    let name = self.esys.nv_name(tr).map(|(n, _)| hex::encode(n));
+                    self.esys.close(tr);
+                    Some(name?)
+                }
+                None => None,
+            },
         })
     }
     fn certify(&mut self, nonce: &[u8; 32]) -> Result<TpmProof> {
-        let (attest, sig) = self.esys.nv_certify(self.ak, self.nv, nonce)?;
-        Ok(TpmProof { attest, sig })
+        let (attest, sig) = self.esys.nv_certify(self.ak, self.nv, nonce, 8)?;
+        // the chain's attestation rides in the same deposit, over the same nonce. An index that is not there, or
+        // not yet written (TPM_RC_NV_UNINITIALIZED), has none: the enclave then refuses a state that expects one.
+        let chain = match self.chain_tr() {
+            Some(tr) => {
+                let r = self.esys.nv_certify(self.ak, tr, nonce, 32);
+                self.esys.close(tr);
+                match r {
+                    Ok(pair) => Some(pair),
+                    Err(e) => {
+                        tracing::debug!("the chain index gave no attestation: {e:#}");
+                        None
+                    }
+                }
+            }
+            None => None,
+        };
+        Ok(TpmProof { attest, sig, chain })
+    }
+    fn chain_handle(&self) -> Option<u32> {
+        self.spec.chain
+    }
+    fn chain_session(&mut self) -> Result<[u8; 32]> {
+        if self.spec.chain.is_none() {
+            bail!("SIGNERD_TPM names no chain index (`&chain=0x01……`)");
+        }
+        if let Some((old, _)) = self.session.take() {
+            self.esys.flush(old);
+        }
+        let (session, nonce) = self.esys.policy_session()?;
+        self.session = Some((session, nonce));
+        Ok(nonce)
+    }
+    fn chain_define(&mut self, k_pk: &[u8; 65]) -> Result<()> {
+        let handle = self.spec.chain.ok_or_else(|| anyhow!("SIGNERD_TPM names no chain index (`&chain=0x01……`)"))?;
+        if let Some(tr) = self.chain_tr() {
+            self.esys.close(tr);
+            bail!("REFUSED: NV index 0x{handle:08x} is already defined by someone — never undefined; pick a free one for `chain=` (`tpm2_getcap handles-nv-index`)");
+        }
+        let policy = crate::tpm_chain::policy_signed_digest(&crate::tpm_chain::key_name(k_pk)?);
+        self.esys.nv_define_chain(handle, &policy, auth_value())
+    }
+    fn chain_extend(&mut self, auth: &signer_core::proto::ChainAuth) -> Result<()> {
+        let (session, nonce) = self.session.take().ok_or_else(|| anyhow!("no policy session was started"))?;
+        let r = (|| {
+            let nv = self.chain_tr().ok_or_else(|| anyhow!("the chain index is not in the TPM"))?;
+            let r = (|| {
+                let (name, _) = self.esys.nv_name(nv)?;
+                let cphash = crate::tpm_chain::nv_extend_cphash(&name, &auth.r)?;
+                let key = self.esys.load_public_p256(&auth.k_pk)?;
+                let signed = self.esys.policy_signed(key, session, &nonce, &cphash, &auth.sig);
+                self.esys.flush(key);
+                signed?;
+                self.esys.nv_extend(nv, session, &auth.r)
+            })();
+            self.esys.close(nv);
+            r
+        })();
+        self.esys.flush(session);
+        r
     }
     fn increment(&mut self) -> Result<u64> {
         self.esys.nv_increment(self.nv)?;
@@ -820,6 +1138,13 @@ mod setup {
                 spec.nv
             );
         }
+        // REQ-r18: the chain index is NOT created here — its policy names a key the enclave derives at `INIT`, and
+        // the daemon defines it then. Setup only refuses a handle that is not free, before anything is created.
+        if let Some(c) = spec.chain {
+            if listed(&mut ctx, NV_FIRST, NV_LAST, c)? {
+                bail!("REFUSED: NV index 0x{c:08x} (named for the chain) is already defined by someone — never undefined; pick a free one with --chain-index (`tpm2_getcap handles-nv-index`)");
+            }
+        }
         let auth = match auth_value() {
             Some(a) => Some(Auth::try_from(a.to_vec()).map_err(|e| anyhow!("auth: {e}"))?),
             None => None,
@@ -891,6 +1216,58 @@ mod setup {
         let want_name = hex::decode(&recorded.nv_name_hex).context("setup file: nv_name_hex")?;
         let mut ctx = connect(&spec.tcti)?;
         let mut done = Vec::new();
+        // REQ-r18: the chain index, when one is named. It did not exist when `tpm-setup` wrote its record, so the
+        // record must be a `tpm-info` taken after `INIT` — the exact target is the index whose Name that record
+        // holds (the Name before or after the first extend: they differ in one attribute bit), and it must match
+        // this module's template. Checked before anything is removed.
+        if let Some(c) = spec.chain {
+            if listed(&mut ctx, NV_FIRST, NV_LAST, c)? {
+                let want = recorded.chain_name_hex.as_deref().ok_or_else(|| {
+                    anyhow!(
+                        "REFUSED: an index is defined at 0x{c:08x} and {} does not record a chain index — give a `tpm-info` taken after init, or leave --chain-index out to keep the index",
+                        setup_file.display()
+                    )
+                })?;
+                let (name, public) = {
+                    let mut esys = Esys::connect(&spec.tcti)?;
+                    let tr = esys.tr_from_handle(c)?;
+                    let r = esys.nv_name(tr);
+                    esys.close(tr);
+                    r?
+                };
+                // TPMS_NV_PUBLIC: index(4) nameAlg(2) attributes(4) policySize(2) policy(32) dataSize(2)
+                let ours = public.len() == 46
+                    && public[4..6] == [0x00, 0x0B]
+                    && public[10..12] == [0, 32]
+                    && public[44..46] == [0, 32]
+                    && <[u8; 4]>::try_from(&public[6..10])
+                        .map(|a| {
+                            u32::from_be_bytes(a) & !crate::tpm_chain::NV_WRITTEN == crate::tpm_chain::CHAIN_ATTRIBUTES
+                        })
+                        .unwrap_or(false);
+                if !ours {
+                    bail!("REFUSED: NV index 0x{c:08x} is not a tee-signer chain index (attributes/size differ) — someone else's, not touched");
+                }
+                let policy = <[u8; 32]>::try_from(&public[12..44]).map_err(|_| anyhow!("chain index policy"))?;
+                let names = [false, true].map(|w| crate::tpm_chain::chain_name(c, &policy, w));
+                if !names.iter().any(|n| hex::encode(n) == want.to_ascii_lowercase()) || !names.contains(&name) {
+                    bail!(
+                        "REFUSED: the index at 0x{c:08x} is not the one {} records (its Name differs) — not the recorded chain index, not touched",
+                        setup_file.display()
+                    );
+                }
+                let h = NvIndexTpmHandle::new(c).map_err(|e| anyhow!("chain index: {e}"))?;
+                let obj = ctx
+                    .execute_without_session(|x| x.tr_from_tpm_public(TpmHandle::NvIndex(h)))
+                    .map_err(|e| anyhow!("nv 0x{c:08x}: {e}"))?;
+                let nv: NvIndexHandle = obj.into();
+                ctx.execute_with_nullauth_session(|x| x.nv_undefine_space(Provision::Owner, nv))
+                    .map_err(|e: tss_esapi::Error| anyhow!("NV_UndefineSpace 0x{c:08x}: {e}"))?;
+                done.push(format!("undefined chain index 0x{c:08x}"));
+            } else {
+                done.push(format!("chain index 0x{c:08x}: not present"));
+            }
+        }
         // the index first (it is the one with a state behind it)
         if listed(&mut ctx, NV_FIRST, NV_LAST, spec.nv)? {
             let h = NvIndexTpmHandle::new(spec.nv).map_err(|e| anyhow!("nv index: {e}"))?;
@@ -955,7 +1332,12 @@ mod tests {
     #[test]
     fn spec_parses_and_refuses() {
         let s = TssSpec::parse("device:/dev/tpmrm0?ak=0x81000200&nv=0x01800200").unwrap();
-        assert_eq!(s, TssSpec { tcti: "device:/dev/tpmrm0".into(), ak: 0x8100_0200, nv: 0x0180_0200 });
+        assert_eq!(s, TssSpec { tcti: "device:/dev/tpmrm0".into(), ak: 0x8100_0200, nv: 0x0180_0200, chain: None });
+        let c = TssSpec::parse("?ak=0x81000200&nv=0x01800200&chain=0x01800201").unwrap();
+        assert_eq!(c.chain, Some(0x0180_0201));
+        assert_eq!(TssSpec::parse(c.describe().strip_prefix("tss:").unwrap()).unwrap(), c, "describe round-trips");
+        assert!(TssSpec::parse("?ak=0x81000200&nv=0x01800200&chain=0x01800200").is_err(), "one index, two roles");
+        assert!(TssSpec::parse("?ak=0x81000200&nv=0x01800200&chain=0x81000201").is_err(), "not an NV handle");
         assert_eq!(TssSpec::parse("?ak=0x81000200&nv=0x01800200").unwrap().tcti, DEFAULT_TCTI);
         assert!(TssSpec::parse("device:/dev/tpmrm0").is_err(), "handles are mandatory");
         assert!(TssSpec::parse("?ak=0x81000200").is_err(), "nv is mandatory");

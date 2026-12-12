@@ -15,6 +15,7 @@
 mod enclave;
 mod replay;
 mod tpm;
+mod tpm_chain;
 #[cfg(feature = "tss")]
 mod tpm_tss;
 
@@ -201,6 +202,11 @@ enum Cmd {
         /// NV index for the counter, hex: `0x01......` — mandatory, must be free.
         #[arg(long, value_parser = parse_tpm_handle)]
         nv_index: u32,
+        /// REQ-r18: the NV index the chain will live at, hex: `0x01......` — must be free. Nothing is created
+        /// there now (the daemon defines it at init, from the enclave's key); it is checked and goes into the
+        /// `SIGNERD_TPM` line this command prints.
+        #[arg(long, value_parser = parse_tpm_handle)]
+        chain_index: Option<u32>,
         /// Plain (non-hybrid) counter: every increment writes NV. Default is a hybrid
         /// (`TPMA_NV_ORDERLY`) index, the design's allocation default (RESP-r9 Q1); a virtual TPM has
         /// no flash to save and may prefer `--no-orderly` (no forward jump after a hard reset).
@@ -222,6 +228,11 @@ enum Cmd {
         ak_handle: u32,
         #[arg(long, value_parser = parse_tpm_handle)]
         nv_index: u32,
+        /// REQ-r18: also remove the chain index at this handle. It is removed only if `--setup-file` is a
+        /// `tpm-info` taken after init that records its Name. A wallet whose chain index is removed does not open
+        /// on this server again (recovery from the seed).
+        #[arg(long, value_parser = parse_tpm_handle)]
+        chain_index: Option<u32>,
         /// The file `tpm-setup --out` wrote (or a later `tpm-info` of the same objects).
         #[arg(long)]
         setup_file: PathBuf,
@@ -350,11 +361,44 @@ impl Daemon {
         std::fs::rename(&tmp, &path)?;
         let dir = std::fs::File::open(&self.state_dir)?;
         dir.sync_all()?;
+        let sealed_now = sealed.clone();
         self.sealed = Some(sealed);
         // REQ-r9: every persisted blob expects the counter one higher — increment after the blob is
         // durable (seal → persist → increment). A failure here leaves blob = N+1, counter = N: the
         // next call is STATE_STALE until the owner anchors — a pause, never a loss.
         if let Some(t) = self.tpm.as_mut() {
+            // REQ-r18: a state with a chain was sealed with ONE authorisation — the extend that takes the index
+            // to the value this blob expects. Blob durable → extend → increment. The authorisation is taken from
+            // the enclave once and lives in this process only: a stop between the write and the extend leaves the
+            // blob one step ahead of the index, STATE_STALE until the owner anchors — a pause, never a loss.
+            if t.chain_handle().is_some() {
+                let r = self.enclave.call(op::CHAIN_AUTH, &[])?;
+                if r.ok {
+                    let auth = proto::ChainAuth::decode(&r.payload).map_err(|_| anyhow!("chain authorisation"))?;
+                    if let Err(e) = t.chain_extend(&auth) {
+                        error!("tpm chain extend failed after persist: {e}");
+                        return Err(anyhow!("the state was written but the TPM chain index could not be extended ({e:#}): the enclave refuses STATE_STALE until the owner anchors (owner-cli anchor)"));
+                    }
+                    tracing::debug!("tpm chain index extended");
+                } else {
+                    // no authorisation is waiting. Right for a state without a chain; for a state WITH one the
+                    // extend this blob expects can no longer happen — said now, as the failed persist it is, and
+                    // before the counter moves (the status is the enclave's own reading of the blob just written)
+                    let chained = self
+                        .enclave
+                        .call(op::STATUS, &sealed_now)
+                        .ok()
+                        .filter(|r| r.ok)
+                        .and_then(|r| proto::StatusResponse::decode(&r.payload).ok())
+                        .is_some_and(|st| st.tpm_chain.is_some());
+                    if chained {
+                        error!(
+                            "the state written expects a chain extend and the enclave holds no authorisation for it"
+                        );
+                        return Err(anyhow!("the state was written but the enclave holds no authorisation for the TPM chain index's extend (taken already, or lost with a restart): the enclave refuses STATE_STALE until the owner anchors (owner-cli anchor)"));
+                    }
+                }
+            }
             // F6 (re-audit of 2026-12-06): this is a failed persist, not a log line — the caller gets the error,
             // `/healthz` is 503 and signing is refused until a state write succeeds, which here is the owner's anchor
             match t.increment() {
@@ -379,6 +423,16 @@ impl Daemon {
     /// then refuses TPM_REQUIRED, which is the honest answer).
     fn call_fresh(&mut self, op_code: u32, input: &[u8]) -> Result<Response> {
         if let Some(t) = self.tpm.as_mut() {
+            // REQ-r18: the call may seal, and a seal of a state with a chain signs one extend for one policy
+            // session — so a session is started and its nonce deposited before every such call (the enclave keeps
+            // it for that one call).
+            if t.chain_handle().is_some() {
+                let session = t.chain_session()?;
+                let r = self.enclave.call(op::CHAIN_NONCE, &session)?;
+                if !r.ok {
+                    return Ok(r);
+                }
+            }
             let r = self.enclave.call(op::TPM_NONCE, &[])?;
             if !r.ok {
                 return Ok(r);
@@ -826,6 +880,9 @@ struct StatusJson {
     tpm_bound: bool,
     /// REQ-r9: the counter value the blob expects — read without a proof, possibly stale (§2.6).
     tpm_expected: u64,
+    /// REQ-r18: the chain index the state is bound to and the value it expects there (absent: the counter alone).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tpm_chain: Option<serde_json::Value>,
     /// REQ-r9: the last proof verified in this enclave load was fresh.
     tpm_last_fresh: bool,
     /// REQ-r12: the operation count of the loaded blob (every sealing op but the header feed advances it).
@@ -893,6 +950,9 @@ async fn h_status(AxState(s): AxState<Shared>, headers: HeaderMap) -> axum::resp
             auto_arm: st.auto_arm,
             tpm_bound: st.tpm_bound,
             tpm_expected: st.tpm_expected,
+            tpm_chain: st
+                .tpm_chain
+                .map(|(h, v)| serde_json::json!({ "handle": format!("0x{h:08x}"), "value": hex::encode(v) })),
             tpm_last_fresh: st.tpm_last_fresh,
             ops: st.ops,
             policy_digest: hex::encode(st.policy_digest),
@@ -953,13 +1013,34 @@ async fn h_init(
     let genesis = match (&req.genesis_ak_pk_hex, &req.genesis_nv_name_hex) {
         (None, None) => None,
         (Some(a), Some(n)) => match (fixed::<65>(a), fixed::<34>(n)) {
-            (Ok(ak_pk), Ok(nv_name)) => Some(proto::GenesisId { ak_pk, nv_name }),
+            // REQ-r18: a transport with a chain index gives the wallet a chain from birth; one without leaves it on
+            // the counter alone, which the owner's tool takes only as the owner's stated choice
+            (Ok(ak_pk), Ok(nv_name)) => {
+                Some(proto::GenesisId { ak_pk, nv_name, chain: d.tpm.as_ref().and_then(|t| t.chain_handle()) })
+            }
             _ => return err(StatusCode::BAD_REQUEST, "genesis: a 65-byte AK and a 34-byte Name, hex", vec![]),
         },
         _ => return err(StatusCode::BAD_REQUEST, "genesis: both the AK and the Name, or neither", vec![]),
     };
     if genesis.is_some() && d.tpm.is_none() {
         return err(StatusCode::BAD_REQUEST, "genesis anchor given but no TPM transport (SIGNERD_TPM unset)", vec![]);
+    }
+    // REQ-r18: a wallet with a chain is born on a free chain handle. An index already there belongs to an earlier
+    // wallet of this server (its policy names that wallet's key): a new INIT is another wallet and needs another
+    // handle — nothing is ever undefined for it.
+    if genesis.as_ref().is_some_and(|g| g.chain.is_some()) {
+        match d.tpm.as_mut().map(|t| t.info()) {
+            Some(Ok(i)) if i.chain_name_hex.is_none() => {}
+            Some(Ok(_)) => {
+                return err(
+                    StatusCode::CONFLICT,
+                    "the chain index named in SIGNERD_TPM is already defined: it is an earlier wallet's; a new wallet needs a free handle",
+                    vec![],
+                )
+            }
+            Some(Err(e)) => return err(StatusCode::INTERNAL_SERVER_ERROR, format!("tpm info: {e:#}"), vec![]),
+            None => {}
+        }
     }
     // R14: INIT with a genesis anchor is proven like every Fresh op (nonce → certify → deposit → call); without one
     // the call is plain. Persisting the keys-only blob increments the counter as for every write.
@@ -979,6 +1060,21 @@ async fn h_init(
     let Ok(ir) = proto::InitResponse::decode(&r.payload) else {
         return err(StatusCode::INTERNAL_SERVER_ERROR, "init decode", vec![]);
     };
+    // REQ-r18: a wallet born with a chain names the key of its index on its card. The index is defined now — its
+    // policy is that key — and the persist below spends INIT's one authorisation on its first extend.
+    if let Some((k_pk, _)) = proto::IdentityCard::decode(&ir.card).ok().and_then(|c| c.chain_birth) {
+        let defined = match d.tpm.as_mut() {
+            Some(t) => t.chain_define(&k_pk),
+            None => Err(anyhow!("no TPM transport")),
+        };
+        if let Err(e) = defined {
+            return err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("the chain index could not be defined ({e:#}); nothing was written — free the handle and run init again"),
+                vec![],
+            );
+        }
+    }
     if let Err(e) = d.persist(ir.sealed.clone()) {
         return err(StatusCode::INTERNAL_SERVER_ERROR, format!("persist: {e}"), vec![]);
     }
@@ -1562,7 +1658,7 @@ async fn main() -> Result<()> {
         Cmd::TpmCertifyAk { tcti, ak_handle, nv_index, platform_ak, platform_ak_cert_nv, nonce, nonce_file, out } => {
             let n = value_or_file(nonce, nonce_file, "--nonce or --nonce-file")?;
             let n = <[u8; 32]>::try_from(hex::decode(&n)?.as_slice()).map_err(|_| anyhow!("nonce: 32 bytes hex"))?;
-            let spec = tpm_tss::TssSpec { tcti: tcti.clone(), ak: *ak_handle, nv: *nv_index };
+            let spec = tpm_tss::TssSpec { tcti: tcti.clone(), ak: *ak_handle, nv: *nv_index, chain: None };
             spec.check_ranges()?;
             let ev = tpm_tss::certify_ak(&spec, *platform_ak, *platform_ak_cert_nv, &n)?;
             std::fs::write(out, serde_json::to_string_pretty(&ev)?)?;
@@ -1570,8 +1666,8 @@ async fn main() -> Result<()> {
             return Ok(());
         }
         #[cfg(feature = "tss")]
-        Cmd::TpmSetup { tcti, ak_handle, nv_index, no_orderly, out } => {
-            let spec = tpm_tss::TssSpec { tcti: tcti.clone(), ak: *ak_handle, nv: *nv_index };
+        Cmd::TpmSetup { tcti, ak_handle, nv_index, chain_index, no_orderly, out } => {
+            let spec = tpm_tss::TssSpec { tcti: tcti.clone(), ak: *ak_handle, nv: *nv_index, chain: *chain_index };
             let info = tpm_tss::setup(&spec, !*no_orderly)?;
             std::fs::write(out, serde_json::to_string_pretty(&info)?)?;
             eprintln!(
@@ -1582,8 +1678,8 @@ async fn main() -> Result<()> {
             return Ok(());
         }
         #[cfg(feature = "tss")]
-        Cmd::TpmTeardown { tcti, ak_handle, nv_index, setup_file } => {
-            let spec = tpm_tss::TssSpec { tcti: tcti.clone(), ak: *ak_handle, nv: *nv_index };
+        Cmd::TpmTeardown { tcti, ak_handle, nv_index, chain_index, setup_file } => {
+            let spec = tpm_tss::TssSpec { tcti: tcti.clone(), ak: *ak_handle, nv: *nv_index, chain: *chain_index };
             for line in tpm_tss::teardown(&spec, setup_file)? {
                 println!("{line}");
             }
@@ -1828,6 +1924,397 @@ mod persist_tests {
         // the blob itself is durable and in memory: the enclave moved, and the host kept that
         assert_eq!(std::fs::read(d.sealed_path()).unwrap(), vec![1, 2, 3]);
         assert_eq!(d.sealed, Some(vec![1, 2, 3]));
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+}
+
+#[cfg(all(test, feature = "nosgx"))]
+mod chain_tests {
+    //! REQ-r18 (issue #63), the host's half: the index is defined at `INIT` from the key the card names, the first
+    //! extend is spent by the persist of the keys-only blob, and a write that the extend did not follow is a failed
+    //! persist. The in-process enclave is one per test binary: these tests take turns.
+    use super::*;
+    use std::sync::Mutex;
+
+    static ENCLAVE: Mutex<()> = Mutex::new(());
+
+    fn pk(sk: &p256::ecdsa::SigningKey) -> [u8; 65] {
+        let mut pk = [0u8; 65];
+        pk.copy_from_slice(sk.verifying_key().to_encoded_point(false).as_bytes());
+        pk
+    }
+
+    /// A daemon over a new software TPM file, and the response of an `INIT` born with a chain — nothing persisted,
+    /// the index not yet defined.
+    fn init(tag: &str) -> (Daemon, PathBuf, proto::InitResponse) {
+        let (d, scratch, ir, _) = init_owned(tag);
+        (d, scratch, ir)
+    }
+
+    fn init_owned(tag: &str) -> (Daemon, PathBuf, proto::InitResponse, p256::ecdsa::SigningKey) {
+        let scratch = std::env::temp_dir().join(format!("tee-signer-signerd-test-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).unwrap();
+        let tpm_file = scratch.join("tpm.json");
+        let t = tpm::SoftwareTpm::open(&tpm_file).unwrap();
+        init_on(Box::new(t), scratch)
+    }
+
+    fn init_on(
+        mut t: Box<dyn tpm::TpmTransport>,
+        scratch: PathBuf,
+    ) -> (Daemon, PathBuf, proto::InitResponse, p256::ecdsa::SigningKey) {
+        let info = t.info().unwrap();
+        let mut d = Daemon {
+            enclave: Box::new(enclave::InProcess),
+            state_dir: scratch.clone(),
+            sealed: None,
+            token: String::new(),
+            last_witness: None,
+            bitcoind: None,
+            quote_helper: None,
+            tpm: Some(t),
+            persist_error: None,
+        };
+        let genesis = proto::GenesisId {
+            ak_pk: fixed::<65>(&info.ak_pk_hex).unwrap(),
+            nv_name: fixed::<34>(&info.nv_name_hex).unwrap(),
+            chain: info.chain_handle,
+        };
+        assert!(genesis.chain.is_some(), "the transport names a chain index");
+        let (owner, recovery) = (
+            p256::ecdsa::SigningKey::random(&mut rand::thread_rng()),
+            p256::ecdsa::SigningKey::random(&mut rand::thread_rng()),
+        );
+        let req =
+            proto::InitRequest { network: 3, owner_pk: pk(&owner), recovery_pk: pk(&recovery), genesis: Some(genesis) };
+        let r = d.call_fresh(op::INIT, &req.encode()).unwrap();
+        assert!(r.ok, "{:?}", r.reasons);
+        (d, scratch, proto::InitResponse::decode(&r.payload).unwrap(), owner)
+    }
+
+    fn tpm_file(scratch: &Path) -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(scratch.join("tpm.json")).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn init_defines_the_index_and_the_first_persist_extends_it_to_the_birth_value() {
+        let _g = ENCLAVE.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut d, scratch, ir) = init("chain-birth");
+        let (k_pk, v0) = proto::IdentityCard::decode(&ir.card).unwrap().chain_birth.expect("the card names the chain");
+        d.tpm.as_mut().unwrap().chain_define(&k_pk).unwrap();
+        assert!(tpm_file(&scratch)["chain_value_hex"].is_null(), "defined, unwritten");
+        d.persist(ir.sealed.clone()).unwrap();
+        let f = tpm_file(&scratch);
+        assert_eq!(f["chain_value_hex"], hex::encode(v0), "the index stands at the value the card names");
+        assert_eq!(f["counter"], 1, "and the counter at birth + 1");
+        assert!(d.health().0 == StatusCode::OK);
+        // the handle is never taken over
+        let e = d.tpm.as_mut().unwrap().chain_define(&k_pk).unwrap_err().to_string();
+        assert!(e.contains("REFUSED"), "{e}");
+        // the authorisation was taken once: nothing is left to extend with — and a write of a state with a chain
+        // that finds none is a failed persist, said before the counter moves (the co-author's review of #67)
+        assert!(!d.call(op::CHAIN_AUTH, &[]).unwrap().ok);
+        let e = d.persist(ir.sealed.clone()).unwrap_err().to_string();
+        assert!(e.contains("no authorisation") && e.contains("anchor"), "{e}");
+        assert_eq!(d.health().0, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(tpm_file(&scratch)["counter"], 1, "the counter is not moved past a missing extend");
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    /// The stop between the write and the extend, as the daemon sees it: the session the enclave signed for is
+    /// gone (here: replaced by a newer one), so the TPM refuses the extend. The blob is on disk one step ahead of
+    /// the index — a failed persist, 503, signing refused — and the counter is not moved past it.
+    #[test]
+    fn a_write_the_extend_did_not_follow_is_a_failed_persist() {
+        let _g = ENCLAVE.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut d, scratch, ir) = init("chain-stop");
+        let (k_pk, _) = proto::IdentityCard::decode(&ir.card).unwrap().chain_birth.unwrap();
+        d.tpm.as_mut().unwrap().chain_define(&k_pk).unwrap();
+        d.tpm.as_mut().unwrap().chain_session().unwrap();
+        let e = d.persist(ir.sealed.clone()).unwrap_err().to_string();
+        assert!(e.contains("chain index could not be extended") && e.contains("anchor"), "{e}");
+        assert_eq!(d.health().0, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(d.signing_blocked().is_some());
+        let f = tpm_file(&scratch);
+        assert!(f["chain_value_hex"].is_null() && f["counter"] == 0, "neither object moved: {f}");
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    /// Removes what a real-TPM test created, whatever happens in between: by a record read back from the TPM.
+    #[cfg(feature = "tss")]
+    struct Teardown(tpm_tss::TssSpec, PathBuf);
+    #[cfg(feature = "tss")]
+    impl Drop for Teardown {
+        fn drop(&mut self) {
+            let record = self.1.join("tpm-info-after.json");
+            let info = tpm_tss::TssTpm::open(self.0.clone()).and_then(|mut t| tpm::TpmTransport::info(&mut t));
+            match info.map(|i| std::fs::write(&record, serde_json::to_string(&i).unwrap())) {
+                Ok(_) => match tpm_tss::teardown(&self.0, &record) {
+                    Ok(lines) => eprintln!("teardown: {lines:?}"),
+                    Err(e) => eprintln!("TEARDOWN FAILED — remove by hand ({}): {e:#}", self.0.describe()),
+                },
+                Err(e) => eprintln!("TEARDOWN FAILED — remove by hand ({}): {e:#}", self.0.describe()),
+            }
+            let _ = std::fs::remove_dir_all(&self.1);
+        }
+    }
+
+    /// The three handles of a real-TPM test from the environment, a scratch directory, `tpm-setup` done, and the
+    /// guard that undoes it.
+    #[cfg(feature = "tss")]
+    fn real_tpm(tag: &str) -> (tpm_tss::TssSpec, PathBuf, Teardown) {
+        let h = |v: &str| tpm_tss::parse_handle(&std::env::var(v).unwrap_or_else(|_| panic!("set {v}")), v).unwrap();
+        let spec = tpm_tss::TssSpec {
+            tcti: std::env::var("TSS_TEST_TCTI").unwrap_or_else(|_| tpm_tss::DEFAULT_TCTI.into()),
+            ak: h("TSS_TEST_AK"),
+            nv: h("TSS_TEST_NV"),
+            chain: Some(h("TSS_TEST_CHAIN")),
+        };
+        let scratch = std::env::temp_dir().join(format!("tee-signer-signerd-test-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).unwrap();
+        tpm_tss::setup(&spec, false).expect("tpm-setup (are the handles free?)");
+        let guard = Teardown(spec.clone(), scratch.clone());
+        (spec, scratch, guard)
+    }
+
+    /// The tests' mandate over a mined regtest checkpoint (as in the dispatcher's tests).
+    #[cfg(feature = "tss")]
+    fn regtest_mandate(fp: [u8; 4]) -> signer_core::mandate::Mandate {
+        use bitcoin::hashes::Hash;
+        use signer_core::mandate::*;
+        let limit = bitcoin::params::Params::REGTEST.max_attainable_target;
+        let mut cp = bitcoin::block::Header {
+            version: bitcoin::block::Version::TWO,
+            prev_blockhash: bitcoin::BlockHash::all_zeros(),
+            merkle_root: bitcoin::TxMerkleNode::all_zeros(),
+            time: 1_000_000,
+            bits: bitcoin::pow::CompactTarget::from_consensus(0x207f_ffff),
+            nonce: 0,
+        };
+        while cp.validate_pow(limit).is_err() {
+            cp.nonce = cp.nonce.checked_add(1).expect("a regtest header is mined within the nonce space");
+        }
+        Mandate {
+            version: MANDATE_VERSION,
+            network: Network::Regtest,
+            wallet: WalletSpec {
+                fingerprint: fp,
+                account: AccountPath { purpose: 84, coin: 1, account: 0 },
+                script_types: vec![ScriptType::P2wpkh],
+            },
+            destinations: Destinations {
+                trusted: vec![],
+                unlisted: ClassCaps { max_per_tx: 1_000_000, max_per_window: 5_000_000 },
+            },
+            limits: Limits {
+                max_per_tx: 100_000_000,
+                window_blocks: 144,
+                window_max_outflow: 500_000_000,
+                max_fee_abs: 100_000,
+                max_fee_rate: 100,
+                max_fee_per_window: None,
+                max_inputs: 64,
+                max_outputs: 32,
+                own_index_gap: 100,
+                max_reorg: 6,
+            },
+            rules: Rules {
+                sighash: SighashRule::All,
+                payjoin: PayjoinRule::None,
+                op_return: OpReturnRule::None,
+                rbf: true,
+            },
+            checkpoint: Checkpoint {
+                hash: cp.block_hash().to_byte_array(),
+                height: 100,
+                time: cp.time,
+                bits: 0x207f_ffff,
+                period_start_time: cp.time,
+                period_bits: 0x207f_ffff,
+            },
+            freshness: Freshness { required: false, witness_pk: None, max_tip_lag: 6 },
+            not_after_height: 10_000,
+            timelock_blocks: 144,
+        }
+    }
+
+    /// Issue #63 on a REAL TPM, through the `tss` transport and the daemon's own calls (run as the test below).
+    /// Three loads of the enclave each make a child of the SAME parent — each with its own connection to the TPM,
+    /// its own policy session, its own authorisation, all three kept alive, as root would. Before the fix all
+    /// three opened after one increment. Now: with the counter moved and no extend, none opens; after root spends
+    /// ONE authorisation, exactly that child opens; spending the others moves the index to values no blob expects.
+    #[cfg(feature = "tss")]
+    #[test]
+    #[ignore = "needs a real TPM and three free handles"]
+    fn real_tpm_of_three_siblings_one_opens() {
+        use p256::ecdsa::signature::hazmat::PrehashSigner;
+        use signer_core::update::Message;
+        let _g = ENCLAVE.lock().unwrap_or_else(|e| e.into_inner());
+        let (spec, scratch, _teardown) = real_tpm("real-tpm-siblings");
+        let open = || -> Box<dyn tpm::TpmTransport> { Box::new(tpm_tss::TssTpm::open(spec.clone()).unwrap()) };
+
+        // a wallet born with a chain, the mandate installed: the parent
+        d_reset();
+        let (mut d, _, ir, owner) = init_on(open(), scratch.clone());
+        let (k_pk, _) = proto::IdentityCard::decode(&ir.card).unwrap().chain_birth.unwrap();
+        d.tpm.as_mut().unwrap().chain_define(&k_pk).unwrap();
+        d.persist(ir.sealed.clone()).unwrap();
+        let mandate = regtest_mandate(ir.fingerprint).encode();
+        let mut m = Message::PolicyUpdate {
+            enclave_id: signer_core::sha256(&ir.identity_pk),
+            nonce: 0,
+            mandate: mandate.clone(),
+            sig: [0; 64],
+        };
+        let sig: p256::ecdsa::Signature = owner.sign_prehash(&m.digest()).unwrap();
+        if let Message::PolicyUpdate { sig: s, .. } = &mut m {
+            s.copy_from_slice(&sig.to_bytes());
+        }
+        let install = proto::SealedWith { sealed: ir.sealed.clone(), data: mandate, extra: Some(m.sig().to_vec()) };
+        let r = d.call_fresh(op::INSTALL, &install.encode()).unwrap();
+        assert!(r.ok, "install: {:?}", r.reasons);
+        let parent = proto::SealedResponse::decode(&r.payload).unwrap().sealed;
+        d.persist(parent.clone()).unwrap();
+        let born = d.tpm.as_mut().unwrap().info().unwrap();
+
+        // three children of the same parent, a restart of the enclave between them; nothing applied to the TPM
+        let mut children = Vec::new();
+        for i in 0..3 {
+            d_reset();
+            d.tpm = Some(open());
+            let r = d.call_fresh(op::FREEZE, &parent).unwrap();
+            assert!(r.ok, "child {i} of the same parent (harmless by itself): {:?}", r.reasons);
+            let child = proto::SealedResponse::decode(&r.payload).unwrap().sealed;
+            let auth = proto::ChainAuth::decode(&d.call(op::CHAIN_AUTH, &[]).unwrap().payload).unwrap();
+            children.push((child, d.tpm.take().unwrap(), auth));
+        }
+        // which of the three open now? (a probe connection of its own: the kept sessions are not disturbed)
+        let opening = |d: &mut Daemon, children: &[(Vec<u8>, Box<dyn tpm::TpmTransport>, proto::ChainAuth)]| {
+            let mut opened = Vec::new();
+            for (i, (child, _, _)) in children.iter().enumerate() {
+                d_reset();
+                d.tpm = Some(open());
+                let r = d.call_fresh(op::FREEZE, child).unwrap();
+                if r.ok {
+                    opened.push(i);
+                } else {
+                    assert_eq!(r.reasons, vec!["STATE_STALE"], "child {i}");
+                }
+            }
+            opened
+        };
+
+        // a withheld extend: root moves the counter alone — the whole of the attack on the counter-only binding
+        let mut probe = open();
+        assert_eq!(probe.increment().unwrap(), born.counter.checked_add(1).unwrap());
+        assert!(opening(&mut d, &children).is_empty(), "the counter alone opens no child");
+
+        // root spends child 1's authorisation: that child opens, and no other
+        let (_, t1, a1) = &mut children[1];
+        t1.chain_extend(a1).expect("the TPM takes a live authorisation of the enclave");
+        assert_eq!(opening(&mut d, &children), vec![1], "exactly one of the three children opens");
+
+        // root spends the two it still holds: the TPM takes each, and each lands where no blob expects
+        for i in [0usize, 2] {
+            let (_, t, a) = &mut children[i];
+            t.chain_extend(a).expect("a live authorisation is accepted");
+            assert!(opening(&mut d, &children).is_empty(), "after child {i}'s authorisation nothing opens");
+        }
+        // replaying the spent authorisations in new sessions moves nothing
+        for (_, t, a) in children.iter_mut() {
+            t.chain_session().unwrap();
+            assert!(t.chain_extend(a).is_err(), "a spent authorisation names a dead session");
+        }
+        assert!(opening(&mut d, &children).is_empty());
+    }
+
+    /// A new load of the in-process enclave (the test build's reset of the session marks).
+    #[cfg(feature = "tss")]
+    fn d_reset() {
+        assert!(enclave::Enclave::call(&mut enclave::InProcess, op::TEST_RESET_SESSION, &[]).unwrap().ok);
+    }
+
+    /// The same on a REAL TPM through the `tss` transport — run on purpose, on a machine whose TPM has the three
+    /// handles free: `TSS_TEST_AK=0x81…… TSS_TEST_NV=0x01…… TSS_TEST_CHAIN=0x01…… cargo test --features nosgx,tss
+    /// -- --ignored real_tpm`. Creates its own key, counter and chain index and removes exactly those.
+    /// What it shows that the model cannot: a TPM accepts the enclave's signature — so the Names, the policy and
+    /// the command hash the enclave computes are the TPM's own — only in the session it was made for, once.
+    #[cfg(feature = "tss")]
+    #[test]
+    #[ignore = "needs a real TPM and three free handles"]
+    fn real_tpm_the_enclaves_authorisation_is_what_the_tpm_checks() {
+        let _g = ENCLAVE.lock().unwrap_or_else(|e| e.into_inner());
+        let (spec, scratch, _teardown) = real_tpm("real-tpm");
+
+        let t = tpm_tss::TssTpm::open(spec.clone()).unwrap();
+        let (mut d, _, ir, _) = init_on(Box::new(t), scratch.clone());
+        let (k_pk, v0) = proto::IdentityCard::decode(&ir.card).unwrap().chain_birth.expect("the card names the chain");
+        let tpm = |d: &mut Daemon| -> tpm::TpmInfo { d.tpm.as_mut().unwrap().info().unwrap() };
+        let before = tpm(&mut d);
+        assert!(before.chain_name_hex.is_none(), "nothing at the chain handle before INIT's define");
+        d.tpm.as_mut().unwrap().chain_define(&k_pk).unwrap();
+        let policy = tpm_chain::policy_signed_digest(&tpm_chain::key_name(&k_pk).unwrap());
+        let handle = spec.chain.unwrap();
+        assert_eq!(
+            tpm(&mut d).chain_name_hex.unwrap(),
+            hex::encode(tpm_chain::chain_name(handle, &policy, false)),
+            "the unwritten Name the TPM reports is the one computed"
+        );
+        let e = d.tpm.as_mut().unwrap().chain_define(&k_pk).unwrap_err().to_string();
+        assert!(e.contains("REFUSED"), "an occupied handle is never taken over: {e}");
+        // the unwritten index gives no attestation
+        assert!(d.tpm.as_mut().unwrap().certify(&[7u8; 32]).unwrap().chain.is_none());
+
+        // the daemon's own path: blob durable → the TPM checks K's signature and extends → increment
+        d.persist(ir.sealed.clone()).expect("the TPM accepted the enclave's first authorisation");
+        let after = tpm(&mut d);
+        assert_eq!(after.chain_name_hex.unwrap(), hex::encode(tpm_chain::chain_name(handle, &policy, true)));
+        assert_eq!(after.counter, before.counter.checked_add(1).unwrap());
+        // both attestations in one proof, and the chain's is of the card's birth value — verified as the enclave does
+        let nonce = [9u8; 32];
+        let proof = d.tpm.as_mut().unwrap().certify(&nonce).unwrap();
+        let (counter, value) = signer_core::tpm_chain::certified_pair(
+            &proof,
+            &fixed::<65>(&after.ak_pk_hex).unwrap(),
+            &fixed::<34>(&after.nv_name_hex).unwrap(),
+            Some((handle, &policy)),
+            &nonce,
+        )
+        .expect("the pair verifies");
+        assert_eq!((counter, value), (after.counter, Some(v0)), "the index stands at the card's birth value");
+
+        // another wallet's first authorisation (another K, taken from an INIT over a software TPM) is refused by
+        // this index in a live session of this TPM, and moves nothing
+        let (mut other, other_scratch, _) = init("real-tpm-other");
+        let foreign = proto::ChainAuth::decode(&other.call(op::CHAIN_AUTH, &[]).unwrap().payload).unwrap();
+        assert_ne!(foreign.k_pk, k_pk);
+        let _ = std::fs::remove_dir_all(&other_scratch);
+        d.tpm.as_mut().unwrap().chain_session().unwrap();
+        let e = d.tpm.as_mut().unwrap().chain_extend(&foreign).unwrap_err().to_string();
+        assert!(e.contains("PolicySigned") || e.contains("NV_Extend"), "the TPM refuses: {e}");
+        let proof = d.tpm.as_mut().unwrap().certify(&nonce).unwrap();
+        let (counter, value) = signer_core::tpm_chain::certified_pair(
+            &proof,
+            &fixed::<65>(&after.ak_pk_hex).unwrap(),
+            &fixed::<34>(&after.nv_name_hex).unwrap(),
+            Some((handle, &policy)),
+            &nonce,
+        )
+        .unwrap();
+        assert_eq!(counter, after.counter);
+        assert_eq!(value, Some(v0), "and the index is where it was");
+    }
+
+    /// The other stop: no index at the handle (never defined, or deleted by root). Same outcome.
+    #[test]
+    fn a_missing_index_is_a_failed_persist() {
+        let _g = ENCLAVE.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut d, scratch, ir) = init("chain-missing");
+        let e = d.persist(ir.sealed.clone()).unwrap_err().to_string();
+        assert!(e.contains("chain index could not be extended"), "{e}");
+        assert_eq!(tpm_file(&scratch)["counter"], 0);
         let _ = std::fs::remove_dir_all(&scratch);
     }
 }

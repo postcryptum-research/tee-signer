@@ -86,6 +86,8 @@ every change and goes on between full audits regardless. A **full audit** reads 
 |---|---|---|---|---|
 | `v0.1.0` (the first) | the commit the tag `v0.1.0` names: the merge of this record (#54) on top of `939b898`, the last fix (#53) | 2026-12-06, of `daf2ba4`: High 1, Medium 5, Low and notes | #49 | `4f3722033b6dc934bfa966e5ebd3cf62be6bae3c212f9ed698f1bc3ef26e6aef` (`enclave.so` sha256 `eede865e1190b98cc78b982ef0d8ec9d18f6ca061a0b22add03e587f2dc3f800`; built from `a9cd7f2`, agreement of 2026-12-06 in `docs/REPRODUCIBLE-BUILD.md`; not deployed yet) |
 
+**Found after `v0.1.0`.** Issue #63 (a TPM-bound wallet: the counter binds the count, not the blob) is open in the tag `v0.1.0`. It is fixed on `main` by R18 (`docs/ENCLAVE.md §4d`) and is not yet in a release; the row of the release that carries the fix will say so.
+
 ## The names
 
 | Registry | Name | What it is |

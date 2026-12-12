@@ -690,6 +690,7 @@ name = "signer-core"
 version = "0.1.0"
 dependencies = [
  "bitcoin",
+ "hkdf",
  "hmac",
  "p256",
  "pbkdf2",

@@ -120,7 +120,7 @@ case_ "R12: the ops comparison dropped (ARM_OPS_BEHIND never fires)" \
 case_ "C-R13-6: the seq comparison dropped (ARM_SEQ_BEHIND never fires)" \
   core/src/state.rs 's/Self::behind\(seq_seen, self\.seq, Reason::ArmSeqBehind\)\?;/Self::behind(0, self.seq, Reason::ArmSeqBehind)?;/' 'Self::behind(0, self.seq, Reason::ArmSeqBehind)?;'
 case_ "R12 C-R12-4: the status attestation signs the wrong bytes (the digest domain collapsed onto the receipt's)" \
-  core/src/proto.rs 's#pub const STATUS_ATTEST_DOMAIN: &str = "tee-signer/status-attest/v2";#pub const STATUS_ATTEST_DOMAIN: \&str = "tee-signer/receipt/v1";#' 'pub const STATUS_ATTEST_DOMAIN: &str = "tee-signer/receipt/v1";'
+  core/src/proto.rs 's#pub const STATUS_ATTEST_DOMAIN: &str = "tee-signer/status-attest/v3";#pub const STATUS_ATTEST_DOMAIN: \&str = "tee-signer/receipt/v1";#' 'pub const STATUS_ATTEST_DOMAIN: &str = "tee-signer/receipt/v1";'
 
 # --- R13 (the re-audit of 2026-12-02): the shell's four rules against the keys-only re-INSTALL (F-02) and the status
 # attestation over the WHOLE response (F-04). Rule 1 (the arm bound to count and anchor) is shadowed from outside by

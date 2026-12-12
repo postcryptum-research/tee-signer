@@ -145,6 +145,16 @@ fn clock_label(n: Network) -> &'static str {
 
 /// Dispatch one operation.
 pub fn dispatch(op_code: u32, input: &[u8]) -> Response {
+    let r = dispatch_op(op_code, input);
+    // REQ-r18: the session nonce serves the ONE call it was deposited for. Whatever that call did — sealed, refused,
+    // only reported — the nonce is gone after it; the three deposits that precede a call leave it.
+    if !matches!(op_code, op::CHAIN_NONCE | op::TPM_NONCE | op::TPM_PROOF) {
+        session::chain_nonce_clear();
+    }
+    r
+}
+
+fn dispatch_op(op_code: u32, input: &[u8]) -> Response {
     match op_code {
         op::INIT => init(input),
         op::INSTALL => install(input),
@@ -158,6 +168,8 @@ pub fn dispatch(op_code: u32, input: &[u8]) -> Response {
         op::REPORT => report(input),
         op::TPM_NONCE => tpm_nonce(),
         op::TPM_PROOF => tpm_proof(input),
+        op::CHAIN_NONCE => chain_nonce(input),
+        op::CHAIN_AUTH => chain_auth(),
         #[cfg(feature = "test-init")]
         op::TEST_INIT => test_init(input),
         #[cfg(feature = "test-init")]
@@ -219,6 +231,9 @@ pub const FRESHNESS: &[(u32, Freshness)] = &[
     (op::REPORT, Freshness::Stale),
     (op::TPM_NONCE, Freshness::NoBlob),
     (op::TPM_PROOF, Freshness::NoBlob),
+    // REQ-r18: the session nonce in, the authorisation of the last seal out; neither reads a blob
+    (op::CHAIN_NONCE, Freshness::NoBlob),
+    (op::CHAIN_AUTH, Freshness::NoBlob),
     (op::TEST_INIT, Freshness::NoBlob),
     (op::TEST_RESET_SESSION, Freshness::NoBlob),
 ];
@@ -265,20 +280,31 @@ type Deposited = Option<([u8; 32], Vec<u8>)>;
 /// R14: verify the deposited proof against `ak_pk`/`nv_name`; with `expected`, the certified counter must equal it
 /// (`STATE_STALE` otherwise). `tpm_last_fresh` reports this call's verdict; a verified proof marks the load as
 /// working on an anchored lineage (R13 rules 3/4).
+///
+/// REQ-r18 (RESP-r18 c1, c6): `chain` is the binding's chain — its handle, K's policy and the value expected there.
+/// The chain's attestation is read from the same deposit, over the same nonce, and must equal that value
+/// (`STATE_STALE` otherwise); without a chain the deposit must carry none.
 fn verify_deposited(
     deposited: Deposited,
     ak_pk: &[u8; 65],
     nv_name: &[u8; 34],
     expected: Option<u64>,
+    chain: Option<(u32, [u8; 32], [u8; 32])>,
 ) -> Result<u64, Reason> {
     let r = (|| {
         let (nonce, bytes) = deposited.ok_or(Reason::TpmRequired)?;
         let proof = proto::TpmProof::decode(&bytes).map_err(|_| Reason::TpmParse)?;
-        let live = signer_core::tpm_attest::certified_counter(&proof.attest, &proof.sig, ak_pk, nv_name, &nonce)?;
-        match expected {
-            Some(e) if e != live => Err(Reason::StateStale),
-            _ => Ok(live),
+        let (live, value) = signer_core::tpm_chain::certified_pair(
+            &proof,
+            ak_pk,
+            nv_name,
+            chain.as_ref().map(|(handle, policy, _)| (*handle, policy)),
+            &nonce,
+        )?;
+        if expected.is_some_and(|e| e != live) || value != chain.map(|(_, _, v)| v) {
+            return Err(Reason::StateStale);
         }
+        Ok(live)
     })();
     session::tpm_set_last_fresh(r.is_ok());
     if r.is_ok() {
@@ -297,12 +323,15 @@ fn genesis_at_init(
     deposited: Deposited,
 ) -> Result<Option<signer_core::tpm_attest::TpmAnchor>, Reason> {
     let Some(g) = g else { return Ok(None) };
-    let anchor = signer_core::tpm_attest::TpmAnchor { ak_pk: g.ak_pk, nv_name: g.nv_name, expected: 0 };
+    // REQ-r18: a named chain is recorded by its handle; its birth value is filled in by `build_init`, which holds
+    // the seed and so K. The index does not exist yet (its policy names K), so nothing of it is proven here.
+    let chain = g.chain.map(|handle| signer_core::tpm_attest::ChainAnchor { handle, value: [0; 32] });
+    let anchor = signer_core::tpm_attest::TpmAnchor { ak_pk: g.ak_pk, nv_name: g.nv_name, expected: 0, chain };
     if !anchor.well_formed() {
         session::tpm_set_last_fresh(false);
         return Err(Reason::InitAnchorInvalid);
     }
-    let born = verify_deposited(deposited, &g.ak_pk, &g.nv_name, None)?;
+    let born = verify_deposited(deposited, &g.ak_pk, &g.nv_name, None, None)?;
     Ok(Some(signer_core::tpm_attest::TpmAnchor { expected: born, ..anchor }))
 }
 
@@ -337,8 +366,19 @@ fn open_full_fresh(sealed: &[u8]) -> Result<(Envelope, State), Response> {
         session::tpm_set_last_fresh(false);
         return Err(refuse(Reason::TpmParse.into()));
     };
-    match signer_core::tpm_attest::verify_nv_certify(&proof.attest, &proof.sig, anchor, &nonce) {
-        Ok(_) => {
+    // REQ-r18 (c1): the counter AND, with a chain, the chain — one deposit, one nonce, both or refused
+    let k_policy = match anchor.chain.as_ref() {
+        None => None,
+        Some(_) => match signer_core::tpm_chain::ChainKey::derive(&env.seed) {
+            Some(k) => Some(k.policy()),
+            None => {
+                session::tpm_set_last_fresh(false);
+                return Err(refuse_code("KEY_DERIVATION"));
+            }
+        },
+    };
+    match signer_core::tpm_chain::verify_bound(&proof, anchor, k_policy.as_ref(), &nonce) {
+        Ok(()) => {
             session::tpm_set_last_fresh(true);
             session::note_anchored();
             // R13 rule 1: the arm the fresh proof grants is bound to THIS blob — its count and its anchor
@@ -349,6 +389,24 @@ fn open_full_fresh(sealed: &[u8]) -> Result<(Envelope, State), Response> {
             return Err(refuse(r.into()));
         }
     }
+    Ok((env, state))
+}
+
+/// REQ-r18: an operation that will seal a state with a chain refuses at its door when no session nonce was
+/// deposited for it (`TPM_NONCE`) — before it judges, charges or raises any mark of this load. `seal_or` checks
+/// again when it takes the nonce; this is the early refusal that leaves the load as it was.
+fn session_nonce_ready(chain: bool) -> Result<(), Response> {
+    if chain && !session::chain_nonce_live() {
+        session::tpm_set_last_fresh(false);
+        return Err(refuse(Reason::TpmNonce.into()));
+    }
+    Ok(())
+}
+
+/// `open_full_fresh` for an operation that seals: with the early refusal of `session_nonce_ready`.
+fn open_full_fresh_to_seal(sealed: &[u8]) -> Result<(Envelope, State), Response> {
+    let (env, state) = open_full_fresh(sealed)?;
+    session_nonce_ready(state.chain_handle().is_some())?;
     Ok((env, state))
 }
 
@@ -365,7 +423,15 @@ fn anchor_id(s: &State) -> [u8; 32] {
 /// Every refusing path, the proof-less one included, leaves `tpm_last_fresh` false, so a `STATUS` read
 /// right after a refused Anchor reports this call's verdict, not the previous op's (auditor's note at the
 /// IMPL-PASS, 2026-11-19; the flag is diagnostic — no decision reads it).
-fn anchor_live_counter(s: &State, msg: &Message) -> Result<u64, signer_core::reason::Refusal> {
+///
+/// REQ-r18: for a state with a chain the same deposit must carry the chain's attestation, and its value is
+/// returned beside the counter — the state will expect it (REQ-r18a §3b: an `Anchor` never starts a chain; an
+/// unwritten index cannot be attested and so cannot be anchored).
+fn anchor_live(
+    env: &Envelope,
+    s: &State,
+    msg: &Message,
+) -> Result<(u64, Option<[u8; 32]>), signer_core::reason::Refusal> {
     let Some((nonce, bytes)) = session::tpm_proof_take() else {
         session::tpm_set_last_fresh(false);
         return Err(Reason::TpmRequired.into());
@@ -379,7 +445,7 @@ fn anchor_live_counter(s: &State, msg: &Message) -> Result<u64, signer_core::rea
     };
     // a malformed identity (not a P-256 point, not a SHA-256 Name) is a structural refusal, judged
     // before any proof is read against it — the same POLICY_INVALID the core gives in apply_anchor
-    if !(signer_core::tpm_attest::TpmAnchor { ak_pk, nv_name, expected: 0 }).well_formed() {
+    if !(signer_core::tpm_attest::TpmAnchor { ak_pk, nv_name, expected: 0, chain: None }).well_formed() {
         session::tpm_set_last_fresh(false);
         return Err(Reason::PolicyInvalid.into());
     }
@@ -387,7 +453,18 @@ fn anchor_live_counter(s: &State, msg: &Message) -> Result<u64, signer_core::rea
         session::tpm_set_last_fresh(false);
         return Err(Reason::TpmParse.into());
     };
-    match signer_core::tpm_attest::certified_counter(&proof.attest, &proof.sig, &ak_pk, &nv_name, &nonce) {
+    let k_policy = match s.chain_handle() {
+        None => None,
+        Some(handle) => match signer_core::tpm_chain::ChainKey::derive(&env.seed) {
+            Some(k) => Some((handle, k.policy())),
+            None => {
+                session::tpm_set_last_fresh(false);
+                return Err(Reason::TpmRequired.into());
+            }
+        },
+    };
+    let chain = k_policy.as_ref().map(|(handle, policy)| (*handle, policy));
+    match signer_core::tpm_chain::certified_pair(&proof, &ak_pk, &nv_name, chain, &nonce) {
         Ok(live) => {
             session::tpm_set_last_fresh(true);
             session::note_anchored(); // R13 rules 3/4: this load has worked on an anchored lineage
@@ -410,18 +487,66 @@ fn seal_or(env: &mut Envelope, advance_ops: bool) -> Result<Vec<u8>, Response> {
     if let Some(s) = env.state.as_ref() {
         genesis_matches(env, s)?; // C-R14-1 at the write site: a mismatched pair is never sealed
     }
+    // REQ-r18: a state with a chain leaves expecting SHA-256(value ‖ r) for a fresh r, and this seal signs the one
+    // extend that takes the index there — over the nonce of the policy session the host deposited for this call
+    // (`TPM_NONCE` without one: nothing is signed, nothing is sealed). One seal, one r (RESP-r18 c5). The
+    // authorisation is over the WRITTEN Name: the first extend of an index is `INIT`'s alone (`build_init`).
+    let mut auth = None;
+    if let Some(c) = env.state.as_ref().and_then(|s| s.tpm.as_ref()).and_then(|t| t.chain.as_ref()) {
+        let Some(nonce) = session::chain_nonce_take() else { return Err(refuse(Reason::TpmNonce.into())) };
+        let Some(k) = signer_core::tpm_chain::ChainKey::derive(&env.seed) else {
+            return Err(refuse_code("KEY_DERIVATION"));
+        };
+        let mut r = [0u8; 32];
+        sgx::read_rand(&mut r);
+        let Some(a) = signer_core::tpm_chain::authorise_extend(&k, c.handle, &nonce, &c.value, &r) else {
+            return Err(refuse(Reason::TpmNonce.into()));
+        };
+        auth = Some((a, k.public()));
+    }
     if let Some(s) = env.state.as_mut() {
         if advance_ops && s.bump_ops().is_none() {
             return Err(refuse(Reason::Overflow.into()));
         }
-        if s.bump_tpm().is_none() {
+        if s.bump_tpm(auth.as_ref().map(|(a, _)| a.child)).is_none() {
             return Err(refuse(Reason::Overflow.into())); // REQ-r17 §6: never saturated
         }
         // R13 rule 2: the operation mark follows every blob this load seals (HEADERS included — same count, but
         // a fresh load's mark rises to it), so an older blob is STATE_ROLLBACK from here on
         session::raise_ops(s.ops);
     }
-    env.seal().ok_or_else(|| refuse_code("SEAL_FAILED"))
+    let sealed = env.seal().ok_or_else(|| refuse_code("SEAL_FAILED"))?;
+    if let Some((a, k_pk)) = auth.as_ref() {
+        keep_chain_auth(a, k_pk); // only for a blob that was sealed
+    }
+    Ok(sealed)
+}
+
+/// REQ-r18: the authorisation of the blob just sealed, kept for the host's one `CHAIN_AUTH`.
+fn keep_chain_auth(a: &signer_core::tpm_chain::ExtendAuth, k_pk: &[u8; 65]) {
+    let mut b = [0u8; session::CHAIN_AUTH_LEN];
+    b[..32].copy_from_slice(&a.r);
+    b[32..96].copy_from_slice(&a.sig);
+    b[96..].copy_from_slice(k_pk);
+    session::chain_auth_store(&b);
+}
+
+/// REQ-r18: deposit the nonce of the TPM policy session the host opened for the next sealing call.
+fn chain_nonce(input: &[u8]) -> Response {
+    if !session::chain_nonce_store(input) {
+        return refuse(Reason::TpmNonce.into());
+    }
+    Response::ok(Vec::new())
+}
+
+/// REQ-r18: the authorisation of the last seal of this load, once (`TPM_REQUIRED` when there is none).
+fn chain_auth() -> Response {
+    let Some(b) = session::chain_auth_take() else { return refuse(Reason::TpmRequired.into()) };
+    let (mut r, mut sig, mut k_pk) = ([0u8; 32], [0u8; 64], [0u8; 65]);
+    r.copy_from_slice(&b[..32]);
+    sig.copy_from_slice(&b[32..96]);
+    k_pk.copy_from_slice(&b[96..]);
+    Response::ok(proto::ChainAuth { r, sig, k_pk }.encode())
 }
 
 /// REQ-r9: issue the nonce for the next blob-reading call.
@@ -485,7 +610,7 @@ fn build_init(
     mut identity_sk: [u8; 32],
     owner_pk: [u8; 65],
     recovery_pk: [u8; 65],
-    genesis: Option<signer_core::tpm_attest::TpmAnchor>,
+    mut genesis: Option<signer_core::tpm_attest::TpmAnchor>,
     state: Option<State>,
 ) -> Response {
     let Some(keys) = derive_keys(&secp, network, &seed) else {
@@ -493,6 +618,29 @@ fn build_init(
         identity_sk.zeroize();
         return refuse_code("KEY_DERIVATION");
     };
+    // REQ-r18 (REQ-r18a §3b, RESP-r18 c2): THE one place a signature over the UNWRITTEN Name is made. `INIT` draws
+    // the seed, so K: one first-extend authorisation per K, by construction. The keys-only blob records the value
+    // the index holds after it; `INSTALL` opens on that value and no other. The test `the_first_extend_has_one_site`
+    // holds the count of callers at one.
+    let mut first = None;
+    if let Some(c) = genesis.as_mut().and_then(|g| g.chain.as_mut()) {
+        // a test build's full state cannot be born with a chain: its seal would need a second authorisation
+        let nonce = if state.is_some() { None } else { session::chain_nonce_take() };
+        let k = signer_core::tpm_chain::ChainKey::derive(&seed);
+        let mut r0 = [0u8; 32];
+        sgx::read_rand(&mut r0);
+        let a = match (nonce, k.as_ref()) {
+            (Some(n), Some(k)) => signer_core::tpm_chain::authorise_first_extend_at_init(k, c.handle, &n, &r0),
+            _ => None,
+        };
+        let (Some(a), Some(k)) = (a, k) else {
+            seed.zeroize();
+            identity_sk.zeroize();
+            return refuse(Reason::TpmNonce.into());
+        };
+        c.value = a.child;
+        first = Some((a, k.public()));
+    }
     let Some(idpk) = identity_pk(&secp, &identity_sk) else { return refuse_code("KEY_DERIVATION") };
     let Some(blob) = recovery::encrypt(&recovery_pk, &keys.fingerprint, &keys.xpub, &seed) else {
         seed.zeroize();
@@ -510,6 +658,7 @@ fn build_init(
         owner_pk,
         recovery_pk,
         genesis: genesis.as_ref().map(card_genesis),
+        chain_birth: first.as_ref().map(|(a, k_pk)| (*k_pk, a.child)),
     };
     let Some(card_sig) = identity_sign(&secp, &identity_sk, &card.digest()) else {
         seed.zeroize();
@@ -530,6 +679,9 @@ fn build_init(
         Ok(s) => s,
         Err(r) => return r,
     };
+    if let Some((a, k_pk)) = first.as_ref() {
+        keep_chain_auth(a, k_pk);
+    }
     let resp = proto::InitResponse {
         sealed,
         xpub: keys.xpub,
@@ -555,6 +707,9 @@ fn install(input: &[u8]) -> Response {
     if env.state.is_some() {
         return refuse(Reason::PolicyPending.into()); // already installed: use APPLY_MESSAGE
     }
+    if let Err(r) = session_nonce_ready(env.genesis.as_ref().is_some_and(|g| g.chain.is_some())) {
+        return r;
+    }
     match env.genesis.as_ref() {
         // R14 (C-R13-4): a wallet born bound installs only on a live proof that the counter still stands where the
         // keys-only blob expects it (birth + 1) — once the lineage has written, the retained INIT blob is
@@ -562,7 +717,16 @@ fn install(input: &[u8]) -> Response {
         // arms this blob like any fresh proof (R13 rule 1). Rule 3 does not apply: the proof IS the lineage's.
         Some(g) => {
             let Some(want) = g.expected.checked_add(1) else { return refuse(Reason::Overflow.into()) };
-            if let Err(r) = verify_deposited(deposited, &g.ak_pk, &g.nv_name, Some(want)) {
+            // REQ-r18: and, with a chain, on the chain standing at its birth value — the value after the one first
+            // extend `INIT` authorised. An index re-created since can never hold it again.
+            let chain = match g.chain.as_ref() {
+                None => None,
+                Some(c) => match signer_core::tpm_chain::ChainKey::derive(&env.seed) {
+                    Some(k) => Some((c.handle, k.policy(), c.value)),
+                    None => return refuse_code("KEY_DERIVATION"),
+                },
+            };
+            if let Err(r) = verify_deposited(deposited, &g.ak_pk, &g.nv_name, Some(want), chain) {
                 return refuse(r.into());
             }
             session::arm_at(0, &g.identity_digest());
@@ -657,6 +821,7 @@ fn report(input: &[u8]) -> Response {
         owner_pk: env.owner_pk,
         recovery_pk: env.recovery_pk,
         genesis: env.genesis.as_ref().map(card_genesis),
+        chain_birth: None,
     };
     let mut target = [0u8; quote::TARGET_INFO_LEN];
     target.copy_from_slice(&req.data[..quote::TARGET_INFO_LEN]);
@@ -710,6 +875,7 @@ fn status(input: &[u8]) -> Response {
             tpm_bound: env.genesis.is_some(),
             tpm_expected: env.genesis.as_ref().map(|g| g.expected.saturating_add(1)).unwrap_or(0),
             tpm_last_fresh: session::tpm_last_fresh(),
+            tpm_chain: env.genesis.as_ref().and_then(|g| g.chain.as_ref()).map(|c| (c.handle, c.value)),
             ops: 0,
             policy_digest: [0; 32],
             owner_pk: env.owner_pk,
@@ -753,6 +919,7 @@ fn status(input: &[u8]) -> Response {
         tpm_bound: st.tpm.is_some(),
         tpm_expected: st.tpm.as_ref().map(|t| t.expected).unwrap_or(0),
         tpm_last_fresh: session::tpm_last_fresh(),
+        tpm_chain: st.tpm.as_ref().and_then(|t| t.chain.as_ref()).map(|c| (c.handle, c.value)),
         ops: st.ops,
         policy_digest: st.policy_digest(),
         owner_pk: st.owner_pk,
@@ -803,8 +970,9 @@ fn apply_message(input: &[u8]) -> Response {
     // the owner's value as the lower bound (C3). Every other message needs the proof like any state
     // change.
     let opened = match &msg {
-        Message::Anchor { .. } => open_full_stale(&req.sealed),
-        _ => open_full_fresh(&req.sealed),
+        Message::Anchor { .. } => open_full_stale(&req.sealed)
+            .and_then(|(e, s)| session_nonce_ready(s.chain_handle().is_some()).map(|()| (e, s))),
+        _ => open_full_fresh_to_seal(&req.sealed),
     };
     let (mut env, s) = match opened {
         Ok(x) => x,
@@ -826,8 +994,8 @@ fn apply_message(input: &[u8]) -> Response {
         // load's challenge, seq) clears the flag the proof set: `tpm_last_fresh` means "the last
         // proof-gated op applied on a fresh proof", uniformly — STATE_STALE on the Fresh path is the
         // same shape and already reads false (auditor's ruling, 2026-11-19).
-        Message::Anchor { .. } => anchor_live_counter(&s, &msg).and_then(|live| {
-            s.apply_anchor(&msg, &session::challenge(), live).inspect_err(|_| session::tpm_set_last_fresh(false))
+        Message::Anchor { .. } => anchor_live(&env, &s, &msg).and_then(|(live, chain)| {
+            s.apply_anchor(&msg, &session::challenge(), live, chain).inspect_err(|_| session::tpm_set_last_fresh(false))
         }),
         _ => s.apply_message(&msg),
     };
@@ -857,7 +1025,7 @@ fn apply_message(input: &[u8]) -> Response {
 }
 
 fn freeze(input: &[u8]) -> Response {
-    let (mut env, mut s) = match open_full_fresh(input) {
+    let (mut env, mut s) = match open_full_fresh_to_seal(input) {
         Ok(x) => x,
         Err(r) => return r,
     };
@@ -878,7 +1046,7 @@ fn headers(input: &[u8]) -> Response {
     if req.data.len() % 80 != 0 {
         return refuse(Reason::HeaderInvalid.into());
     }
-    let (mut env, mut s) = match open_full_fresh(&req.sealed) {
+    let (mut env, mut s) = match open_full_fresh_to_seal(&req.sealed) {
         Ok(x) => x,
         Err(r) => return r,
     };
@@ -928,7 +1096,7 @@ fn judge_op(input: &[u8]) -> Response {
         Ok(r) => r,
         Err(_) => return refuse(Reason::PsbtParse.into()),
     };
-    let (mut env, mut s) = match open_full_fresh(&req.sealed) {
+    let (mut env, mut s) = match open_full_fresh_to_seal(&req.sealed) {
         Ok(x) => x,
         Err(r) => return r,
     };
@@ -1098,7 +1266,7 @@ fn test_init(input: &[u8]) -> Response {
 
 /// R14: the card's copy of the genesis anchor — the identity and the birth counter.
 fn card_genesis(g: &signer_core::tpm_attest::TpmAnchor) -> (proto::GenesisId, u64) {
-    (proto::GenesisId { ak_pk: g.ak_pk, nv_name: g.nv_name }, g.expected)
+    (proto::GenesisId { ak_pk: g.ak_pk, nv_name: g.nv_name, chain: g.chain.as_ref().map(|c| c.handle) }, g.expected)
 }
 
 #[allow(dead_code)]
@@ -1126,6 +1294,8 @@ mod tests {
             op::REPORT,
             op::TPM_NONCE,
             op::TPM_PROOF,
+            op::CHAIN_NONCE,
+            op::CHAIN_AUTH,
             op::TEST_INIT,
             op::TEST_RESET_SESSION,
         ];
@@ -1145,6 +1315,25 @@ mod tests {
                 _ => assert_eq!(*f, Freshness::NoBlob),
             }
         }
+    }
+
+    /// RESP-r18 c2: the signature over the unwritten Name has one call site in the shell, in `build_init` — the
+    /// path of `INIT` (and of the test build's `TEST_INIT`). A second caller fails this test before it can ship.
+    #[test]
+    fn the_first_extend_has_one_site() {
+        let src = include_str!("ops.rs");
+        let call = ["authorise_first_extend", "_at_init("].concat();
+        assert_eq!(src.matches(call.as_str()).count(), 1, "exactly one call of the first-extend authorisation");
+        let at = src.find(call.as_str()).unwrap();
+        let before = &src[..at];
+        // the last function header before the call, whatever its visibility
+        let header = ["\nfn ", "\npub fn ", "\npub(crate) fn ", "\npub(super) fn "]
+            .iter()
+            .filter_map(|h| before.rfind(h))
+            .max()
+            .map(|i| &before[i..])
+            .unwrap();
+        assert!(header.starts_with("\nfn build_init("), "and it is in build_init");
     }
 
     /// REQ-r12 §2.1: every op that seals a blob is classified in `OPS_ADVANCES`, exactly those, and `HEADERS`
