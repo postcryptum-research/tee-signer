@@ -1,0 +1,123 @@
+name: publish-crates
+# The crate tee-signer (core/) on crates.io, published from a release's tag by this run's own identity (crates.io's
+# "trusted publishing"): no token is stored, in the repository or on a machine. The first version was uploaded by
+# hand, since a crate's first upload cannot use this way (docs/RELEASES.md, "Publishing"); that way stays possible.
+#
+# By hand only. `check` runs for every start: the inputs, the tag against the commit, the release's notes on main,
+# and the publishing script's own check from the tagged commit, which uploads nothing. `publish` runs only with
+# `publish: true`, after `check`, and waits for an approval at the environment `crates-io`: required reviewers who
+# cannot approve their own run, deployment limited to main, so that a run started from another branch, with that
+# branch's copy of this file, cannot reach the job that holds the identity. The environment existed before this
+# file reached main: GitHub creates a missing one with no rule at all.
+#
+# crates.io gives this run a token for 30 minutes, and only for the crates whose settings name this repository,
+# this workflow's file name and that environment ("Trusted Publishing" in the crate's settings; the owner's step,
+# once). The action that asks for the token revokes it when the job ends. The token is in the environment of the
+# upload step alone, and that step builds nothing: `cargo publish` builds a crate to verify it, which runs the
+# build scripts of every locked dependency, so the crate is packaged and verified in a step before, without the
+# token, and uploaded with --no-verify.
+#
+# What is published is the tagged commit as its own script packages it: the workflow comes from main, the sources
+# and scripts/publish-crates.sh from the tag. A tag whose tree has no such script (v0.1.0) is refused at the check.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The release's number, without the v (for example 0.2.0)"
+        required: true
+      commit:
+        description: "The commit the tag is on, all 40 characters"
+        required: true
+      publish:
+        description: "Upload after the check (leave unticked to run the check alone)"
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: publish-crates
+  cancel-in-progress: false
+env:
+  TOOLCHAIN: "1.92.0"
+  VERSION: ${{ inputs.version }}
+  COMMIT: ${{ inputs.commit }}
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      # Refused here, before anything is built: a number or a commit of the wrong shape, a tag that is not on the
+      # commit given, and a release whose notes are not on main. The tag is placed only by release.yml, on the
+      # merge of the release's pull request, so a tag on the commit is the agreement to it.
+      - name: the inputs, the tag and the release's notes
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-pre\.[0-9]+)?$ ]] || { echo "not a release number: $VERSION"; exit 1; }
+          [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "not a full commit: $COMMIT"; exit 1; }
+          git fetch --quiet origin "refs/tags/v$VERSION:refs/tags/v$VERSION"
+          on="$(git rev-parse "v$VERSION^{commit}")"
+          [ "$on" = "$COMMIT" ] || { echo "the tag v$VERSION is on $on, not on $COMMIT"; exit 1; }
+          [ -f "releases/v$VERSION.md" ] || { echo "releases/v$VERSION.md is not on main: the release's pull request is not merged"; exit 1; }
+          echo "v$VERSION is on $COMMIT, and its notes are on main"
+      - name: the tagged commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.commit }}
+          path: release
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - name: the publishing script's check, from the tagged commit
+        working-directory: release
+        run: |
+          set -euo pipefail
+          [ -x scripts/publish-crates.sh ] || { echo "the tagged commit has no scripts/publish-crates.sh: publish it by hand"; exit 1; }
+          rustup toolchain install "$TOOLCHAIN" --profile minimal
+          CARGO="cargo +$TOOLCHAIN" scripts/publish-crates.sh
+
+  publish:
+    if: inputs.publish
+    needs: check
+    runs-on: ubuntu-24.04
+    environment: crates-io
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: the tagged commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.commit }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - name: the toolchain
+        run: rustup toolchain install "$TOOLCHAIN" --profile minimal
+      # No token yet: this step builds the crate and, with it, runs the build scripts of every dependency in the
+      # lock file.
+      - name: package and verify, with no token
+        run: |
+          set -euo pipefail
+          [ "$(git rev-parse HEAD)" = "$COMMIT" ] || { echo "this checkout is not $COMMIT"; exit 1; }
+          CARGO="cargo +$TOOLCHAIN" scripts/publish-crates.sh
+      # Right before the upload: the token lives 30 minutes.
+      - name: a token from crates.io for this run
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      # The one step that holds the token. It assembles the same copy from the same commit and uploads it without
+      # building anything.
+      - name: upload
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          set -euo pipefail
+          [ "$(git rev-parse HEAD)" = "$COMMIT" ] || { echo "this checkout is not $COMMIT"; exit 1; }
+          CARGO="cargo +$TOOLCHAIN" scripts/publish-crates.sh --publish --no-verify
+      - name: what crates.io serves now
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --user-agent "tee-signer release workflow" \
+            "https://crates.io/api/v1/crates/tee-signer/$VERSION" \
+            | python3 -c "import json,sys; v=json.load(sys.stdin)['version']; print(v['crate'], v['num'], v['checksum'])"
