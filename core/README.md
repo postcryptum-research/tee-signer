@@ -4,6 +4,10 @@
 test`. No I/O, no clock, no randomness, no global mutable state: bytes in, verdicts and signatures
 out. Design of record: `../docs/DESIGN.md`, `../docs/POLICY.md`, `../docs/THREAT-MODEL.md`.
 
+Releases of this crate are published on crates.io as [`tee-signer`](https://crates.io/crates/tee-signer)
+(library `tee_signer`; the crates.io name `signer-core` belongs to an unrelated project), from the release's
+tag by `scripts/publish-crates.sh`. What the published copy leaves out: `docs/RELEASES.md`.
+
 ## The flow the enclave drives
 
 ```

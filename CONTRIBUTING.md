@@ -58,11 +58,18 @@ negative vectors that prove it refuses (`CLAUDE.md`, rule 5).
 ## Local checks
 
 ```bash
-cd core           && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
-cd enclave/rcore  && cargo fmt --check && cargo clippy --features nosgx,test-init --all-targets -- -D warnings && cargo test --features nosgx,test-init
-cd host/signerd   && cargo test --features nosgx
-cd owner/owner-cli && cargo test        # needs libtss2-dev, libpcsclite-dev, clang, pkg-config
-cd fuzz  && cargo test --no-default-features   # the fuzz replay gate (REQ-r10); discovery runs: fuzz/run.sh <target> on the laptop or the build box (it checks and watches the machine's resources)
+cd core            && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+cd core            && cargo clippy --all-targets --features hollow-test -- -D warnings && cargo test --features hollow-test
+cd enclave/rcore   && cargo fmt --check && cargo clippy --features nosgx,test-init --all-targets -- -D warnings && cargo test --features nosgx,test-init
+cd host/signerd    && cargo fmt --check && cargo clippy --features nosgx,tss --all-targets -- -D warnings && cargo test --features nosgx
+cd owner/owner-cli && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test   # needs libtss2-dev, libpcsclite-dev, clang, pkg-config
+cd fuzz            && cargo fmt --check && cargo clippy --no-default-features --all-targets -- -D warnings && cargo test --no-default-features   # the fuzz replay gate (REQ-r10); discovery runs: fuzz/run.sh <target> (it checks and watches the machine's resources)
+scripts/publish-crates.sh                          # the crates.io copy of core/ (docs/RELEASES.md): packaged and built, nothing uploaded
+packaging/check.sh                                 # the npm and PyPI pointers hold the names and do nothing
+scripts/release-tag-test.sh && scripts/release-tag.sh   # the release-tag rules, and the tag this tree declares (needs the tags: git fetch --tags)
+scripts/fuzz-run-test.sh                           # fuzz/run.sh keeps to the machine's resources
+scripts/c-surface-test.sh && scripts/c-surface.sh && scripts/quote-helper-test.sh   # the C surface; the last needs cppcheck
+docker run --rm -v "$PWD/btcpay:/src" -w /src/BTCPayServer.Plugins.TeeSigner.Tests mcr.microsoft.com/dotnet/sdk:10.0 dotnet test   # the plugin's pure checks
 ```
 
 The enclave itself is built only through the pinned Docker recipe (`docs/REPRODUCIBLE-BUILD.md`);
