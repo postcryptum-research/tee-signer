@@ -16,6 +16,7 @@ can pay out no more than the mandate allows. What root on the server can still d
 [![ci](https://github.com/postcryptum-research/tee-signer/actions/workflows/ci.yml/badge.svg)](https://github.com/postcryptum-research/tee-signer/actions/workflows/ci.yml)
 [![secret scan](https://github.com/postcryptum-research/tee-signer/actions/workflows/gitleaks.yml/badge.svg)](https://github.com/postcryptum-research/tee-signer/actions/workflows/gitleaks.yml)
 ![status: signet](https://img.shields.io/badge/status-signet-orange)
+[![external audit: not yet](https://img.shields.io/badge/external%20audit-not%20yet-red)](#status)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/how-it-works-dark.svg">
@@ -127,7 +128,7 @@ on a cheap SGX1 box or on Azure DCsv3 with a YubiKey: the two worked setups in [
 |---|---|---|
 | The admin login is stolen (the November 2026 attack) | the whole wallet is swept | at most the current window's budget; the merchant freezes |
 | A malicious plugin, or code execution inside the BTCPay container | same | same: the plugin can only *ask* the enclave |
-| Root on the server | same | **T2:** the seed stays out of reach; a rollback needs a restart, and the restarted enclave signs nothing until it is armed again. **T1:** no better than today |
+| Root on the server | same | **T2:** the seed stays out of reach. A rollback needs a restart, and a restarted enclave signs nothing until the owner arms it or the TPM proves the state is the latest; with the TPM's chain index (R18) only one copy of a state can sign, while a wallet on the counter alone keeps [issue #63](https://github.com/postcryptum-research/tee-signer/issues/63). **T1:** no better than today |
 | The owner's device is stolen | — | a loosening waits the timelock; the recovery key cancels it |
 | The server dies, the disk is lost | the seed is in a backup, or gone | the recovery blob restores into any BIP84 wallet |
 
@@ -147,18 +148,29 @@ adversaries, invariants and residual risks: [`docs/THREAT-MODEL.md`](docs/THREAT
 
 ## Status
 
-Signet only; nothing here has touched mainnet. Since 2026-12-05 the project's T2 node runs the
-ceremony-signed build from `main` at `ed8f584`, DCAP-attested, its wallet bound from birth to a vTPM monotonic
-counter whose attestation key Microsoft's certificate chain vouches for, and re-armed by that counter after an
-unattended restart:
+> [!WARNING]
+> **No external audit yet.** Every round so far, from the policy core (R1) to the TPM chain index (R18), merged
+> only after an IMPL-PASS from an internal AI auditor answering a written request
+> ([`docs/audit/`](docs/audit/PROTOCOL.md)). That is not a professional third-party audit; one comes before any
+> mainnet funds. tee-signer runs on signet; nothing here has touched mainnet.
+
+**The first release** is `v0.1.0` (2026-12-07): the commit of the project's first full internal audit with the
+fixes of its findings. Its notes: [`releases/v0.1.0.md`](releases/v0.1.0.md); what a release is, and the record of
+what was found after one: [`docs/RELEASES.md`](docs/RELEASES.md). Found after it: [issue #63](https://github.com/postcryptum-research/tee-signer/issues/63)
+(High): on a wallet bound to the TPM counter, root could sign the window's budget once per copy of one state.
+R18 fixes it on `main`; no release carries the fix yet. The trusted core of `v0.1.0` is on crates.io as
+[`tee-signer`](https://crates.io/crates/tee-signer); the library alone protects nothing.
+
+**The project's T2 node** runs, since 2026-12-05, the ceremony-signed build from `main` at `ed8f584`,
+DCAP-attested, its wallet bound from birth to a vTPM monotonic counter whose attestation key Microsoft's
+certificate chain vouches for, and re-armed by that counter after an unattended restart:
 
 `MRENCLAVE b6cf8d05997cb271ad1a5cc6b00444cbd21d02da735d840071863bea6f6c54df`
 
-Every round so far, from the policy core (R1) to the usage-list bound (R16), merged only after an
-IMPL-PASS from an internal AI auditor answering a written request ([`docs/audit/`](docs/audit/PROTOCOL.md));
-the open conditions are tracked in [`docs/audit/CONDITIONS.md`](docs/audit/CONDITIONS.md). This is not a
-professional third-party audit; one comes before any mainnet funds. Deployments and their record:
-[`deploy/README.md`](deploy/README.md).
+That build predates the release: neither the fixes of the full audit (R17) nor R18 are in it, and its wallet is
+bound to the counter alone, so issue #63 holds for it. Moving the node is a new wallet (a new sealed-state
+version), born with the chain index. Deployments and their record: [`deploy/README.md`](deploy/README.md); the
+open conditions of the audit rounds: [`docs/audit/CONDITIONS.md`](docs/audit/CONDITIONS.md).
 
 ## Docs
 
