@@ -1,0 +1,26 @@
+name: advisories
+
+# Dependency advisories of every lock file (issue #76, C-R18-12): scripts/cargo-audit.sh fails on a finding that is not
+# on the accepted list (scripts/advisories-accepted.tsv, each line with its reason) and on a stale line of that list.
+# Advisories appear without a commit of ours, so the check also runs every day.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-audit:
+    name: cargo audit on every lock file (against the accepted list)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - run: rustup toolchain install 1.92.0 --profile minimal && rustup default 1.92.0
+      - run: cargo install cargo-audit --locked --version 0.23.0
+      - run: scripts/cargo-audit.sh
