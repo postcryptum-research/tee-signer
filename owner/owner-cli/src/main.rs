@@ -3644,6 +3644,28 @@ fn attest(
     Ok(())
 }
 
+/// Step 5 of the verifier (issue #78): is the card that came with the quote the card of the record? Byte-equal, or —
+/// for a wallet born with a chain — equal to the record's card with the chain's birth left out: the enclave's REPORT
+/// rebuilds the card from the sealed state, which does not hold the birth value, so the quote covers every field but
+/// that one. The birth is not lost by it: the quote binds the identity key to the measurement, and the caller verifies
+/// that key's signature of INIT over the record's card, the birth included. Nothing else may differ, and a quoted card
+/// that names a birth the record does not is refused. Returns the record's card, the one the signature is over.
+fn quoted_card_is_the_records(rec_card: &[u8], quoted: &[u8]) -> Result<IdentityCard> {
+    let refuse =
+        || anyhow!("step 5 refused: the enclave's card differs from the wallet record's (xpub/identity/tier changed?)");
+    let mut rec =
+        IdentityCard::decode(rec_card).map_err(|_| anyhow!("step 5 refused: the record's card does not decode"))?;
+    if rec_card == quoted {
+        return Ok(rec);
+    }
+    let Some(birth) = rec.chain_birth.take() else { return Err(refuse()) };
+    if rec.genesis.as_ref().is_none_or(|(g, _)| g.chain.is_none()) || rec.encode() != quoted {
+        return Err(refuse());
+    }
+    rec.chain_birth = Some(birth);
+    Ok(rec)
+}
+
 /// REQ-r5 §4 on an in-memory record (so `init` can refuse to write one — C-R5-6). Every step
 /// refuses by name; nothing is a warning. With `pin`, MRSIGNER/ProdID/SVN and the attestation are
 /// set on the record (the caller writes it).
@@ -3796,13 +3818,15 @@ fn attest_record(
 
     // 5. the card is the one INIT signed, under the identity key, and says T2
     let rec_card = hex::decode(&w.card_hex)?;
-    if rec_card != card_bytes {
-        bail!("step 5 refused: the enclave's card differs from the wallet record's (xpub/identity/tier changed?)");
-    }
+    let signed_card = quoted_card_is_the_records(&rec_card, &card_bytes)?;
     let secp = bitcoin::secp256k1::Secp256k1::new();
     let idpk = <[u8; 33]>::try_from(hex::decode(&w.identity_pk)?.as_slice()).map_err(|_| anyhow!("identity pk"))?;
+    if idpk != card.identity_pk {
+        bail!("step 5 refused: the record's identity key is not the one in the quoted card");
+    }
     let card_sig = <[u8; 64]>::try_from(hex::decode(&w.card_sig_hex)?.as_slice()).map_err(|_| anyhow!("card sig"))?;
-    if !signer_core::sign::verify_digest_secp(&secp, &idpk, &card.digest(), &card_sig) {
+    // the signature is INIT's, over the card of the record (for a wallet born with a chain: the chain's birth included)
+    if !signer_core::sign::verify_digest_secp(&secp, &idpk, &signed_card.digest(), &card_sig) {
         bail!("step 5 refused: the card's identity signature does not verify");
     }
     if tier_base(&card.tier) != "T2-release" {
@@ -4652,6 +4676,55 @@ mod reaudit_r13 {
         card.genesis = Some((signer_core::proto::GenesisId { ak_pk: ak, nv_name: nv, chain: None }, 2000));
         card.chain_birth = Some((k_pk, [0x11; 32]));
         assert!(check_card_chain(&card, true).unwrap_err().to_string().starts_with("CARD_CHAIN_INCONSISTENT"));
+    }
+
+    /// Issue #78: the card that comes with a quote of a wallet born with a chain is INIT's card without the chain's
+    /// birth (the enclave's REPORT, as built in R18). The verifier takes exactly that difference and no other.
+    #[test]
+    fn the_quoted_card_of_a_chain_born_wallet_lacks_only_the_birth() {
+        let ak = [0x04; 65];
+        let mut nv = [0x5a; 34];
+        nv[0] = 0x00;
+        nv[1] = 0x0b;
+        let mut k_pk = [0x37u8; 65];
+        k_pk[0] = 0x04;
+        let card = |chain: Option<u32>, birth: bool| IdentityCard {
+            mrenclave: [7; 32],
+            network: 3,
+            xpub: [9; 78],
+            fingerprint: [1, 2, 3, 4],
+            identity_pk: [2; 33],
+            tier: "T2-release".into(),
+            owner_pk: OWNER,
+            recovery_pk: RECOVERY,
+            genesis: Some((signer_core::proto::GenesisId { ak_pk: ak, nv_name: nv, chain }, 2000)),
+            chain_birth: birth.then_some((k_pk, [0x11; 32])),
+        };
+        let init = card(Some(0x0180_0201), true).encode();
+        let quoted = card(Some(0x0180_0201), false).encode();
+        assert_eq!(init.len().checked_sub(quoted.len()), Some(97), "the birth is 65 + 32 bytes");
+        // the enclave's two cards: accepted, and what comes back is INIT's card (the signed one)
+        assert_eq!(quoted_card_is_the_records(&init, &quoted).unwrap().encode(), init);
+        assert_eq!(quoted_card_is_the_records(&init, &init).unwrap().encode(), init, "byte-equal stays accepted");
+        // a counter-only wallet: byte-equal or nothing
+        let plain = card(None, false).encode();
+        assert_eq!(quoted_card_is_the_records(&plain, &plain).unwrap().encode(), plain);
+        let refused = |rec: &[u8], q: &[u8]| quoted_card_is_the_records(rec, q).unwrap_err().to_string();
+        // the reverse (a quoted card naming a birth the record does not) is not the same wallet
+        assert!(refused(&quoted, &init).starts_with("step 5 refused"), "the record without the birth");
+        assert!(refused(&plain, &quoted).starts_with("step 5 refused"), "a chain the record does not name");
+        assert!(refused(&init, &plain).starts_with("step 5 refused"), "the chain handle dropped");
+        // any other field differing is refused, with or without the birth
+        for i in 0..quoted.len() {
+            let mut q = quoted.clone();
+            q[i] ^= 1;
+            assert!(quoted_card_is_the_records(&init, &q).is_err(), "byte {i} of the quoted card changed");
+        }
+        let mut other = card(Some(0x0180_0201), true);
+        other.chain_birth = Some((k_pk, [0x12; 32]));
+        assert!(quoted_card_is_the_records(&init, &other.encode()).is_err(), "another birth value");
+        assert!(quoted_card_is_the_records(&init, &quoted[..quoted.len().saturating_sub(1)]).is_err(), "truncated");
+        assert!(refused(&[0u8; 3], &quoted).contains("does not decode"));
     }
 
     /// REQ-r18 (the co-author's review of #67): the anchor that would bind a state WITHOUT a chain to the counter
