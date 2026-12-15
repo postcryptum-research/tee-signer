@@ -16,7 +16,7 @@ the development session's summary.
   over that birth-LESS card (~831).
 
 Consequence: for a wallet born with a chain, the card the quote commits differs from the card INIT signed by
-exactly the chain birth (65-byte k_pk + 32-byte child handle = 97 bytes). `owner-cli`'s verifier step 5 did a
+exactly the chain birth (65-byte chain key k_pk + 32-byte birth value `a.child` = 97 bytes; `chain_birth: Option<([u8;65],[u8;32])>`). The chain *handle* is a separate 4-byte `GenesisId.chain` index (`0x01800201`) in the card's genesis field, not part of `chain_birth`. `owner-cli`'s verifier step 5 did a
 strict byte-equal (`rec_card != card_bytes → bail`) and so REFUSED a legitimately chain-born T2 wallet.
 
 Classification: a correctness / false-rejection defect at verification. NOT an attestation weakening — the
