@@ -250,8 +250,8 @@ docker exec tee-btcpay-tee-signer-1 signerd submit --state-dir /var/lib/signerd 
 
 Payouts resume. A reboot at night is a pause until your morning, never a loss.
 
-*With a TPM in front of the enclave (R9; built and tested, waiting for a server that has one — the
-project's node does not yet):* a physical TPM on your own server, or the virtual TPM of a
+*With a TPM in front of the enclave (R9; the project's node has run this way since 2026-11-17, on its
+VM's virtual TPM, and since 2026-12-15 with the chain index of R18 beside the counter):* a physical TPM on your own server, or the virtual TPM of a
 Trusted-Launch VM. The enclave checks the TPM's counter against the value it sealed last and arms
 itself when they agree, so a restart no longer waits for you; the pause above stays the fallback
 whenever the counter disagrees. Against root inside the server the counter cannot be turned back;
