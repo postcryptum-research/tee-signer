@@ -101,7 +101,7 @@ no SGX hardware is needed:
 
 ```sh
 git clone https://github.com/postcryptum-research/tee-signer.git && cd tee-signer
-git checkout ed8f584            # the source of the build the T2 node runs
+git checkout fcdd5be            # the source of the build the T2 node runs
 SIGN=dev ENCLAVE_KEY=$PWD/out/dev-key.pem OUT=$PWD/out/build-1 docker/build-enclave.sh
 ```
 
@@ -109,7 +109,7 @@ The run ends with its verdict, and the `MRENCLAVE` line must equal the published
 
 ```
 build+gates: OK
-MRENCLAVE: b6cf8d05997cb271ad1a5cc6b00444cbd21d02da735d840071863bea6f6c54df
+MRENCLAVE: 7aab5535e4b64ff74d03f2e88dd0119e9e575a1ac947aedc8070d364ad2363a9
 ```
 
 The policy engine and its refusal vectors test on any machine with Rust:
@@ -161,15 +161,18 @@ what was found after one: [`docs/RELEASES.md`](docs/RELEASES.md). Found after it
 R18 fixes it on `main`; no release carries the fix yet. The trusted core of `v0.1.0` is on crates.io as
 [`tee-signer`](https://crates.io/crates/tee-signer); the library alone protects nothing.
 
-**The project's T2 node** runs, since 2026-12-05, the ceremony-signed build from `main` at `ed8f584`,
-DCAP-attested, its wallet bound from birth to a vTPM monotonic counter whose attestation key Microsoft's
-certificate chain vouches for, and re-armed by that counter after an unattended restart:
+**The project's T2 node** runs, since 2026-12-15, the ceremony-signed build from `main` at `fcdd5be` (R18),
+DCAP-attested. Its wallet is bound from birth to a vTPM monotonic counter and to a chain index beside it, under an
+attestation key Microsoft's certificate chain vouches for, and is re-armed by them after an unattended restart:
 
-`MRENCLAVE b6cf8d05997cb271ad1a5cc6b00444cbd21d02da735d840071863bea6f6c54df`
+`MRENCLAVE 7aab5535e4b64ff74d03f2e88dd0119e9e575a1ac947aedc8070d364ad2363a9`
 
-That build predates the release: neither the fixes of the full audit (R17) nor R18 are in it, and its wallet is
-bound to the counter alone, so issue #63 holds for it. Moving the node is a new wallet (a new sealed-state
-version), born with the chain index. Deployments and their record: [`deploy/README.md`](deploy/README.md); the
+That build is later than the release `v0.1.0`: it carries the fixes of the full audit (R17) and R18, so issue #63
+is closed for this wallet. The same measurement is built on a GitHub runner by the `enclave-measure` workflow, on
+a machine that is neither the project's nor a developer's. Two things are open on it and are current work: the
+enclave's quote covers the wallet's card without the chain's birth, which the owner's tool checks through the
+identity signature instead (issue #78), and a timing advisory in a dependency of the chain key's signature (issue
+#76). Deployments and their record: [`deploy/README.md`](deploy/README.md); the
 open conditions of the audit rounds: [`docs/audit/CONDITIONS.md`](docs/audit/CONDITIONS.md).
 
 ## Docs
