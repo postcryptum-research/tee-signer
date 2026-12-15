@@ -1,0 +1,90 @@
+name: enclave-measure
+
+# The enclave's measurement, built on a machine that is neither the project's build box nor a developer's laptop.
+# docker/build-enclave.sh from a fresh `git archive` of the measured commit, every layer rebuilt (NO_CACHE=1), signed
+# with a throwaway dev key made in the job: MRENCLAVE does not depend on the signing key, so the value printed here
+# is the one a ceremony build of the same commit must have. The job fails if a build gate fails; it does not compare
+# with a recorded value — the comparison is the reader's (docs/REPRODUCIBLE-BUILD.md).
+on:
+  push:
+    branches: [main]
+    paths: ['core/**', 'enclave/**', 'host/**', 'docker/**', '.github/workflows/enclave-measure.yml']
+  pull_request:
+    paths: ['core/**', 'enclave/**', 'host/**', 'docker/**', '.github/workflows/enclave-measure.yml']
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'commit, tag or branch to measure (default: the commit the run is started from)'
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: MRENCLAVE of the enclave build (fresh archive, no cache, throwaway key)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+      - name: The commit to measure, and the trees the build reads
+        id: ref
+        env:
+          INPUT_REF: ${{ inputs.ref }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          REF=$(git rev-parse --verify "${INPUT_REF:-${PR_HEAD:-$GITHUB_SHA}}^{commit}")
+          echo "sha=$REF" >> "$GITHUB_OUTPUT"
+          echo "measured commit: $REF"
+          # the build copies core/, enclave/, host/ and docker/dcap-quote-helper.c: two commits with the same four
+          # hashes below are the same build input
+          for p in core enclave host docker; do echo "tree $p: $(git rev-parse "$REF:$p")"; done
+      - name: Fresh archive of that commit
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/src"
+          git archive "${{ steps.ref.outputs.sha }}" | tar -x -C "$RUNNER_TEMP/src"
+      - name: Build (NO_CACHE=1, SIGN=dev with a key made here) and run the gates
+        run: |
+          set -uo pipefail
+          cd "$RUNNER_TEMP/src"
+          # the pinned package snapshot answers unevenly at times: up to three attempts, each a full build
+          for attempt in 1 2 3; do
+            echo "== attempt $attempt, $(date -u +%FT%TZ)"
+            NO_CACHE=1 SIGN=dev ENCLAVE_KEY="$RUNNER_TEMP/keys/throwaway-dev.pem" OUT="$RUNNER_TEMP/out" docker/build-enclave.sh && [ -s "$RUNNER_TEMP/out/enclave.so" ] && break
+            [ "$attempt" = 3 ] && { echo "no build after three attempts"; exit 1; }
+            sleep 120
+          done
+          grep -q '^GATES: all passed' "$RUNNER_TEMP/out/build.log" || { echo "a build gate failed"; tail -40 "$RUNNER_TEMP/out/build.log"; exit 1; }
+      - name: The measurement
+        run: |
+          set -euo pipefail
+          O="$RUNNER_TEMP/out"
+          MRE=$(grep -A2 'enclave_css.body.enclave_hash.m' "$O/sigstruct.dump" | tail -2 | tr -d ' \n' | sed 's/0x//g')
+          [ "${#MRE}" = 64 ] || { echo "no MRENCLAVE in the SIGSTRUCT dump"; exit 1; }
+          {
+            echo "commit:    ${{ steps.ref.outputs.sha }}"
+            echo "MRENCLAVE: $MRE"
+            echo "enclave.so sha256: $(sha256sum "$O/enclave.so" | cut -d' ' -f1)"
+            echo "lfence: $(cat "$O/lfence-count.txt")"
+            echo "--- MANIFEST"
+            cat "$O/MANIFEST"
+          } | tee "$O/measurement.txt"
+          { echo '```'; head -4 "$O/measurement.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: enclave-measure-${{ steps.ref.outputs.sha }}
+          path: |
+            ${{ runner.temp }}/out/measurement.txt
+            ${{ runner.temp }}/out/MANIFEST
+            ${{ runner.temp }}/out/sigstruct.dump
+            ${{ runner.temp }}/out/build.log
+            ${{ runner.temp }}/out/cpuid-sites.txt
+            ${{ runner.temp }}/out/lfence-count.txt
+            ${{ runner.temp }}/out/enclave.so
+            ${{ runner.temp }}/out.image.log
+          if-no-files-found: warn
