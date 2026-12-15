@@ -26,8 +26,8 @@ unrelated breaking change." So the floor is **0.7.9**, not 0.7.6. No 0.5.x carri
 
 ### A2. Which secrets pass through it in the enclave
 
-Three P-256 secrets exist inside the enclave (the Bitcoin keys and the identity key are secp256k1, in libsecp256k1,
-and are not concerned):
+Two P-256 secrets exist inside the enclave, and one use of the curve that holds no secret (the Bitcoin keys and
+the identity key are secp256k1, in libsecp256k1, and are not concerned):
 
 | Secret | Where | What it does | If it leaked |
 |---|---|---|---|
@@ -191,3 +191,25 @@ A new measurement, the owner's ceremony, a new wallet on the next free chain han
 - **Q5.** Is the severity order of A2 (the recovery blob's ephemeral scalar first, K second) the one you hold? It
   decides what the exploitability read looks at first and how the row in `THREAT-MODEL.md` is worded.
 - **Q6.** Anything of R19 you would rather split into a second measurement. My view: no — one ceremony, one wallet.
+
+## E. Addendum, 2026-12-15, after the DESIGN-PASS (the probe Q1 waited on; the co-author's review of the request)
+
+Nothing in A or B changes; these are facts for the implementation REQ.
+
+- **`sha2` 0.11 has no `force-soft` feature.** Read in the crate's source (0.11.3) by the co-author and by me
+  independently: its features are `alloc`, `oid` and `zeroize`, `cpufeatures` 0.3 is a non-optional dependency, and
+  the software backend is selected by a compiler flag, `--cfg sha2_backend="soft"` (`src/sha256.rs`; the crate's
+  README). With the flag set, the run-time detection is not compiled.
+- **So the single generation of Q1 is possible, and the switch moves from the manifest into the build recipe**
+  (the enclave's `RUSTFLAGS`, in `enclave/Makefile` or the Dockerfile): it is part of what the auditor reads as the
+  recipe, and it shows in neither `Cargo.toml` nor the lock file.
+- **A build without the flag still compiles**, with the detecting backend, and today only gate 1 (the `CPUID`
+  sites) would stop it. A second guard, from the co-author: the flag reaches every crate, so `rcore` carries
+  `#[cfg(not(sha2_backend = "soft"))] compile_error!(…)` for the enclave build, with the cfg declared under
+  `[lints.rust] unexpected_cfgs`. Both guards go into the implementation.
+- **Crates the list of A4 did not name:** `crypto-bigint` 0.7.12 depends on `cpubits`, `ctutils` and `num-traits`,
+  and `ctutils` 0.4 brings `cmov`, which is inline assembly on x86. None of them is in `enclave/rcore/Cargo.lock`
+  today. They are part of the list redone on the final tree, `cmov`'s assembly read as such.
+- **For Q2:** `rfc6979` 0.6.0 asks for `crypto-bigint` `^0.7.5`, a range that contains the yanked 0.7.6 to 0.7.8.
+  The exact pin by name is what holds the 0.7.9 floor.
+
