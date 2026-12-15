@@ -33,8 +33,15 @@ Nothing is loaded on the node yet. On 2026-12-12 the node had read-only checks o
   `fcdd5be` firsthand — `core 91559e23e75796382ee32d63818b8b44ea77394c`, `enclave 586906473aa9fd356fbb388d7822f6ee0b6804ae`,
   `host 4486cb9c03fba8c74a87b02fb157cf1fe5b9301e`, `docker 8273dc8a65a692b0014ed4533052ed73d7aa80c4`. **When the CI run
   prints these four AND yields `7aab5535` + `7b65cc02` on the runner (a machine that is neither the box nor the
-  laptop), the interim becomes a decorrelated MATCH.** The dev prepares the node only after the auditor has confirmed
-  those result lines. Status: run in progress at this writing; the auditor confirms it before node prep.
+  laptop), the interim becomes a decorrelated MATCH.** **CONFIRMED 2026-12-15** — the auditor read run `49525593399`
+  firsthand (`gh run view --log`): a GitHub-hosted runner, PR #77 head `5555873c` which differs from `fcdd5be` by the
+  workflow file only (`git diff fcdd5be..5555873c` = `.github/workflows/enclave-measure.yml` +90, nothing else), printed
+  the four trees `91559e23`/`586906473`/`4486cb9c`/`8273dc8a` (equal to `fcdd5be`'s), GATES all passed, and produced
+  `MRENCLAVE 7aab5535…` + `enclave.so 7b65cc02…` + lfence 39596. So §1 is a **decorrelated MATCH**, not merely the
+  interim: a machine that is neither the dev's box nor the laptop reproduced the measurement from `fcdd5be`'s build
+  input. (MRENCLAVE is key-independent, so the throwaway dev key is correct; the ceremony MRSIGNER pin `56b25ccb…`
+  remains the dev's catsig step, gate 7.) `enclave-measure.yml` stays as the standing decorrelated check
+  (`workflow_dispatch` on an explicit ref).
 
 ## 2. The T2 image and the recipe diff (ask 2) — PASS
 
@@ -111,9 +118,10 @@ product lock** (issue #76). Owner confirmed proceed on signet 2026-12-15.
 
 ## Conditions
 
-- **C-R18-9 (deploy gate): PASS on the auditor's side** (this RESP + owner go 2026-12-15). The owner-run migration
-  is to follow — the dev loads the image after this RESP, then the owner runs it; the auditor confirms the
-  decorrelated MATCH (PR #77) before node prep and the first post-migration status/quote firsthand after the run.
+- **C-R18-9 (deploy gate): PASS on the auditor's side** (this RESP + owner go 2026-12-15), with the **decorrelated
+  MATCH confirmed** (PR #77 run `49525593399`, §1). The owner-run migration is to follow — the dev loads the image
+  after this RESP, then the owner runs it; the auditor confirms the first post-migration status/quote firsthand after
+  the run.
 - **C-R18-10 (#68 fuzzer chain model): NO-WAIT ruled** — current-queue hardening, not a deploy blocker (§4).
 - **C-R18-11 (new): RUSTSEC-2026-0387 constant-time upgrade** — `crypto-bigint` past the advisory, a REQ + new
   measurement + new wallet, current-queue code; **hard gate before K guards real funds**; establishes exploitability
