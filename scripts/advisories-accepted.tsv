@@ -4,7 +4,7 @@
 core/Cargo.lock	RUSTSEC-2026-0387	crypto-bigint	C-R18-11: the curve stack moves with the next measurement (issue #76)
 enclave/rcore/Cargo.lock	RUSTSEC-2026-0387	crypto-bigint	C-R18-11: the curve stack moves with the next measurement (issue #76)
 host/signerd/Cargo.lock	RUSTSEC-2026-0387	crypto-bigint	C-R18-11: through signer-core; signerd holds no secret scalar (the keys are in the enclave)
-owner/owner-cli/Cargo.lock	RUSTSEC-2026-0387	crypto-bigint	C-R18-11: through signer-core; the owner's key is in the YubiKey; the one software secret on this curve is the recovery key, used for one key agreement on the owner's own machine (recover, recovery-verify), not on a server an attacker can time
+owner/owner-cli/Cargo.lock	RUSTSEC-2026-0387	crypto-bigint	C-R18-11: through signer-core; a PIV or TPM owner key signs in its device; a keyfile owner key and the recovery key are software P-256 scalars used on the owner's own machine (mandate signing; recover, recovery-verify), not on a server an attacker can time
 fuzz/Cargo.lock	RUSTSEC-2026-0387	crypto-bigint	C-R18-11: through signer-core; the harness holds test keys only
 tools/seed-leak-vector/Cargo.lock	RUSTSEC-2026-0387	crypto-bigint	C-R18-11: through signer-core; a test tool with throwaway keys
 # owner-cli: what its dependencies bring and the tool does not reach with a secret.
