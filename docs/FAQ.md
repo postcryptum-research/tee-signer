@@ -250,8 +250,8 @@ docker exec tee-btcpay-tee-signer-1 signerd submit --state-dir /var/lib/signerd 
 
 Payouts resume. A reboot at night is a pause until your morning, never a loss.
 
-*With a TPM in front of the enclave (R9; built and tested, waiting for a server that has one — the
-project's node does not yet):* a physical TPM on your own server, or the virtual TPM of a
+*With a TPM in front of the enclave (R9; the project's node has run this way since 2026-11-17, on its
+VM's virtual TPM, and since 2026-12-15 with the chain index of R18 beside the counter):* a physical TPM on your own server, or the virtual TPM of a
 Trusted-Launch VM. The enclave checks the TPM's counter against the value it sealed last and arms
 itself when they agree, so a restart no longer waits for you; the pause above stays the fallback
 whenever the counter disagrees. Against root inside the server the counter cannot be turned back;
@@ -604,9 +604,18 @@ move, one step per state, so of several copies made from one state only one ever
 that this handle is free: the signer creates the index itself at `init`, because its lock is a key the enclave
 makes for that wallet. A wallet has a chain only if it was born with one — on a server whose transport names
 `chain=` (the overlay below does). A wallet born without a TPM and anchored afterwards is bound to the counter
-alone: its first `anchor` refuses until you add `--counter-only`, once, and the record keeps that choice. Now
-start the stack with
-the TPM overlay, which maps `/dev/tpmrm0` into the sidecar and hands it the transport and the password:
+alone: its first `anchor` refuses until you add `--counter-only`, once, and the record keeps that choice.
+
+To attest a wallet born with a chain on the build `7aab5535…`, use `owner-cli` built from `main` at `2e13343` or
+later. On that build the card that comes with a quote leaves out the chain's birth (the chain key and the first
+value), which the card of `init` carries (issue #78). An older `owner-cli` compares the two byte for byte and
+stops at `step 5 refused: the enclave's card differs from the wallet record's`; nothing is recorded, and nothing
+is wrong with the wallet. The current tool accepts exactly that one difference and checks the birth through the
+signature the enclave put on the full card at `init`, under the identity key the quote vouches for. If you meet
+that refusal after `init`, do not initialise again: rebuild the tool and repeat the laptop's step over the same
+files.
+
+Now start the stack with the TPM overlay, which maps `/dev/tpmrm0` into the sidecar and hands it the transport and the password:
 
 ```sh
 TEE_FRAGMENT=opt-add-tee-signer-t2.custom TEE_EXTRA_FRAGMENTS="opt-save-storage-xxs;opt-add-tee-signer-tpm.custom" TEE_TPM_GID=$(getent group tss | cut -d: -f3) TEE_TPM_AUTH="$TEE_TPM_AUTH" ~/tee-signer/btcpay/docker/stack.sh gen
