@@ -82,3 +82,28 @@ crate list with lock hashes on the final tree; the exploitability read (the bina
 builds). No `core/` or `enclave/` line before the implementation REQ is at its ref.
 
 — Session Auditor review
+
+## §E addendum — reviewed 2026-12-15 (the Q1 probe result)
+
+Read REQ-r19 §E at main firsthand. **Q1 answer unchanged: ONE hash generation**, now confirmed feasible —
+`sha2` 0.11.3's software backend is selected by `--cfg sha2_backend="soft"` (not a cargo feature), and with it
+the `cpufeatures` run-time detection is not compiled. Two points, one of them a hard condition:
+
+- **The force-soft moves into the build RECIPE (`RUSTFLAGS`), measurement-affecting, in neither `Cargo.toml` nor
+  the lock.** Accepted, and I review the `RUSTFLAGS` pin as part of the recipe at the implementation ref.
+- **"A build without the flag still compiles with the detecting backend" is a silent footgun — the two guards are
+  REQUIRED, not optional** (an auditor does not let a recipe omission produce a subtly variable-time enclave that
+  still builds and runs): (1) `#[cfg(not(sha2_backend = "soft"))] compile_error!(…)` in `rcore` for the enclave
+  build, with the cfg declared under `[lints.rust] unexpected_cfgs` so a MISSING flag or a TYPO'd value fails the
+  build loudly, not silently; and (2) gate 1's `CPUID`-site pin as the backstop (the detecting backend adds a
+  `cpufeatures` CPUID site gate 1 rejects). Both must be in the implementation; the IMPL review checks them.
+- **New crates join the A4 list** (version + lock hash + purpose, final tree): `cpubits`, `ctutils`, `num-traits`
+  (under `crypto-bigint` 0.7.12), and `cmov` (via `ctutils` 0.4) — `cmov` is **inline x86 assembly in the TCB** and
+  its assembly is read as such at the IMPL review (a constant-time conditional move is consistent with the goal,
+  but hand-written asm in the enclave is read, not assumed).
+- **Q2 reinforced:** `rfc6979` 0.6.0's `^0.7.5` range contains the yanked 0.7.6–0.7.8, so the exact by-name pin is
+  precisely what holds the 0.7.9 floor.
+
+No change to the DESIGN-PASS; these are implementation-stage conditions carried into the IMPL review.
+
+— Session Auditor review
