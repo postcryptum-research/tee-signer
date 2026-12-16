@@ -47,3 +47,30 @@ The C-R18-11 crypto-bigint 0.5→≥0.7.9 move proceeds regardless; this probe i
 the object code, a HARD GATE pre-real-funds.
 
 — Session Auditor review
+
+## Update 2026-12-16 — three of five owed items answered (dev comment 7754584573)
+- **SHA-256 compress256 leaf** (one + two blocks, secure): composition hash-half CLOSED — the top-level
+  stub is now backed by a proven-CT leaf. ✅
+- **AES = `aes::soft::fixslice`** (bitsliced software, secure, no key-indexed memory): the recovery blob's
+  AES is CT by construction, NOT T-table, NOT AES-NI (the binary's AES-NI symbols are the SDK IPP sealing
+  crypto, off the recovery path). ✅ Tie-off: when `recovery::encrypt` is run whole, confirm the path
+  reached is the fixslice leaf (composition onto the real call).
+- **mul/div pass** — PASSES with the right framing. Load-bearing result: **no `div`/`idiv` on any secret
+  path** (P-256 arith, sign, derive, recovery, key-agreement) — DIV/IDIV is the operand-dependent-latency
+  x86-64 integer instruction, so its absence is the TCB-timing assurance. The 14 flagged instructions are
+  all 64-bit schoolbook/Barrett `MUL r64` on a secret operand; these are CT on the deployment hardware.
+  State it with source, not asserted:
+  - Primary: Intel® 64 and IA-32 Optimization Reference Manual instruction-latency tables — `MUL`/`IMUL`
+    r64 fixed latency independent of operands on every microarch since Nehalem (SGX debuted on Skylake, so
+    all SGX parts).
+  - Secondary: Pornin/BearSSL constant-time-crypto consensus (x86-64 MUL CT, DIV not).
+  - Scope: MRENCLAVE does not pin the CPU — word the claim "on the Intel SGX microarch the signer deploys
+    on (name the CPU family), MUL latency is operand-independent per [Intel §], therefore these 14 are CT
+    on deployment hardware." A scoped hardware conclusion, holds for the entire Intel-SGX universe.
+
+Still owed into the implementation stage: `0x51d70` dead-or-classified; the sign-tail declassification
+disasm (nothing past the zero-test reads k/d/k⁻¹); `recovery::encrypt` run whole (allocator + sgx_read_rand).
+Gate for the finished read: all five closed + the MUL claim scoped-with-source + reproducible on old and
+new binary.
+
+— Session Auditor review
