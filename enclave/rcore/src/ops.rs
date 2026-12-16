@@ -647,24 +647,7 @@ fn build_init(
         identity_sk.zeroize();
         return refuse_code("RECOVERY_BLOB");
     };
-    // R13 (F-2026-12-02-01): the card names the keys this enclave actually bound — from the request IT processed
-    let card = IdentityCard {
-        mrenclave: sgx::mrenclave(),
-        network: network as u8,
-        xpub: keys.xpub,
-        fingerprint: keys.fingerprint,
-        identity_pk: idpk,
-        tier: tier_label(),
-        owner_pk,
-        recovery_pk,
-        genesis: genesis.as_ref().map(card_genesis),
-        chain_birth: first.as_ref().map(|(a, k_pk)| (*k_pk, a.child)),
-    };
-    let Some(card_sig) = identity_sign(&secp, &identity_sk, &card.digest()) else {
-        seed.zeroize();
-        identity_sk.zeroize();
-        return refuse_code("KEY_DERIVATION");
-    };
+    // from here the envelope owns the secrets (its Drop erases them on every return below)
     let mut env = Envelope {
         network: network as u8,
         seed,
@@ -674,6 +657,13 @@ fn build_init(
         genesis,
         state,
         last_judged: None,
+    };
+    // R13 (F-2026-12-02-01): the card names the keys this enclave actually bound — from the request IT processed.
+    // REQ-r19 B: built from the envelope by the one function `REPORT` uses, so the card `INIT` signs and the card a
+    // quote covers are the same bytes by construction.
+    let Some(card) = card_of(&env, &keys, &idpk) else { return refuse_code("KEY_DERIVATION") };
+    let Some(card_sig) = identity_sign(&secp, &env.identity_sk, &card.digest()) else {
+        return refuse_code("KEY_DERIVATION");
     };
     let sealed = match seal_or(&mut env, false) {
         Ok(s) => s,
@@ -811,18 +801,8 @@ fn report(input: &[u8]) -> Response {
     let Some(network) = network_from(env.network) else { return refuse(Reason::PolicyNetwork.into()) };
     let Some(keys) = derive_keys(&secp, network, &env.seed) else { return refuse_code("KEY_DERIVATION") };
     let Some(idpk) = identity_pk(&secp, &env.identity_sk) else { return refuse_code("KEY_DERIVATION") };
-    let card = proto::IdentityCard {
-        mrenclave: sgx::mrenclave(),
-        network: env.network,
-        xpub: keys.xpub,
-        fingerprint: keys.fingerprint,
-        identity_pk: idpk,
-        tier: tier_label(),
-        owner_pk: env.owner_pk,
-        recovery_pk: env.recovery_pk,
-        genesis: env.genesis.as_ref().map(card_genesis),
-        chain_birth: None,
-    };
+    // REQ-r19 B: the card `INIT` signed, rebuilt by the same function — never a card that lacks a field
+    let Some(card) = card_of(&env, &keys, &idpk) else { return refuse_code("KEY_DERIVATION") };
     let mut target = [0u8; quote::TARGET_INFO_LEN];
     target.copy_from_slice(&req.data[..quote::TARGET_INFO_LEN]);
     let mut nonce = [0u8; quote::NONCE_LEN];
@@ -1264,6 +1244,37 @@ fn test_init(input: &[u8]) -> Response {
     r
 }
 
+/// REQ-r19 B (issue #78): the identity card of the wallet in `env`. **The one place a card is built** — `INIT` signs
+/// what this returns and `REPORT` hashes what this returns into `report_data`; the test `the_card_has_one_builder`
+/// holds the count of `IdentityCard` literals in this file at one. Everything comes from the envelope (`keys` and
+/// `identity_pk` are derived from its seed and identity key by the caller, which needs them anyway):
+///
+/// - the chain's birth value is `genesis.chain.value` — written once, by `build_init`, and never again: every later
+///   seal moves the state's copy (`state.tpm.chain`), not this one, so it is the value the owner recorded at `INIT`
+///   for the whole life of the wallet;
+/// - K's public key is derived from the seed, as at `INIT`.
+///
+/// `None` only if K cannot be derived (the caller refuses): a wallet with a chain never gets a card without
+/// `chain_birth`.
+fn card_of(env: &Envelope, keys: &Keys, identity_pk: &[u8; 33]) -> Option<IdentityCard> {
+    let chain_birth = match env.genesis.as_ref().and_then(|g| g.chain.as_ref()) {
+        None => None,
+        Some(c) => Some((signer_core::tpm_chain::ChainKey::derive(&env.seed)?.public(), c.value)),
+    };
+    Some(IdentityCard {
+        mrenclave: sgx::mrenclave(),
+        network: env.network,
+        xpub: keys.xpub,
+        fingerprint: keys.fingerprint,
+        identity_pk: *identity_pk,
+        tier: tier_label(),
+        owner_pk: env.owner_pk,
+        recovery_pk: env.recovery_pk,
+        genesis: env.genesis.as_ref().map(card_genesis),
+        chain_birth,
+    })
+}
+
 /// R14: the card's copy of the genesis anchor — the identity and the birth counter.
 fn card_genesis(g: &signer_core::tpm_attest::TpmAnchor) -> (proto::GenesisId, u64) {
     (proto::GenesisId { ak_pk: g.ak_pk, nv_name: g.nv_name, chain: g.chain.as_ref().map(|c| c.handle) }, g.expected)
@@ -1334,6 +1345,29 @@ mod tests {
             .map(|i| &before[i..])
             .unwrap();
         assert!(header.starts_with("\nfn build_init("), "and it is in build_init");
+    }
+
+    /// REQ-r19 B (issue #78): the identity card is built in one place, `card_of`. A second literal of the type —
+    /// the way `REPORT` came to drop a field `INIT` had — fails this test before it can ship. Nor is the envelope's
+    /// birth anchor written anywhere after `build_init` took it: the card's birth value is that field.
+    #[test]
+    fn the_card_has_one_builder() {
+        let src = include_str!("ops.rs");
+        let literal = ["IdentityCard", " {"].concat();
+        let sites: Vec<usize> = src.match_indices(literal.as_str()).map(|(i, _)| i).collect();
+        assert_eq!(sites.len(), 1, "exactly one literal of the card");
+        let before = &src[..sites[0]];
+        let header = before.rfind("\nfn ").map(|i| &before[i..]).unwrap();
+        assert!(header.starts_with("\nfn card_of("), "and it is in card_of");
+        for write in
+            [["env.genesis", " ="].concat(), ["env.genesis", ".as_mut("].concat(), [".genesis", ".take("].concat()]
+        {
+            assert_eq!(
+                src.matches(write.as_str()).count(),
+                0,
+                "the envelope's birth anchor is never rewritten: {write}"
+            );
+        }
     }
 
     /// REQ-r12 §2.1: every op that seals a blob is classified in `OPS_ADVANCES`, exactly those, and `HEADERS`
