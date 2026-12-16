@@ -151,6 +151,34 @@ hashes; docs in the same change (THREAT-MODEL, DESIGN, POLICY, ENCLAVE, FAQ in b
 every owner step for a wallet on this network); a recorded run: a transfer signed under an installed mandate on
 the public testnet, and a refusal of the same transfer over the cap.
 
+## 10. Addendum (2026-12-16): the conditions of the DESIGN-PASS, taken
+
+`RESP-pq1-mldsa-p2mr-pilot-design-2026-12-16.md` is a CONDITIONAL DESIGN-PASS. Each condition is accepted and
+changes the design as follows.
+
+- **Q1.** The control path's encoding stays fixed-size in this round. Recorded as a known future protocol change:
+  the REQ that brings the first post-quantum control-path key treats the encoding as a versioned format change,
+  with the host drivers and the migration of sealed control-path objects in its scope.
+- **Q2.** The card carries, for this script type: the first public-key hash of each branch, the derivation path
+  template, and the KDF label with its version (`tee-signer/pq-wallet/v1`). The card's description says in words
+  that these witness the seed and bind no tree: classification rests on the enclave re-deriving the key at the
+  hinted index and comparing the root (§4). `recovery-verify` re-derives by the template and label read from the
+  card, and refuses a card whose template or label it does not know.
+- **Q3.** The threat model's label for this network's headers says: an adversary able to mine a private fork of a
+  young chain with one-minute blocks can feed the enclave a chain of its own making, and so move the enclave's
+  clock; the limits that depend on that clock are the per-window outflow, the reorg depth and freshness. And the
+  boundary: this acceptance holds for the test-network pilot only; real funds on this network require a stronger
+  freshness source than its header chain.
+- **Q4.** The library is chosen on the measured binary by the R19 method, with `unsafe` and allocation checked on
+  the object code and `cargo audit` on the pinned version. Signing is deterministic, and **the enclave verifies
+  each ML-DSA signature it made before releasing it**; a signature that does not verify is not returned and the
+  call refuses. New negative vector 12: a fault injected between signing and release (test build) yields a
+  refusal, not a signature. The boundary: hedged versus deterministic signing and fault countermeasures are
+  revisited before real funds.
+- **The measurements** (key generation per classified index; signing stack and time on T2) are made first in the
+  implementation. If they force a sealed cache of public-key hashes, work stops there and the cache comes back as
+  a design question with its own rule.
+
 ## Notes on the host side
 
 - The node's PSBT field numbers (`0x19`–`0x1B`) are that project's own; `rust-bitcoin` keeps them as unknown
