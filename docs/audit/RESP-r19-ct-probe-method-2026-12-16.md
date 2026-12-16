@@ -19,8 +19,9 @@ ProjectivePoint::mul (both copies)/to_affine, FieldElement::invert_unchecked, ec
    RFC 6979's HMAC-SHA256 processes the secret key, so it must be shown, not assumed. **OWED: the
    compress256 leaf CT row.** Composition is not closed until it exists.
 2. **`assume` at the two rejection branches** — ACCEPTED: reported before assumed, classification correct.
-   The 2⁻³² per-candidate rejection is the real P-256 number (order top word 0xFFFFFFFF00000001…), mandated
-   by the standard, present in fixed versions, accepted path branch-free. **CARVE-OUT:** `0x51d70` is a
+   The 2⁻³² per-candidate rejection is the real P-256 number (group order n, top word 0xFFFFFFFF00000000…;
+   the earlier 0xFFFFFFFF00000001 was the field prime p, not the order — co-author correction 2026-12-16),
+   mandated by the standard, present in fixed versions, accepted path branch-free. **CARVE-OUT:** `0x51d70` is a
    PANIC path on decoding the ACCEPTED candidate, not self-evidently the retry class. **OWED: confirm from
    disassembly it is dead for any valid in-range scalar (unreachable ⇒ no leak); if reachable on
    secret-dependent data, classify on its own.**
