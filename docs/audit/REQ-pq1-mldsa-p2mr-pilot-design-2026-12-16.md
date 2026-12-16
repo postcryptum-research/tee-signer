@@ -189,7 +189,10 @@ changes the design as follows.
   with `max_tip_lag ≥ window.blocks`; a token that is behind; a private fork with **valid** LWMA bits under a
   stale witness (the refusal fires on the witness although the headers verify); a fork that contains the
   witnessed block and runs `max_tip_lag + 1` past it; a fork that leaves the chain one block before the witnessed
-  one. This is a strengthening of the passed design; the auditor accepted it as such on 2026-12-16.
+  one. The mandatory witness is a strengthening of the passed design that the auditor accepted on 2026-12-16. The
+  rule `max_tip_lag < window.blocks`, the description of the witness as the code runs it (which supersedes the
+  "how far behind" wording of the answer's Q3) and the added vectors are proposed and not yet ruled on: he rules
+  on them when he grades this round.
 - **Q4.** The library is chosen on the measured binary by the R19 method, with `unsafe` and allocation checked on
   the object code and `cargo audit` on the pinned version. Signing is deterministic, and **the enclave verifies
   each ML-DSA signature it made before releasing it**; a signature that does not verify is not returned and the
