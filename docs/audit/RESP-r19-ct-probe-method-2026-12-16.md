@@ -74,3 +74,37 @@ Gate for the finished read: all five closed + the MUL claim scoped-with-source +
 new binary.
 
 — Session Auditor review
+
+## Correction 2026-12-16 — MUL source + scope (co-author review on PR #85, confirmed firsthand)
+My source/scope for the MUL-CT claim above was wrong; a decorrelated review (disassembly of the measured
+enclave.so 7b65cc02…) corrected it, and I confirmed the corrected version firsthand. Supersede the two
+"State it with source" sub-bullets above with:
+- **Source = Intel DOIT (Data Operand Independent Timing) instruction list + ISA guidance**, NOT the
+  optimization-manual latency tables (those give latencies and make NO operand-independence statement).
+  The DOIT list contains MUL (0xF6, 0xF7), IMUL, MULX and has NO DIV/IDIV — one source carries both halves
+  (the 14 flagged MULs are DOIT ⇒ CT; the absence of DIV on the secret paths is load-bearing because DIV is
+  not DOIT).
+- **Scope, split by tier (deploy/README.md):**
+  - **T1, pre-Ice-Lake:** guidance says developers "may assume that the instructions listed here operate as
+    if DOITM is enabled" — unconditional on T1.
+  - **T2, Ice Lake-SP:** DOITM is a mode (IA32_UARCH_MISC_CTL[DOITM]); the threat model does not trust the
+    OS to set it, but the SGX section takes the OS out — "while executing inside enclave mode, processors
+    that enumerate support for DOITM will enable [it] irrespective of the settings". CONDITION: the
+    processor must ENUMERATE DOITM (IA32_ARCH_CAPABILITIES[12]); "on certain processors a microcode update
+    may need to be loaded" first. So the T2 statement must say HOW the enumeration on the node was
+    established — not hold "for the entire Intel-SGX universe" unconditionally.
+- **The mul-CT assurance rests on the DOIT hardware guarantee, not the tool's flag.** The experimental
+  multiplication check does NOT flag every secret mul (polyval's soft multiply, secret input: 192/192 pass,
+  secure); its criterion is unread. Until the dev reads it in BINSEC's source, the 14 flags stand as
+  "flagged by an experimental check whose criterion is unread"; DOIT covers mul. Add polyval's bmul64 leaf
+  to the mul-check runs so its MULs sit beside the 14.
+- **div/idiv fuller statement:** they occur in 11 functions — roll_window, Window::new, judge (public
+  values), the runtime's relocate_enclave/free, and the SDK IPP cpDiv_BNU32 (3 CPU variants) — and NONE in
+  p256, ecdsa, sha2, aes, polyval, the chain key or the recovery code. Carry this, not a blanket "no div".
+
+**SIXTH owed item:** establish the DOITM enumeration on the T2 (Ice Lake-SP) node — read
+IA32_ARCH_CAPABILITIES[12] on the node and confirm the microcode level — before the read's T2 MUL claim
+stands. Gate for the finished read updated to: all six closed + the MUL claim via DOIT scoped T1/T2 with the
+T2 enumeration established + reproducible on old and new binary.
+
+— Session Auditor review
