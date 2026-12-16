@@ -166,15 +166,16 @@ changes the design as follows.
   card, and refuses a card whose template or label it does not know.
 - **Q3.** The threat model's label for this network's headers says: an adversary able to mine a private fork of a
   young chain with one-minute blocks can feed the enclave a chain of its own making, and so move the enclave's
-  clock; the limits that depend on that clock are the per-window outflow, the reorg depth and freshness. And the
-  boundary: this acceptance holds for the test-network pilot only; real funds on this network require a stronger
-  freshness source than its header chain.
+  clock; the limits that depend on that clock are the per-window outflow, the reorg depth and freshness. The
+  label is not left as the only answer: by the project's rule code is not deferred behind a later phase, so the
+  stronger freshness source is built in this round (issue #90) — a mandate for this network is invalid without
+  a required freshness witness. That is a strengthening of the passed design and goes to the auditor as such.
 - **Q4.** The library is chosen on the measured binary by the R19 method, with `unsafe` and allocation checked on
   the object code and `cargo audit` on the pinned version. Signing is deterministic, and **the enclave verifies
   each ML-DSA signature it made before releasing it**; a signature that does not verify is not returned and the
   call refuses. New negative vector 12: a fault injected between signing and release (test build) yields a
-  refusal, not a signature. The boundary: hedged versus deterministic signing and fault countermeasures are
-  revisited before real funds.
+  refusal, not a signature. Hedged versus deterministic signing is not left for a later phase either: it is decided
+  and built in this round (issue #89).
 - **The measurements** (key generation per classified index; signing stack and time on T2) are made first in the
   implementation. If they force a sealed cache of public-key hashes, work stops there and the cache comes back as
   a design question with its own rule.
