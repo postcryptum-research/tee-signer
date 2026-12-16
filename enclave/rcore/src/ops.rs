@@ -266,7 +266,7 @@ fn open_full_stale(sealed: &[u8]) -> Result<(Envelope, State), Response> {
 /// and every seal asserts the invariant against an internal drift (a copy bug at `INSTALL`, a later re-pin to
 /// another identity). A born-bound state without an anchor is the same drift. `ANCHOR_TPM_MISMATCH`.
 fn genesis_matches(env: &Envelope, state: &State) -> Result<(), Response> {
-    let Some(g) = env.genesis.as_ref() else { return Ok(()) };
+    let Some(g) = env.genesis() else { return Ok(()) };
     match state.tpm.as_ref() {
         Some(t) if t.identity_digest() == g.identity_digest() => Ok(()),
         _ => Err(refuse(Reason::AnchorTpmMismatch.into())),
@@ -337,7 +337,7 @@ fn genesis_at_init(
 
 /// R13 rule 1 / R14: the anchor identity a keys-only blob is armed under (zeros without a genesis anchor).
 fn genesis_id(env: &Envelope) -> [u8; 32] {
-    env.genesis.as_ref().map(|g| g.identity_digest()).unwrap_or([0; 32])
+    env.genesis().map(|g| g.identity_digest()).unwrap_or([0; 32])
 }
 
 /// A full blob for an op that changes state or signs (REQ-r9 §2): when the state is TPM-bound the
@@ -648,16 +648,7 @@ fn build_init(
         return refuse_code("RECOVERY_BLOB");
     };
     // from here the envelope owns the secrets (its Drop erases them on every return below)
-    let mut env = Envelope {
-        network: network as u8,
-        seed,
-        identity_sk,
-        owner_pk,
-        recovery_pk,
-        genesis,
-        state,
-        last_judged: None,
-    };
+    let mut env = Envelope::born(network as u8, seed, identity_sk, owner_pk, recovery_pk, genesis, state);
     // R13 (F-2026-12-02-01): the card names the keys this enclave actually bound — from the request IT processed.
     // REQ-r19 B: built from the envelope by the one function `REPORT` uses, so the card `INIT` signs and the card a
     // quote covers are the same bytes by construction.
@@ -697,10 +688,10 @@ fn install(input: &[u8]) -> Response {
     if env.state.is_some() {
         return refuse(Reason::PolicyPending.into()); // already installed: use APPLY_MESSAGE
     }
-    if let Err(r) = session_nonce_ready(env.genesis.as_ref().is_some_and(|g| g.chain.is_some())) {
+    if let Err(r) = session_nonce_ready(env.genesis().is_some_and(|g| g.chain.is_some())) {
         return r;
     }
-    match env.genesis.as_ref() {
+    match env.genesis() {
         // R14 (C-R13-4): a wallet born bound installs only on a live proof that the counter still stands where the
         // keys-only blob expects it (birth + 1) — once the lineage has written, the retained INIT blob is
         // STATE_STALE in any process; without a proof TPM_REQUIRED (on every build, RESP-r14 Q6). The verified proof
@@ -768,7 +759,7 @@ fn install(input: &[u8]) -> Response {
     };
     // R14: the state is born bound — the genesis identity, expecting the counter this INSTALL was proven at; the
     // seal below moves it to +1 as for every write (seal → persist → increment)
-    if let Some(g) = env.genesis.as_ref() {
+    if let Some(g) = env.genesis() {
         let Some(want) = g.expected.checked_add(1) else { return refuse(Reason::Overflow.into()) };
         state.tpm = Some(signer_core::tpm_attest::TpmAnchor { expected: want, ..g.clone() });
     }
@@ -852,10 +843,10 @@ fn status(input: &[u8]) -> Response {
             boot_challenge: session::challenge(),
             auto_arm: cfg!(feature = "auto-arm"),
             // R14: a keys-only blob born bound expects birth + 1 (what INSTALL will be proven at)
-            tpm_bound: env.genesis.is_some(),
-            tpm_expected: env.genesis.as_ref().map(|g| g.expected.saturating_add(1)).unwrap_or(0),
+            tpm_bound: env.genesis().is_some(),
+            tpm_expected: env.genesis().map(|g| g.expected.saturating_add(1)).unwrap_or(0),
             tpm_last_fresh: session::tpm_last_fresh(),
-            tpm_chain: env.genesis.as_ref().and_then(|g| g.chain.as_ref()).map(|c| (c.handle, c.value)),
+            tpm_chain: env.genesis().and_then(|g| g.chain.as_ref()).map(|c| (c.handle, c.value)),
             ops: 0,
             policy_digest: [0; 32],
             owner_pk: env.owner_pk,
@@ -1257,7 +1248,7 @@ fn test_init(input: &[u8]) -> Response {
 /// `None` only if K cannot be derived (the caller refuses): a wallet with a chain never gets a card without
 /// `chain_birth`.
 fn card_of(env: &Envelope, keys: &Keys, identity_pk: &[u8; 33]) -> Option<IdentityCard> {
-    let chain_birth = match env.genesis.as_ref().and_then(|g| g.chain.as_ref()) {
+    let chain_birth = match env.genesis().and_then(|g| g.chain.as_ref()) {
         None => None,
         Some(c) => Some((signer_core::tpm_chain::ChainKey::derive(&env.seed)?.public(), c.value)),
     };
@@ -1270,7 +1261,7 @@ fn card_of(env: &Envelope, keys: &Keys, identity_pk: &[u8; 33]) -> Option<Identi
         tier: tier_label(),
         owner_pk: env.owner_pk,
         recovery_pk: env.recovery_pk,
-        genesis: env.genesis.as_ref().map(card_genesis),
+        genesis: env.genesis().map(card_genesis),
         chain_birth,
     })
 }
@@ -1349,7 +1340,8 @@ mod tests {
 
     /// REQ-r19 B (issue #78): the identity card is built in one place, `card_of`. A second literal of the type —
     /// the way `REPORT` came to drop a field `INIT` had — fails this test before it can ship. Nor is the envelope's
-    /// birth anchor written anywhere after `build_init` took it: the card's birth value is that field.
+    /// birth anchor written anywhere after `build_init` took it: the card's birth value is that field,
+    /// which is private to `envelope.rs` (its own test holds the rest).
     #[test]
     fn the_card_has_one_builder() {
         let src = include_str!("ops.rs");
@@ -1359,15 +1351,8 @@ mod tests {
         let before = &src[..sites[0]];
         let header = before.rfind("\nfn ").map(|i| &before[i..]).unwrap();
         assert!(header.starts_with("\nfn card_of("), "and it is in card_of");
-        for write in
-            [["env.genesis", " ="].concat(), ["env.genesis", ".as_mut("].concat(), [".genesis", ".take("].concat()]
-        {
-            assert_eq!(
-                src.matches(write.as_str()).count(),
-                0,
-                "the envelope's birth anchor is never rewritten: {write}"
-            );
-        }
+        // the birth value the card reads is `Envelope`'s private field: this file cannot name it, so it cannot write
+        // it — the compiler holds that, and `envelope::tests::nothing_rewrites_the_birth_anchor` holds the module
     }
 
     /// REQ-r12 §2.1: every op that seals a blob is classified in `OPS_ADVANCES`, exactly those, and `HEADERS`
