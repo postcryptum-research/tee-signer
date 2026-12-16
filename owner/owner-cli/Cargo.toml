@@ -37,7 +37,7 @@ tss-esapi = { version = "7", features = ["generate-bindings"] }   # only to list
 yubikey = "0.9.0-rc.0"
 x509-cert = "0.3"
 der = { version = "0.8", features = ["oid"] }
-rsa = { version = "0.9", features = ["sha2"] }
+rsa = { version = "0.9", features = ["sha2"] } # its PKCS#1 verifiers take the hash types of ITS digest generation: rsa::sha2::*, not this crate's sha2 0.11
 base64 = "0.22"
 dcap-qvl = { version = "=0.7.1", features = ["report"] }
 tokio = { version = "1", features = ["rt", "macros"] }

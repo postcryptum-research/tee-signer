@@ -26,7 +26,7 @@
 use anyhow::{anyhow, bail, Result};
 use der::{Decode, Encode};
 use rsa::signature::Verifier;
-use sha2::{Digest, Sha256, Sha384, Sha512};
+use sha2::{Digest, Sha256};
 use x509_cert::Certificate;
 
 /// The SHA-256 of the DER of the Azure vTPM root the tool pins: "Azure Virtual TPM Root Certificate Authority 2023"
@@ -304,7 +304,7 @@ pub fn verify(
     if ev.sig_alg != ALG_RSASSA {
         bail!("AK_CERTIFY_SIG: signature scheme 0x{:04x}; this build verifies RSASSA (PKCS#1 v1.5) only", ev.sig_alg);
     }
-    let vk = rsa::pkcs1v15::VerifyingKey::<Sha256>::new(cert_key);
+    let vk = rsa::pkcs1v15::VerifyingKey::<rsa::sha2::Sha256>::new(cert_key);
     let sig =
         rsa::pkcs1v15::Signature::try_from(ev.sig.as_slice()).map_err(|_| anyhow!("AK_CERTIFY_SIG: malformed"))?;
     vk.verify(&ev.attest, &sig)
@@ -416,9 +416,9 @@ fn verify_signature(cert: &Certificate, issuer: &Certificate) -> Result<()> {
     let sig = cert.signature().as_bytes().ok_or_else(|| anyhow!("AK_CERT_CHAIN: {subject}: signature bits"))?;
     let sig = rsa::pkcs1v15::Signature::try_from(sig).map_err(|_| anyhow!("AK_CERT_CHAIN: {subject}: signature"))?;
     let ok = match outer.as_str() {
-        OID_SHA256_WITH_RSA => rsa::pkcs1v15::VerifyingKey::<Sha256>::new(pk).verify(&tbs, &sig).is_ok(),
-        OID_SHA384_WITH_RSA => rsa::pkcs1v15::VerifyingKey::<Sha384>::new(pk).verify(&tbs, &sig).is_ok(),
-        OID_SHA512_WITH_RSA => rsa::pkcs1v15::VerifyingKey::<Sha512>::new(pk).verify(&tbs, &sig).is_ok(),
+        OID_SHA256_WITH_RSA => rsa::pkcs1v15::VerifyingKey::<rsa::sha2::Sha256>::new(pk).verify(&tbs, &sig).is_ok(),
+        OID_SHA384_WITH_RSA => rsa::pkcs1v15::VerifyingKey::<rsa::sha2::Sha384>::new(pk).verify(&tbs, &sig).is_ok(),
+        OID_SHA512_WITH_RSA => rsa::pkcs1v15::VerifyingKey::<rsa::sha2::Sha512>::new(pk).verify(&tbs, &sig).is_ok(),
         other => bail!("AK_CERT_CHAIN: {subject}: signature algorithm {other} is not RSA PKCS#1 v1.5 with SHA-2"),
     };
     if !ok {
@@ -572,7 +572,7 @@ mod tests {
             spki.as_bytes(),
             &ext,
         ]);
-        let sig = rsa::pkcs1v15::SigningKey::<Sha256>::new(signer.clone()).sign(&tbs).to_vec();
+        let sig = rsa::pkcs1v15::SigningKey::<rsa::sha2::Sha256>::new(signer.clone()).sign(&tbs).to_vec();
         let mut bits = vec![0];
         bits.extend_from_slice(&sig);
         seq(&[&tbs, &alg, &tlv(0x03, &bits)])
@@ -648,7 +648,7 @@ mod tests {
         let our_public = ecc_public(&our_pk);
         let (_, our_name) = parse_public(&our_public).unwrap();
         let att = attest(&[0x11; 32], &our_name);
-        let sig = rsa::pkcs1v15::SigningKey::<Sha256>::new(k[2].clone()).sign(&att).to_vec();
+        let sig = rsa::pkcs1v15::SigningKey::<rsa::sha2::Sha256>::new(k[2].clone()).sign(&att).to_vec();
         let root_sha = hex::encode(Sha256::digest(&root));
         Fx {
             ev: Evidence {
@@ -706,13 +706,13 @@ mod tests {
         refused(&f, "AK_CERT_KEY");
         // a signature by another key
         let mut f = fixture();
-        f.ev.sig = rsa::pkcs1v15::SigningKey::<Sha256>::new(k[1].clone()).sign(&f.ev.attest).to_vec();
+        f.ev.sig = rsa::pkcs1v15::SigningKey::<rsa::sha2::Sha256>::new(k[1].clone()).sign(&f.ev.attest).to_vec();
         refused(&f, "AK_CERTIFY_SIG");
         // another nonce (re-signed, so only the nonce check can refuse)
         let mut f = fixture();
         let (_, our_name) = parse_public(&f.ev.our_ak_public).unwrap();
         f.ev.attest = attest(&[0x12; 32], &our_name);
-        f.ev.sig = rsa::pkcs1v15::SigningKey::<Sha256>::new(k[2].clone()).sign(&f.ev.attest).to_vec();
+        f.ev.sig = rsa::pkcs1v15::SigningKey::<rsa::sha2::Sha256>::new(k[2].clone()).sign(&f.ev.attest).to_vec();
         refused(&f, "AK_CERTIFY_NONCE");
         // the Name of another AK certified
         let mut f = fixture();
@@ -720,7 +720,7 @@ mod tests {
         other[64] ^= 1;
         let (_, other_name) = parse_public(&ecc_public(&other)).unwrap();
         f.ev.attest = attest(&[0x11; 32], &other_name);
-        f.ev.sig = rsa::pkcs1v15::SigningKey::<Sha256>::new(k[2].clone()).sign(&f.ev.attest).to_vec();
+        f.ev.sig = rsa::pkcs1v15::SigningKey::<rsa::sha2::Sha256>::new(k[2].clone()).sign(&f.ev.attest).to_vec();
         refused(&f, "AK_CERTIFY_NAME");
         // our public area naming another point than the pinned ak_pk
         let mut f = fixture();
@@ -729,7 +729,7 @@ mod tests {
         // a truncated attest (re-signed)
         let mut f = fixture();
         f.ev.attest.pop();
-        f.ev.sig = rsa::pkcs1v15::SigningKey::<Sha256>::new(k[2].clone()).sign(&f.ev.attest).to_vec();
+        f.ev.sig = rsa::pkcs1v15::SigningKey::<rsa::sha2::Sha256>::new(k[2].clone()).sign(&f.ev.attest).to_vec();
         refused(&f, "AK_CERTIFY_PARSE");
         // a public area whose nameAlg is not SHA-256
         let mut f = fixture();
@@ -751,7 +751,7 @@ mod tests {
             f.ev.our_ak_public = ecc_public_with(&f.our_pk, attributes);
             let (_, name) = parse_public(&f.ev.our_ak_public).unwrap();
             f.ev.attest = attest(&[0x11; 32], &name);
-            f.ev.sig = rsa::pkcs1v15::SigningKey::<Sha256>::new(k[2].clone()).sign(&f.ev.attest).to_vec();
+            f.ev.sig = rsa::pkcs1v15::SigningKey::<rsa::sha2::Sha256>::new(k[2].clone()).sign(&f.ev.attest).to_vec();
             f
         };
         // what tpm-setup creates (with userWithAuth and noDA): accepted
@@ -774,7 +774,7 @@ mod tests {
         f.ev.our_ak_public[15] = 0x0c;
         let (_, name) = parse_public(&f.ev.our_ak_public).unwrap();
         f.ev.attest = attest(&[0x11; 32], &name);
-        f.ev.sig = rsa::pkcs1v15::SigningKey::<Sha256>::new(k[2].clone()).sign(&f.ev.attest).to_vec();
+        f.ev.sig = rsa::pkcs1v15::SigningKey::<rsa::sha2::Sha256>::new(k[2].clone()).sign(&f.ev.attest).to_vec();
         refused(&f, "AK_ATTRIBUTES");
     }
 

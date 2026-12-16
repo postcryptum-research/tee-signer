@@ -220,7 +220,7 @@ fn verify_signature(cert: &Certificate, issuer: &Certificate) -> Result<()> {
             issuer.tbs_certificate().subject()
         );
     }
-    let vk = rsa::pkcs1v15::VerifyingKey::<Sha256>::new(pk);
+    let vk = rsa::pkcs1v15::VerifyingKey::<rsa::sha2::Sha256>::new(pk);
     let sig = rsa::pkcs1v15::Signature::try_from(sig).map_err(|e| anyhow!("{subject}: signature: {e}"))?;
     vk.verify(&tbs, &sig).map_err(|_| {
         anyhow!("REFUSED: {subject}: signature does not verify under {}", issuer.tbs_certificate().subject())
@@ -404,7 +404,7 @@ mod tests {
                 spki.as_bytes(),
                 &basic_constraints(s.ca),
             ]);
-            let sk = rsa::pkcs1v15::SigningKey::<Sha256>::new(s.signer.clone());
+            let sk = rsa::pkcs1v15::SigningKey::<rsa::sha2::Sha256>::new(s.signer.clone());
             let sig = sk.sign(&tbs).to_vec();
             let mut bits = vec![0x00];
             bits.extend_from_slice(&sig);
