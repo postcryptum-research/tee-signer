@@ -3658,12 +3658,18 @@ fn attest(
     Ok(())
 }
 
-/// Step 5 of the verifier (issue #78): is the card that came with the quote the card of the record? Byte-equal, or —
-/// for a wallet born with a chain — equal to the record's card with the chain's birth left out: the enclave's REPORT
-/// rebuilds the card from the sealed state, which does not hold the birth value, so the quote covers every field but
-/// that one. The birth is not lost by it: the quote binds the identity key to the measurement, and the caller verifies
-/// that key's signature of INIT over the record's card, the birth included. Nothing else may differ, and a quoted card
-/// that names a birth the record does not is refused. Returns the record's card, the one the signature is over.
+/// The one measurement whose `REPORT` returns the card of a chain-born wallet without the chain's birth (issue #78):
+/// the R18 build, deployed 2026-12-15. Every later build returns the card `INIT` signed (REQ-r19 B).
+const MRENCLAVE_WITH_THE_SHORT_REPORT_CARD: &str = "7aab5535e4b64ff74d03f2e88dd0119e9e575a1ac947aedc8070d364ad2363a9";
+
+/// Step 5 of the verifier (issue #78): is the card that came with the quote the card of the record? **Byte-equal** —
+/// the only accepted form for every build from REQ-r19 on, whose `REPORT` builds the card with the function `INIT`
+/// uses. One exception, held to one measurement by value ([`MRENCLAVE_WITH_THE_SHORT_REPORT_CARD`]): that build's
+/// `REPORT` left the chain's birth out of the card, so for a wallet born with a chain under it the quoted card is the
+/// record's card without that field. The birth is not lost by it: the quote binds the identity key to the
+/// measurement, and the caller verifies that key's signature of INIT over the record's card, the birth included.
+/// Nothing else may differ, and a quoted card that names a birth the record does not is refused. Returns the record's
+/// card, the one the signature is over. The exception goes when no wallet of that measurement is left.
 fn quoted_card_is_the_records(rec_card: &[u8], quoted: &[u8]) -> Result<IdentityCard> {
     let refuse =
         || anyhow!("step 5 refused: the enclave's card differs from the wallet record's (xpub/identity/tier changed?)");
@@ -3671,6 +3677,9 @@ fn quoted_card_is_the_records(rec_card: &[u8], quoted: &[u8]) -> Result<Identity
         IdentityCard::decode(rec_card).map_err(|_| anyhow!("step 5 refused: the record's card does not decode"))?;
     if rec_card == quoted {
         return Ok(rec);
+    }
+    if hex::encode(rec.mrenclave) != MRENCLAVE_WITH_THE_SHORT_REPORT_CARD {
+        return Err(refuse()); // any other build: byte equality or nothing
     }
     let Some(birth) = rec.chain_birth.take() else { return Err(refuse()) };
     if rec.genesis.as_ref().is_none_or(|(g, _)| g.chain.is_none()) || rec.encode() != quoted {
@@ -4693,7 +4702,8 @@ mod reaudit_r13 {
     }
 
     /// Issue #78: the card that comes with a quote of a wallet born with a chain is INIT's card without the chain's
-    /// birth (the enclave's REPORT, as built in R18). The verifier takes exactly that difference and no other.
+    /// birth (the enclave's REPORT, as built in R18). The verifier takes exactly that difference and no other, and
+    /// only under that build's measurement.
     #[test]
     fn the_quoted_card_of_a_chain_born_wallet_lacks_only_the_birth() {
         let ak = [0x04; 65];
@@ -4702,8 +4712,9 @@ mod reaudit_r13 {
         nv[1] = 0x0b;
         let mut k_pk = [0x37u8; 65];
         k_pk[0] = 0x04;
-        let card = |chain: Option<u32>, birth: bool| IdentityCard {
-            mrenclave: [7; 32],
+        let r18: [u8; 32] = hex::decode(MRENCLAVE_WITH_THE_SHORT_REPORT_CARD).unwrap().try_into().unwrap();
+        let card_of = |mrenclave: [u8; 32], chain: Option<u32>, birth: bool| IdentityCard {
+            mrenclave,
             network: 3,
             xpub: [9; 78],
             fingerprint: [1, 2, 3, 4],
@@ -4714,6 +4725,18 @@ mod reaudit_r13 {
             genesis: Some((signer_core::proto::GenesisId { ak_pk: ak, nv_name: nv, chain }, 2000)),
             chain_birth: birth.then_some((k_pk, [0x11; 32])),
         };
+        // REQ-r19 B4: the short card is the R18 build's alone. Under any other measurement — one bit away, or the
+        // next build — the same pair of cards is refused: byte equality or nothing.
+        for other in [[7u8; 32], {
+            let mut m = r18;
+            m[31] ^= 1;
+            m
+        }] {
+            let (full, short) = (card_of(other, Some(0x0180_0201), true), card_of(other, Some(0x0180_0201), false));
+            assert!(quoted_card_is_the_records(&full.encode(), &short.encode()).is_err(), "another measurement");
+            assert_eq!(quoted_card_is_the_records(&full.encode(), &full.encode()).unwrap(), full);
+        }
+        let card = |chain: Option<u32>, birth: bool| card_of(r18, chain, birth);
         let init = card(Some(0x0180_0201), true).encode();
         let quoted = card(Some(0x0180_0201), false).encode();
         assert_eq!(init.len().checked_sub(quoted.len()), Some(97), "the birth is 65 + 32 bytes");
