@@ -1604,8 +1604,6 @@ async fn h_health(AxState(s): AxState<Shared>) -> (StatusCode, String) {
 
 // ---------------------------------------------------------------- main
 
-// One runtime thread: every ecall comes from the same OS thread, the mutex serializes them, and
-// the enclave's single unbound TCS is never contended.
 /// A fresh P-256 signing key from the system's random source: 32 random bytes, taken again in the (2⁻³²) case
 /// that they are not a valid scalar. Written out here because `p256` 0.14 draws keys through a `rand_core`
 /// generation that this crate's `rand` does not implement; the bytes are the same either way.
@@ -1620,6 +1618,8 @@ fn random_p256_key() -> p256::ecdsa::SigningKey {
     }
 }
 
+// One runtime thread: every ecall comes from the same OS thread, the mutex serializes them, and
+// the enclave's single unbound TCS is never contended.
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()

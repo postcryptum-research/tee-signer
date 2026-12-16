@@ -197,6 +197,21 @@ mod tests {
         ] {
             assert_eq!(src.matches(w).count(), 0, "{w}");
         }
+        // whatever the binding is called, and whoever holds the envelope: no assignment through any name, no
+        // function that takes an envelope mutably, and exactly two places that build one (`born`, `decode`) — so a
+        // by-value rebuild with another anchor is a third literal (the co-author's review of #87)
+        assert_eq!(src.matches([".genesis", " = "].concat().as_str()).count(), 0, "an assignment through any name");
+        assert_eq!(
+            src.matches(["&mut", " Envelope"].concat().as_str()).count(),
+            0,
+            "a function with the envelope mutably"
+        );
+        assert_eq!(
+            src.matches(["Envelope {", " network"].concat().as_str()).count(),
+            2,
+            "two literals: born and decode"
+        );
+        assert_eq!(src.matches(["..", "self"].concat().as_str()).count(), 0, "no rebuild from self");
         // every mention of the field: its declaration, the two constructors' shorthand, and reads
         let reads = src.matches("self.genesis.as_ref()").count();
         assert_eq!(reads, 2, "encode and genesis()");
