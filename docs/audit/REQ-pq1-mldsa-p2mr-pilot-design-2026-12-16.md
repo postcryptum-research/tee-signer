@@ -23,9 +23,10 @@ applies to it unchanged, and only the key, the output type and the header rule a
 
 ## 1. The network, as read in its node's source
 
-Source: `btq-ag/btq-core`, tag `v0.6.0-testnet`, commit `2728500…` (read 2026-12-08 and 2026-12-16; nothing built or
+Source: `btq-ag/btq-core`, tag `v0.6.0-testnet`, commit
+`272850073dd2d11c9399a4ba36657c340e98e6a4` (read 2026-12-08 and 2026-12-16; nothing built or
 run from it). Our own evidence: a spend signed by a stock Rust crate confirmed on the public testnet on 2026-12-08
-(`8481ef3d…6a7a`, block 17276), and our sighash equal to the node's on a confirmed transaction.
+(`8481ef3d813f3417c8be571243c38adaca64d874514587b4e4f87f1aa77b6a7a`, block 17276), and our sighash equal to the node's on a confirmed transaction.
 
 | Fact | Value | Where |
 |---|---|---|
@@ -36,7 +37,7 @@ run from it). Our own evidence: a spend signed by a stock Rust crate confirmed o
 | Header | 80 bytes, double SHA-256, MTP over 11; future-time limit 15 min | `block.h:25`, `chain.h:24, 287` |
 | Difficulty | LWMA-1 from height 1: window N = 144, spacing T = 60 s, solve times clamped to ±6T, heights ≤ 144 at the limit | `pow.cpp:62–121`, `params.h:152` |
 | Weight | `15 × base + total` (scale factor **16**), block limit 8,000,000; vsize = ⌈weight/16⌉ | `consensus.h:15, 21`, `validation.h:150` |
-| Identity | genesis `000000e99ba1…8ee2`, HRP `tbtq`, tpub/tprv version bytes | `chainparams.cpp:232–262` |
+| Identity | genesis `000000e99ba14ab7b5feb7f2f290931e22472a69714c7081a2c6fe82b0d48ee2`, HRP `tbtq`, tpub/tprv version bytes | `chainparams.cpp:232–262` |
 
 Two things the node changed after the tag (2026-12-07, on `master`), which the design must not depend on either way:
 sigop limits whose activation on this testnet is "never", and the wallet's key derivation (§3).
@@ -122,7 +123,8 @@ must the control-path encoding change in the same measurement as the first post-
 - **Constant time.** The R19 method on the measured binary: every function of the module found by crate name,
   secret inputs, a control that must fail; rejection sampling classified the way the nonce rejection loop was for
   P-256 (the rejected candidate is discarded, the branch reveals nothing about the accepted one — to be argued,
-  not assumed). `tools/ct-check` gains the crate in its list.
+  not assumed). The check's script (`tools/ct-check`, a deliverable of R19 that
+  is not in the tree yet) gains the crate in its list.
 - **Stack and time.** ML-DSA-87 signing needs tens of kB of stack; the enclave's stack and heap sizes are in the
   signed config and therefore in the measurement. Measured before the pass.
 
@@ -133,7 +135,9 @@ must the control-path encoding change in the same measurement as the first post-
 5. an annex present; 6. a key or signature field one byte short or long; 7. the fee cap under an inflated foreign
 witness; 8. a mandate naming this script type on a Bitcoin network, and the reverse; 9. `PQ_KEY` past the bound;
 10. a header with the right hash and the wrong LWMA bits, and a batch that leaves the 145-header window;
-11. a P2WPKH input offered on this network. Each ships with the fault it was seen to catch (the check removed
+11. a P2WPKH input offered on this network; 13. a PSBT carrying the node's fields `0x19`, `0x1A` and `0x1B` is
+read back from the `unknown` map byte for byte (BIP-373 assigns `0x1a` and `0x1b` to MuSig2 input fields: a later
+`bitcoin` release that implements it must fail this vector, not reach the classifier). Each ships with the fault it was seen to catch (the check removed
 once, the test failing).
 
 ## 8. What is claimed, by tier
@@ -145,7 +149,8 @@ once, the test failing).
 
 ## 9. Deliverables for the IMPL review
 
-Frozen vectors (key derivation, address, sighash, signature bytes against the node's verifier); the header
+The `bitcoin` crate's exact version is part of the pilot's pin (vector 13 holds its reading of the node's PSBT
+fields). Frozen vectors (key derivation, address, sighash, signature bytes against the node's verifier); the header
 differential; the negative vectors; the object-code check; stack/time measurements on T2; crate list with lock
 hashes; docs in the same change (THREAT-MODEL, DESIGN, POLICY, ENCLAVE, FAQ in both languages, deploy README:
 every owner step for a wallet on this network); a recorded run: a transfer signed under an installed mandate on
@@ -169,7 +174,22 @@ changes the design as follows.
   clock; the limits that depend on that clock are the per-window outflow, the reorg depth and freshness. The
   label is not left as the only answer: by the project's rule code is not deferred behind a later phase, so the
   stronger freshness source is built in this round (issue #90) — a mandate for this network is invalid without
-  a required freshness witness. That is a strengthening of the passed design and goes to the auditor as such.
+  a required freshness witness. What the witness gives, read in the judge as it runs today (`core/src/judge.rs`,
+  the freshness block), and what the label must therefore say:
+  - it **pins the chain**: the witnessed block must be on the enclave's own chain, so a fork that leaves the
+    honest chain before the witnessed block cannot be judged on;
+  - it **bounds how far ahead the enclave may run**: at most `max_tip_lag` blocks past the witnessed tip, which
+    is the bound on the attack above; an enclave behind the witness is refused outright;
+  - the proof of work is no stronger for it. On this network the clock is as good as **the witness's node's view
+    of the chain plus `max_tip_lag`**: the trust moves to the witness's node, and the threat model names it.
+  - `max_tip_lag` and the window both count blocks. A mandate for this network is invalid unless
+    `max_tip_lag < window.blocks`, so a fork running ahead crosses at most one window boundary and opens at most
+    one window's budget early; the label states that bound.
+  Refusal vectors (each failing when its own guard is removed): a mandate for this network without a witness; one
+  with `max_tip_lag ≥ window.blocks`; a token that is behind; a private fork with **valid** LWMA bits under a
+  stale witness (the refusal fires on the witness although the headers verify); a fork that contains the
+  witnessed block and runs `max_tip_lag + 1` past it; a fork that leaves the chain one block before the witnessed
+  one. This is a strengthening of the passed design; the auditor accepted it as such on 2026-12-16.
 - **Q4.** The library is chosen on the measured binary by the R19 method, with `unsafe` and allocation checked on
   the object code and `cargo audit` on the pinned version. Signing is deterministic, and **the enclave verifies
   each ML-DSA signature it made before releasing it**; a signature that does not verify is not returned and the
