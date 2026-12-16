@@ -322,6 +322,77 @@ mod tests {
         assert!(crate::update::verify_p256(&a.public(), &crate::sha256(&m), &x.sig));
     }
 
+    /// REQ-r19 A3: the curve stack changes, K's bytes do not. The constants below were produced by the stack of
+    /// measurement 7aab5535… (p256 0.13.2 over crypto-bigint 0.5.5, sha2 0.10.9, hkdf 0.12.4) and are never
+    /// regenerated: a wallet's chain index carries `PolicySigned(K)` in its Name, so a K that moved by one bit
+    /// would lock every chain-born wallet out of its own index, and RFC 6979 makes the signature a function of
+    /// the key and the message alone.
+    #[test]
+    fn the_curve_stack_change_moves_no_byte_of_k() {
+        const FROZEN: [(u8, &str, &str, &str); 3] = [
+            (
+                0x07,
+                concat!(
+                    "04586951673ba2f8fbc28502c5d2df637c082253e5c2e28448d54252e72ef847b2c1936e129b018df583c740977b8b1b",
+                    "02ff41f3542e3f9daf9d55bad21cd00532",
+                ),
+                concat!(
+                    "429395d89556ae288d58fd82ad751723c8d5c9bebeeda9040f3899588e8e364ed94f69e530b365b363ae96aed3d422fd",
+                    "05600a5a0044afca2bb8713dd83bf140",
+                ),
+                concat!(
+                    "8d2bcc0d0fdb6f293d63b92595366168067096a940e0e3f152d2483f7ff11386601d11de1551a15c13df03e36a6f95a1",
+                    "f2e49b9350a6d2af11390c8dc9c6b349",
+                ),
+            ),
+            (
+                0x42,
+                concat!(
+                    "04759303ff062e76ddd779d162607852e1856f6bedd3de5b5a4564547cd173466bcd0c4fda57830a68d26d20f66d57c5",
+                    "0418d21317486b838c81ddc52a3e3cc3a8",
+                ),
+                concat!(
+                    "70627741e680b71ec963f02df19b126bbde7cb8c19b7b93e94f5c14b3c6e74a3d2f0b427f8987b81f0f764b416cf4eb5",
+                    "345f694f834d2fd44c3b5d4876a1616a",
+                ),
+                concat!(
+                    "b527cb836ebfa07e6fb8fe0cee5f73084ad0ca78e3b52ab2faacfc137b13a1a3052743a072cd7b2339b42b79a4b42479",
+                    "dbbd2c678ec64c5d41bc89c66e307188",
+                ),
+            ),
+            (
+                0xfe,
+                concat!(
+                    "047a49c560e6cb002b8b43d639c528b95022a2be37bd8f630168311cda2047c5d3a1434f1f8b9a4ceeedca2266d18b2e",
+                    "34281f7f8d660519affdfbd438548bed61",
+                ),
+                concat!(
+                    "954854415ce346cd4de2a77db64c063f7d316100f34dffb7acd8a73f4c4b56bd313687d485565af5c237b8d354236c92",
+                    "145e126305acb9dd7c8675bf9ddb2737",
+                ),
+                concat!(
+                    "ab77a4ac5584cd9c8589491b6959db8a945d7028af06ba0bf42daeea8e4e55b7586a94e5fe60a19c591fba13c8ea10eb",
+                    "9bd43146baed5b8124ba574c1096aaa2",
+                ),
+            ),
+        ];
+        let (nonce, v, r) = ([0x11u8; 32], [0x22u8; 32], [0x33u8; 32]);
+        use alloc::string::{String, ToString};
+        use alloc::vec::Vec;
+        let got: Vec<(u8, String, String, String)> = FROZEN
+            .iter()
+            .map(|(byte, ..)| {
+                let k = ChainKey::derive(&[*byte; 64]).unwrap();
+                let first = authorise_first_extend_at_init(&k, 0x0180_0201, &nonce, &r).unwrap();
+                let next = authorise_extend(&k, 0x0180_0201, &nonce, &v, &r).unwrap();
+                (*byte, hex::encode(k.public()), hex::encode(first.sig), hex::encode(next.sig))
+            })
+            .collect();
+        let frozen: Vec<(u8, String, String, String)> =
+            FROZEN.iter().map(|(b, p, f, n)| (*b, p.to_string(), f.to_string(), n.to_string())).collect();
+        assert_eq!(got, frozen, "(seed byte, K's public key, the first extend's signature, an extend's signature)");
+    }
+
     #[test]
     fn the_first_extend_is_signed_over_the_unwritten_name() {
         let k = ChainKey::derive(&[9; 64]).unwrap();
