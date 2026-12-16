@@ -296,15 +296,17 @@ byte-for-byte. Enclave `.so` 411 KB with the whole closure; `sgx_sign` required 
 Crate closure inside the enclave (each a provenance line, each a REQ to change):
 `bitcoin` (no-std), `secp256k1` + `secp256k1-sys` (C, built by `cc` with
 `USE_EXTERNAL_DEFAULT_CALLBACKS`, no libc I/O, links clean under `--no-undefined`), `sha2`
-(**`force-soft`**), `hmac`, `pbkdf2` (BIP39), `p256` (owner and witness signature verify),
-`aes-gcm` + `hkdf` (recovery blob). Host-side `base64` is **not** in the enclave: the PSBT crosses
+(**software backend**), `hmac`, `pbkdf2` (BIP39), `p256` (owner and witness signature verify, the
+chain index's key, the recovery blob's ECDH) over an exactly pinned `crypto-bigint`, `aes-gcm` +
+`hkdf` (recovery blob). The full list with versions and lock hashes is `core/PROVENANCE.md`. Host-side `base64` is **not** in the enclave: the PSBT crosses
 the ecall as bytes; `signerd` decodes text forms.
 
 Build rules the lab paid for (all enforced by the Makefile, each with a check; the auditor made
 1, 3, 4 and 9–11 **hard build gates**, C-R10a–d):
 1. **No runtime CPU detection inside the enclave.** `cpuid` is `#UD` in an enclave; `sha2`'s
    `cpufeatures` path crashed the first run (`0x1006`). Every hash/crypto crate is built with its
-   software path (`force-soft`) **and the build asserts `objdump -d enclave.so | grep -c cpuid`
+   software path (compiler flags in the build's `RUSTFLAGS`: `aes_force_soft`, `polyval_force_soft`,
+   `sha2_backend="soft"`; the enclave crate refuses to compile without the last) **and the build asserts `objdump -d enclave.so | grep -c cpuid`
    is 0** — the assertion, not the feature flag, is the gate, because a transitive dependency can
    reintroduce a runtime probe.
    (trust-bridge reached the same rule from the other side: its Teaclave patch 2 replaces
