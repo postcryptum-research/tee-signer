@@ -68,7 +68,7 @@ impl ChainKey {
     /// the Names.
     pub fn public(&self) -> [u8; 65] {
         let mut pk = [0u8; 65];
-        pk.copy_from_slice(self.0.verifying_key().to_encoded_point(false).as_bytes());
+        pk.copy_from_slice(self.0.verifying_key().to_sec1_point(false).as_bytes());
         pk
     }
 
@@ -425,7 +425,7 @@ mod tests {
         use p256::ecdsa::signature::hazmat::PrehashSigner;
         let ak = p256::ecdsa::SigningKey::from_slice(&[0x21; 32]).unwrap();
         let mut ak_pk = [0u8; 65];
-        ak_pk.copy_from_slice(ak.verifying_key().to_encoded_point(false).as_bytes());
+        ak_pk.copy_from_slice(ak.verifying_key().to_sec1_point(false).as_bytes());
         let k = ChainKey::derive(&[9; 64]).unwrap();
         let (handle, nonce, v) = (0x0180_0263u32, [4u8; 32], [6u8; 32]);
         let sign = |a: &[u8]| -> [u8; 64] {

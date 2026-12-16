@@ -13,7 +13,7 @@ crate-type = ["rlib"]
 [features]
 default = []
 # Host-side only: std for tests, tools and the owner/daemon crates. Never set for the enclave build.
-std = ["bitcoin/std", "secp256k1/std", "sha2/std", "p256/std"]
+std = ["bitcoin/std", "secp256k1/std", "p256/std"]
 # Test-only guard knobs for the hollow-test (mutation) suite. The release build script refuses it
 # and the build asserts its absence (CONDITIONS C-R12b discipline). Not available without `std`.
 hollow-test = ["std"]
@@ -22,12 +22,18 @@ hollow-test = ["std"]
 # Exact pins — every line here is in the enclave TCB (CONDITIONS C-R10b; core/PROVENANCE.md).
 bitcoin   = { version = "=0.32.102", default-features = false }
 secp256k1 = { version = "=0.29.1", default-features = false, features = ["alloc", "lowmemory"] }
-sha2      = { version = "=0.10.9",  default-features = false, features = ["force-soft"] }
-p256      = { version = "=0.13.2",  default-features = false, features = ["ecdsa", "arithmetic"] }
-hmac      = { version = "=0.12.1",  default-features = false }
+# REQ-r19 A: one generation of the hash crates (digest 0.11) under the curve stack. sha2 0.11 has no `force-soft`
+# feature: the software backend is `--cfg sha2_backend="soft"` in the build's RUSTFLAGS, and enclave/rcore refuses
+# to compile for the enclave without it (its lib.rs; gate 1 of the Makefile is the second guard).
+sha2      = { version = "=0.11.3",  default-features = false }
+p256      = { version = "=0.14.0",  default-features = false, features = ["ecdsa", "arithmetic"] }
+# REQ-r19 A (C-R18-11): named and pinned exactly, though only p256's stack uses it — the big-integer arithmetic under
+# every P-256 scalar. 0.7.6–0.7.8 are yanked; the pin is a version read, not a range resolved.
+crypto-bigint = { version = "=0.7.12", default-features = false }
+hmac      = { version = "=0.13.0",  default-features = false }
 # REQ-r18: K, the chain index's key, from the seed. Already in the enclave's closure (the shell names it); same pin
-hkdf      = { version = "=0.12.4",  default-features = false }
-pbkdf2    = { version = "=0.12.2",  default-features = false, features = ["hmac"] }
+hkdf      = { version = "=0.13.0",  default-features = false }
+pbkdf2    = { version = "=0.13.0",  default-features = false, features = ["hmac"] }
 # R17 (RESP-r17, ruling 2): named here for the two erasures in sign.rs and bip39.rs; already in the closure through p256,
 # and the shell names it too — the lock pins the one version
 zeroize   = { version = "=1.9.1",   default-features = false, features = ["alloc"] }

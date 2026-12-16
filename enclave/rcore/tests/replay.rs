@@ -43,7 +43,7 @@ fn p256_key(b: u8) -> P256Key {
     let mut bytes = [b; 32];
     bytes[0] = 1;
     let sk = p256::ecdsa::SigningKey::from_bytes((&bytes).into()).unwrap();
-    let point = sk.verifying_key().to_encoded_point(false);
+    let point = sk.verifying_key().to_sec1_point(false);
     let mut pk = [0u8; 65];
     pk.copy_from_slice(point.as_bytes());
     P256Key { sk, pk }
@@ -743,7 +743,7 @@ impl SoftTpm {
         let attest = signer_core::tpm_attest::build_nv_attest(&[0u8; 34], nonce, name, counter);
         let d = signer_core::sha256(&attest);
         let sig: p256::ecdsa::Signature = key.sk.sign_prehash(&d).unwrap();
-        let sig = sig.normalize_s().unwrap_or(sig);
+        let sig = sig.normalize_s();
         let mut s = [0u8; 64];
         s.copy_from_slice(&sig.to_bytes());
         proto::TpmProof { attest, sig: s, chain: None }
@@ -2675,7 +2675,7 @@ impl Tpm2 {
         if let Some(v) = self.chain.value {
             let attest = signer_core::tpm_attest::build_nv_attest_bytes(&[0u8; 34], nonce, &self.chain.name(), &v);
             let sig: p256::ecdsa::Signature = self.soft.ak.sk.sign_prehash(&signer_core::sha256(&attest)).unwrap();
-            let sig = sig.normalize_s().unwrap_or(sig);
+            let sig = sig.normalize_s();
             p.chain = Some((attest, sig.to_bytes().into()));
         }
         p
@@ -2877,7 +2877,7 @@ fn r18_recreated_index_and_the_single_first_extend() {
     assert!(!r.ok && r.reasons == vec!["TPM_REQUIRED"], "the counter's attestation alone: {:?}", r.reasons);
     let ak_sign = |attest: &[u8]| -> [u8; 64] {
         let s: p256::ecdsa::Signature = tpm.soft.ak.sk.sign_prehash(&signer_core::sha256(attest)).unwrap();
-        s.normalize_s().unwrap_or(s).to_bytes().into()
+        s.normalize_s().to_bytes().into()
     };
     let k_policy = tpm.chain.policy.unwrap();
     let live = tpm.chain.value.unwrap();

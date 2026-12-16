@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
 use hkdf::Hkdf;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use sha2::Sha256;
 use zeroize::Zeroize;
 
@@ -42,7 +42,7 @@ pub fn encrypt(recovery_pk: &[u8; 65], fingerprint: &[u8; 4], xpub: &[u8; 78], e
         }
     }
     let eph = eph?;
-    let eph_pk = eph.public_key().to_encoded_point(false);
+    let eph_pk = eph.public_key().to_sec1_point(false);
     let shared = p256::ecdh::diffie_hellman(eph.to_nonzero_scalar(), pk.as_affine());
     let mut key = kdf(shared.raw_secret_bytes().as_slice(), fingerprint, xpub);
     let cipher = Aes256Gcm::new((&key).into());
@@ -110,7 +110,7 @@ mod tests {
     #[ignore = "prints a fresh blob; not a check"]
     fn print_a_blob() {
         let sk = p256::SecretKey::from_slice(&[7u8; 32]).unwrap();
-        let pk: [u8; 65] = sk.public_key().to_encoded_point(false).as_bytes().try_into().unwrap();
+        let pk: [u8; 65] = sk.public_key().to_sec1_point(false).as_bytes().try_into().unwrap();
         let blob = encrypt(&pk, &[1, 2, 3, 4], &[9u8; 78], &[0x42u8; 32]).unwrap();
         panic!("BLOB {}", hex::encode(blob));
     }
@@ -118,7 +118,7 @@ mod tests {
     #[test]
     fn round_trip_and_binding() {
         let sk = p256::SecretKey::from_slice(&[7u8; 32]).unwrap();
-        let pk: [u8; 65] = sk.public_key().to_encoded_point(false).as_bytes().try_into().unwrap();
+        let pk: [u8; 65] = sk.public_key().to_sec1_point(false).as_bytes().try_into().unwrap();
         let fp = [1, 2, 3, 4];
         let xpub = [9u8; 78];
         let entropy = [0x42u8; 32];
