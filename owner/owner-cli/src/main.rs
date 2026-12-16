@@ -163,8 +163,8 @@ fn keygen(path: &Path, role: &str, hint: Option<&str>) -> Result<[u8; 65]> {
     if path.exists() {
         bail!("{} exists; refusing to overwrite a key", path.display());
     }
-    let sk = p256::ecdsa::SigningKey::random(&mut rand::thread_rng());
-    let pk = sk.verifying_key().to_encoded_point(false);
+    let sk = random_p256_key();
+    let pk = sk.verifying_key().to_sec1_point(false);
     let pass = passphrase(&format!("passphrase for the {role} key"), true)?;
     // The hint is written at creation, because the owner will not remember it either (owner, 2026-11-12):
     // without --hint, ask for it when a human is at the terminal (Enter = none). Non-interactive runs
@@ -242,7 +242,7 @@ impl OpenKey {
         match &self.signer {
             Signer::File(sk) => {
                 let sig: p256::ecdsa::Signature = sk.sign_prehash(d)?;
-                let sig = sig.normalize_s().unwrap_or(sig);
+                let sig = sig.normalize_s();
                 out.copy_from_slice(&sig.to_bytes());
             }
             Signer::Tpm(t) => out = hw_sign(t, d, "TPM")?,
@@ -525,7 +525,7 @@ fn open_key_with(path: &Path, pass: &str) -> Result<OpenKey> {
         .map_err(|_| anyhow!("wrong passphrase or corrupted keyfile"))?;
     key.zeroize();
     let sk = p256::ecdsa::SigningKey::from_slice(&pt).map_err(|_| anyhow!("scalar"))?;
-    let pk_bytes = sk.verifying_key().to_encoded_point(false);
+    let pk_bytes = sk.verifying_key().to_sec1_point(false);
     let mut pk = [0u8; 65];
     pk.copy_from_slice(pk_bytes.as_bytes());
     if hex::encode(pk) != kf.pubkey_hex {
@@ -2617,6 +2617,20 @@ fn submit_message(sd: &Signerd, msg: &Message) -> Result<()> {
     let r = sd.post("/v1/message", serde_json::json!({"message_hex": hex::encode(msg.encode())}))?;
     println!("{r}");
     Ok(())
+}
+
+/// A fresh P-256 signing key from the system's random source: 32 random bytes, taken again in the (2⁻³²) case
+/// that they are not a valid scalar. Written out here because `p256` 0.14 draws keys through a `rand_core`
+/// generation that this crate's `rand` does not implement; the bytes are the same either way.
+fn random_p256_key() -> p256::ecdsa::SigningKey {
+    use rand::RngCore;
+    loop {
+        let mut b = zeroize::Zeroizing::new([0u8; 32]);
+        rand::thread_rng().fill_bytes(b.as_mut());
+        if let Ok(k) = p256::ecdsa::SigningKey::from_slice(b.as_ref()) {
+            return k;
+        }
+    }
 }
 
 fn main() -> Result<()> {

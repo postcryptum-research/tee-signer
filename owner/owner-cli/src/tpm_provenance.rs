@@ -644,7 +644,7 @@ mod tests {
         let inter = cert("Throwaway vTPM CA", "Throwaway vTPM Root", &k[1], &k[0], true, b"491231000000Z");
         let leaf = cert("Throwaway platform AK", "Throwaway vTPM CA", &k[2], &k[1], false, b"491231000000Z");
         let our = p256::ecdsa::SigningKey::from_slice(&[0x42; 32]).unwrap();
-        let our_pk: [u8; 65] = our.verifying_key().to_encoded_point(false).as_bytes().try_into().unwrap();
+        let our_pk: [u8; 65] = our.verifying_key().to_sec1_point(false).as_bytes().try_into().unwrap();
         let our_public = ecc_public(&our_pk);
         let (_, our_name) = parse_public(&our_public).unwrap();
         let att = attest(&[0x11; 32], &our_name);
