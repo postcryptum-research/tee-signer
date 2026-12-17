@@ -75,7 +75,8 @@ an overflow check behind it looks reachable when it is not.
 - **Speculation.** A never-taken overflow jump can still be mispredicted; the enclave's build mitigates
   load-value injection (`lfence` after loads, the thunks seen in the disassembly), and that is all it claims.
 - **The model's inputs.** "Every byte secret" includes inputs no caller can produce (a field element above the
-  modulus); a function is checked on more than it will ever see, never on less.
+  modulus); a function is checked on more than it will ever see through its pointers. It is checked on LESS wherever an
+  argument is a value and is not declared (next point).
 
 - **Arguments that are secret values.** The model hands a function six pointers to secret bytes. A secret passed
   by value in a register (a selection flag, a table index, a 128-bit pair) is secret only if the script's `ARGS`
@@ -86,4 +87,6 @@ an overflow check behind it looks reachable when it is not.
 
 `records/<first 8 hex digits of MRENCLAVE>/` holds, per measured binary: `ct-check.log` (the run), `overflow-sites.txt`,
 `raw.txt` (the tool's output and the script per function). `by-value-rerun.log` and `by-value-rerun-raw.txt`: the functions with a declared
-by-value secret, run again with it secret.
+by-value secret, run again with it secret. `review-rerun.log`: the slice comparison with its two lengths set, and every
+symbol naming a public or verifying key under the narrowed patterns (the co-author's review of #87). `BUILD`: the full
+MRENCLAVE, the commit and the runner's run, for the logs written before the script printed them.

@@ -1,0 +1,18 @@
+binary: enclave.so
+MRENCLAVE: 7aab5535e4b64ff74d03f2e88dd0119e9e575a1ac947aedc8070d364ad2363a9
+commit: fcdd5be
+sha256: 7b65cc0257f904fc4d82007eefc5bdbbf387147d22672d726800a6904aa41414
+image:  binsec/binsec@sha256:2a51e455f055874d71cbf030a778e8be19455876bcd57c1845c163fed6fc482f
+limit:  120 s per function, 120 s for the pass under the overflow assumption
+overflow checks in the binary: 153 jumps
+
+== 1. control (must be insecure)
+  <p256::arithmetic::scalar::Scalar as elliptic_curve::ops::Invert>::invert_vartime: insecure
+
+== 2. every function of the curve stack that is not public-input, and the hash / cipher leaves
+  public    000000000001fff0  elliptic_curve::public_key::PublicKey<C>::from_sec1_bytes
+
+checked: 0 addresses; public-input by name: 1, by reach: 0
+secure* (secure under the assumption that the compiler's overflow checks do not fire): 0
+outcome (the one secret-dependent jump is a declared validity result): 0
+RESULT: every checked function is secure, secure* or outcome

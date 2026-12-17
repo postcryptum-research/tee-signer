@@ -1,0 +1,87 @@
+### 0000000000060340 <p256::arithmetic::scalar::Scalar as crypto_bigint::traits::Invert>::invert_vartime 
+  script: starting from 0x0000000000060340
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[checkct:result] Instruction 0x05e24e has control flow leak (0.653s)
+[checkct:result] Instruction 0x05e25c has control flow leak (0.667s)
+[checkct:result] Instruction 0x05e26a has control flow leak (0.679s)
+[checkct:result] Instruction 0x05e278 has control flow leak (0.692s)
+[checkct:result] Instruction 0x05e688 has control flow leak (14.286s)
+
+### 0000000000060f30 crypto_bigint::limb::ct::<impl ctutils::traits::ct_eq::CtEqSlice for crypto_bigint::limb::Limb>::ct_eq_slice 
+  script: starting from 0x0000000000060f30
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: rsi := 4
+  script: rcx := 4
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          1
+               sat            1
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 6
+             max path depth                   51
+             visited instructions (unrolled)  51
+             visited instructions (static)    30
+             
+           
+[checkct:result] Program status is : secure (0.092)
+[checkct:info] 1 visited path covering 30 instructions
+[checkct:info] 7 / 7 control flow checks pass
+[checkct:info] 9 / 9 memory access checks pass
+

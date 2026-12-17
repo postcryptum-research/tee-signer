@@ -5,6 +5,8 @@
 # address. It reads the binary that is measured, not a rebuild for the purpose.
 #
 #   tools/ct-check/ct-check.sh <enclave.so> [seconds per function, default 600] [seconds for the second pass]
+#   MRENCLAVE=<64 hex> COMMIT=<the commit that was built> in the environment are printed into the log's header:
+#   the script cannot read either from enclave.so, and a record without them cannot be tied to a build.
 #
 # The second pass (the one under the overflow assumption, see `secure*` below) may need far longer than the first:
 # the constant-time modular inversion takes about half an hour of solver time, and whatever calls it takes more.
@@ -29,8 +31,8 @@
 #      function the DECLASS table names with the reason that outcome is not a secret here.
 #
 # What it does NOT do: follow `ChainKey::sign`, `ChainKey::derive` or `recovery::encrypt` from entry to return (the
-# hash calls and the rejection loops need stubs tied to one binary's addresses — those scripts and their results
-# are kept per measurement in records/), and it says nothing about instructions whose time depends on their
+# hash calls and the rejection loops need stubs tied to one binary's addresses — such scripts are not written yet),
+# and it says nothing about instructions whose time depends on their
 # operands (`div`; `mul` on processors outside Intel's data-operand-independent list) — README.md has both.
 set -euo pipefail
 IMAGE=binsec/binsec@sha256:2a51e455f055874d71cbf030a778e8be19455876bcd57c1845c163fed6fc482f
@@ -61,8 +63,9 @@ PUBLIC='
 _vartime
 ecdsa::hazmat::verify
 verify_prehash
-VerifyingKey
-PublicKey
+VerifyingKey<[^>]*>::(from_sec1|from_affine|from_encoded|to_|as_affine|verify)
+Verifier<.*> for .*VerifyingKey
+PublicKey<[^>]*>::(from_sec1|from_affine|from_encoded|to_|as_affine)
 from_sec1
 Sec1Point
 EncodedPoint
@@ -89,6 +92,7 @@ crypto_bigint::modular::safegcd::shr_in_place_wide$	rdx := nondet;assume rdx < 6
 rfc6979::hmac_drbg::HmacDrbg<D>::update$	rdx := 3;@[0x30001000, 8] := 0x30002000;@[0x30001008, 8] := 32;@[0x30001010, 8] := 0x30002100;@[0x30001018, 8] := 32;@[0x30001020, 8] := 0x30003000;@[0x30001028, 8] := 32
 crypto_bigint::uint::encoding::fill_limbs_from_be_slice_truncated$	rsi := 32;rcx := 4;r8 := 256
 UintRef>::leading_zeros$	rsi := 4
+CtEqSlice for crypto_bigint::limb::Limb>::ct_eq_slice$	rsi := 4;rcx := 4
 polyval::backend::soft::.*Mul>::mul$	rdi := secret;rsi := secret;rdx := secret;rcx := secret
 subtle::ConditionallySelectable>::conditional_select$	rcx := secret
 primeorder::tables::lookup::LookupTable<Point>::select$	rdx := secret
@@ -122,7 +126,7 @@ awk '/^[0-9a-f]+ <.*>:$/ {fn=$0; sub(/^[0-9a-f]+ </,"",fn); sub(/>:$/,"",fn); ne
      match($0, /call +[0-9a-f]+ </) {t=substr($0,RSTART,RLENGTH); gsub(/call +| <|</,"",t); print t "\t" fn; next}
      match($0, /lea .*# [0-9a-f]+ </) {t=substr($0,RSTART,RLENGTH); sub(/.*# /,"",t); sub(/ <.*/,"",t); print t "\t" fn}' "$W/dis" | sort -u > "$W/refs"
 [ -z "$KEEP" ] || { mkdir -p "$KEEP"; cp "$W/sites" "$KEEP/overflow-sites.txt"; }
-echo "binary: $(basename "$SO")"; echo "sha256: $(sha256sum "$SO" | cut -d' ' -f1)"; echo "image:  $IMAGE"; echo "limit:  $T s per function, $T2 s for the pass under the overflow assumption"; echo "overflow checks in the binary: $(wc -l < "$W/sites") jumps"
+echo "binary: $(basename "$SO")"; echo "MRENCLAVE: ${MRENCLAVE:-not given}"; echo "commit: ${COMMIT:-not given}"; echo "sha256: $(sha256sum "$SO" | cut -d' ' -f1)"; echo "image:  $IMAGE"; echo "limit:  $T s per function, $T2 s for the pass under the overflow assumption"; echo "overflow checks in the binary: $(wc -l < "$W/sites") jumps"
 
 # The binary's constants are loaded from the file. Without them a mask such as 0x0f0f… read from .rodata is an
 # unknown value to the tool, and an overflow check behind it (this project builds with overflow checks on, so the
@@ -186,7 +190,7 @@ while IFS= read -r pat; do
 done <<< "$EXTRA"
 
 echo; echo "== 2. every function of the curve stack that is not public-input, and the hash / cipher leaves"
-: > "$W/checked"; n_pub=0; n_star=0; n_out=0
+: > "$W/checked"; n_pub=0; n_reach=0; n_star=0; n_out=0
 while IFS= read -r line; do
   a=${line%% *}; n=${line#* ? }
   if echo "$n" | grep -q -E "$pub"; then n_pub=$((n_pub+1)); printf '  %-9s %s  %s\n' public "$a" "$n"; continue; fi
@@ -209,13 +213,13 @@ while IFS= read -r line; do
     # the *_vartime entry point alone): public by reach. At least one reference, and every one from a PUBLIC name.
     from=$(awk -F'\t' -v t="$(echo "$a" | sed 's/^0*//')" '$1==t {print $2}' "$W/refs" | sort -u)
     if [ -n "$from" ] && ! echo "$from" | grep -v -E "$pub" | grep -q .; then
-      was=$v; v=public; r="$v"$'\n'"      by reach ($was on secret inputs, and nothing but public-input code refers to it): $(echo "$from" | paste -sd';' | cut -c1-200)"; n_pub=$((n_pub+1))
+      was=$v; v=public; r="$v"$'\n'"      by reach ($was on secret inputs, and nothing but public-input code refers to it): $(echo "$from" | paste -sd';' | cut -c1-200)"; n_reach=$((n_reach+1))
     fi
   fi
   printf '  %-9s %s  %s\n' "$v" "$a" "$n"; [ "$r" = "$v" ] || echo "${r#*$'\n'}"
   [ "$v" = secure ] || [ "$v" = 'secure*' ] || [ "$v" = outcome ] || [ "$v" = public ] || fail=1
 done < <(sort -k3 "$W/stack" "$W/extra" | uniq | grep -E "$ONLY")
-echo; echo "checked: $(wc -l < "$W/checked") addresses; public-input by name: $n_pub"
+echo; echo "checked: $(wc -l < "$W/checked") addresses; public-input by name: $n_pub, by reach: $n_reach"
 echo "secure* (secure under the assumption that the compiler's overflow checks do not fire): $n_star"
 echo "outcome (the one secret-dependent jump is a declared validity result): $n_out"
 [ "$fail" = 0 ] && echo "RESULT: every checked function is secure, secure* or outcome" || echo "RESULT: NOT CLEAN — see the lines marked insecure, unknown or absent"
