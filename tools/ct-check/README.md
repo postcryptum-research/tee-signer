@@ -77,7 +77,13 @@ an overflow check behind it looks reachable when it is not.
 - **The model's inputs.** "Every byte secret" includes inputs no caller can produce (a field element above the
   modulus); a function is checked on more than it will ever see, never on less.
 
+- **Arguments that are secret values.** The model hands a function six pointers to secret bytes. A secret passed
+  by value in a register (a selection flag, a table index, a 128-bit pair) is secret only if the script's `ARGS`
+  table declares it, from the signature and the function's first instructions; five are declared today. The first
+  record run predates the table's by-value lines: `by-value-rerun.log` in each record holds those functions again.
+
 ## Records
 
 `records/<first 8 hex digits of MRENCLAVE>/` holds, per measured binary: `ct-check.log` (the run), `overflow-sites.txt`,
-`raw.txt` (the tool's output and the script per function).
+`raw.txt` (the tool's output and the script per function). `by-value-rerun.log` and `by-value-rerun-raw.txt`: the functions with a declared
+by-value secret, run again with it secret.

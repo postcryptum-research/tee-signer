@@ -1,0 +1,18 @@
+binary: enclave.so
+sha256: 7b65cc0257f904fc4d82007eefc5bdbbf387147d22672d726800a6904aa41414
+image:  binsec/binsec@sha256:2a51e455f055874d71cbf030a778e8be19455876bcd57c1845c163fed6fc482f
+limit:  600 s per function, 1800 s for the pass under the overflow assumption
+overflow checks in the binary: 153 jumps
+
+== 1. control (must be insecure)
+  <p256::arithmetic::scalar::Scalar as elliptic_curve::ops::Invert>::invert_vartime: insecure
+
+== 2. every function of the curve stack that is not public-input, and the hash / cipher leaves
+  secure    000000000005c420  crypto_bigint::ct_choice::<impl core::convert::From<crypto_bigint::ct_choice::CtChoice> for subtle::Choice>::from
+  secure    000000000005bd20  <p256::arithmetic::field::FieldElement as subtle::ConditionallySelectable>::conditional_select
+  secure    00000000000397b0  <polyval::backend::soft::U64x2 as core::ops::arith::Mul>::mul
+
+checked: 3 addresses; public-input by name: 0
+secure* (secure under the assumption that the compiler's overflow checks do not fire): 0
+outcome (the one secret-dependent jump is a declared validity result): 0
+RESULT: every checked function is secure, secure* or outcome

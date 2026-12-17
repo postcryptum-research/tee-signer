@@ -1,0 +1,21 @@
+binary: enclave-r19-b4a68619.so
+sha256: 6f57e585c5dc5a52ff9b582ad981b3f0b6c96aff31b5c3ac87f0c378ec673c83
+image:  binsec/binsec@sha256:2a51e455f055874d71cbf030a778e8be19455876bcd57c1845c163fed6fc482f
+limit:  600 s per function, 1800 s for the pass under the overflow assumption
+overflow checks in the binary: 191 jumps
+
+== 1. control (must be insecure)
+  <p256::arithmetic::scalar::Scalar as crypto_bigint::traits::Invert>::invert_vartime: insecure
+
+== 2. every function of the curve stack that is not public-input, and the hash / cipher leaves
+  secure    000000000005d880  crypto_bigint::modular::safegcd::SignedInt<_>::norm
+  secure    0000000000060420  <p256::arithmetic::field::FieldElement as subtle::ConditionallySelectable>::conditional_select
+  secure    00000000000603c0  <p256::arithmetic::scalar::Scalar as subtle::ConditionallySelectable>::conditional_select
+  secure    000000000003a310  <polyval::backend::soft::U64x2 as core::ops::arith::Mul>::mul
+  secure*   0000000000019d60  primeorder::tables::lookup::LookupTable<Point>::select
+  secure*   000000000003dab0  primeorder::tables::lookup::LookupTable<Point>::select
+
+checked: 6 addresses; public-input by name: 0
+secure* (secure under the assumption that the compiler's overflow checks do not fire): 2
+outcome (the one secret-dependent jump is a declared validity result): 0
+RESULT: every checked function is secure, secure* or outcome

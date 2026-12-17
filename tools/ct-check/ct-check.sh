@@ -35,6 +35,7 @@
 set -euo pipefail
 IMAGE=binsec/binsec@sha256:2a51e455f055874d71cbf030a778e8be19455876bcd57c1845c163fed6fc482f
 SO=$(readlink -f "${1:?usage: ct-check.sh <enclave.so> [seconds per function]}")
+FEATURES=${FEATURES:-control-flow,memory-access}   # add multiplication,dividend,divisor for the experimental operand checks
 T=${2:-600}; T2=${3:-$T}
 # ONLY=<regex> limits step 2 to the functions whose name matches (to repeat one that ran out of time, with a longer limit)
 ONLY=${ONLY:-.}
@@ -76,6 +77,9 @@ wnaf::
 # Arguments that are NOT pointers to secret bytes. By default every argument register points at 512 secret bytes;
 # a function that takes a length, a count or a shift amount gets that register set here, to the value its callers
 # in this enclave pass (a length is public: 32-byte scalars, 4 limbs). One line: <name regex> TAB <script lines, `;` between>.
+# A function's arguments are modelled as POINTERS to secret bytes. An argument that is itself a secret VALUE in a
+# register (a flag, a table index, a 128-bit pair) must be declared here as `<register> := secret`, from the
+# function's signature and its first instructions; undeclared, the function is checked with a constant there.
 ARGS='
 elliptic_curve::(scalar::value::ScalarValue|secret_key::SecretKey)<C>::from_slice$	rdx := 32
 rfc6979::bits2int$	@[0x30002000, 32] := 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551
@@ -85,6 +89,11 @@ crypto_bigint::modular::safegcd::shr_in_place_wide$	rdx := nondet;assume rdx < 6
 rfc6979::hmac_drbg::HmacDrbg<D>::update$	rdx := 3;@[0x30001000, 8] := 0x30002000;@[0x30001008, 8] := 32;@[0x30001010, 8] := 0x30002100;@[0x30001018, 8] := 32;@[0x30001020, 8] := 0x30003000;@[0x30001028, 8] := 32
 crypto_bigint::uint::encoding::fill_limbs_from_be_slice_truncated$	rsi := 32;rcx := 4;r8 := 256
 UintRef>::leading_zeros$	rsi := 4
+polyval::backend::soft::.*Mul>::mul$	rdi := secret;rsi := secret;rdx := secret;rcx := secret
+subtle::ConditionallySelectable>::conditional_select$	rcx := secret
+primeorder::tables::lookup::LookupTable<Point>::select$	rdx := secret
+crypto_bigint::modular::safegcd::SignedInt<_>::norm$	rdx := secret
+From<crypto_bigint::ct_choice::CtChoice> for subtle::Choice>::from$	rdi := secret
 '
 # Functions whose RESULT says whether a secret value is valid, and whose caller hands that on as Ok/Err. The one
 # secret-dependent branch allowed in them is the library's own conversion of a constant-time flag into that result:
@@ -153,7 +162,7 @@ CFG
   [ "${3:-}" != assume ] || cat "$W/assume"; } > "$W/f.cfg"
   chmod 644 "$W/f.cfg"
   nice -n 19 docker run --rm --network none --cpus 2 -v "$SO":/w/enclave.so:ro -v "$W/f.cfg":/w/f.cfg:ro --entrypoint sh "$IMAGE" -c \
-    "cd /w && timeout $t binsec -sse -sse-depth 50000000 -smt-timeout 20 -checkct -checkct-features control-flow,memory-access -checkct-leak-info instr -sse-script f.cfg enclave.so 2>&1" > "$W/out" || true
+    "cd /w && timeout $t binsec -sse -sse-depth 50000000 -smt-timeout 20 -checkct -checkct-features $FEATURES -checkct-leak-info instr -sse-script f.cfg enclave.so 2>&1" > "$W/out" || true
   [ -z "$KEEP" ] || { { echo "### $1 ${2:-} ${3:-}"; grep -v -E '^at 0x|^$' "$W/f.cfg" | sed 's/^/  script: /'; tail -40 "$W/out"; echo; } >> "$KEEP/raw.txt"; }
   # a reported leak is a leak whether or not the exploration finished inside the time limit
   if grep -q -E 'Program status is : insecure|checkct:result\] Instruction .* has .* leak' "$W/out"; then echo insecure; { grep -E 'checkct:result.*(leak|Instruction)' "$W/out" | grep -v 'Program status' | sed 's/^/      /' | head -8; } || true
