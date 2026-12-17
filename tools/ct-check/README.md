@@ -63,6 +63,25 @@ order. Without this the tool takes a pointer's value for a length and never fini
 The binary's read-only data is loaded from the file. Without it a constant mask is an unknown value to the tool and
 an overflow check behind it looks reachable when it is not.
 
+## A function the tool cannot finish whole: `diffie_hellman`, checked in two parts
+
+`elliptic_curve::ecdh::diffie_hellman` of the R19 binary got no verdict as one piece: no leak reported, and the
+solver still not finished after 900 s, 4500 s and then six hours (`unknown`; the scalar multiplication's result
+feeds the inversion inside `to_affine`, and the formula for the two together is beyond the solver). It is checked
+in two parts instead:
+
+- its two heavy callees each have their own verdict in the record: `ProjectivePoint::mul` `secure`, `to_affine`
+  `secure*`;
+- the function itself is run with those two calls replaced by stubs that fill the result with fresh secret bytes
+  (`records/b4a68619/dh-composed.cfg`; `black_box` and the three `conditional_select` calls are run as they are):
+  one path, no branching point, 11 of 11 control-flow checks and 208 of 208 memory-access checks pass, `secure`
+  (`records/b4a68619/dh-composed.log`).
+
+What the two-part form assumes: that the callees behave on the values this caller gives them as they do on any
+values (they were checked with every byte of their inputs secret), and that a callee writes only its result buffer.
+It is one hand-written script tied to this binary's addresses (0x20f80, 0x38ea0, 0x389f0), not a mode of
+`ct-check.sh`; the full run's line for this function stays `unknown`.
+
 ## What a run does not say
 
 - **Whole operations.** It checks functions one at a time. It does not follow `ChainKey::sign`, `ChainKey::derive`
