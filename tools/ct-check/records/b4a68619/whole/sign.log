@@ -1,0 +1,16 @@
+[checkct:result] Instruction 0x05322b has control flow leak (1.131s)
+[checkct:result] Instruction 0x0534e6 has control flow leak (1.307s)
+[checkct:result] Instruction 0x055c53 has control flow leak (1.502s)
+[checkct:result] Instruction 0x053878 has control flow leak (1.606s)
+[checkct:result] Instruction 0x0538be has control flow leak (1.679s)
+             total paths                      7
+             completed/cut paths              7
+             pending paths                    0
+             discontinued paths               0
+             branching points                 1023
+             visited instructions (unrolled)  12725
+             visited instructions (static)    2676
+[checkct:result] Program status is : insecure (1.760)
+[checkct:info] 7 visited paths covering 2676 instructions
+[checkct:info] 1489 / 1494 control flow checks pass
+[checkct:info] 5230 / 5230 memory access checks pass

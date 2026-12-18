@@ -63,31 +63,60 @@ order. Without this the tool takes a pointer's value for a length and never fini
 The binary's read-only data is loaded from the file. Without it a constant mask is an unknown value to the tool and
 an overflow check behind it looks reachable when it is not.
 
-## A function the tool cannot finish whole: `diffie_hellman`, checked in two parts
+## Whole operations, in parts (`records/b4a68619/whole/`)
 
-`elliptic_curve::ecdh::diffie_hellman` of the R19 binary got no verdict as one piece: no leak reported, and the
-solver still not finished after 900 s, 4500 s and then six hours (`unknown`; the scalar multiplication's result
-feeds the inversion inside `to_affine`, and the formula for the two together is beyond the solver). It is checked
-in two parts instead:
+A function-by-function run says nothing about the code between the functions: the caller's own jumps, loops and
+memory accesses. For the R19 binary the three operations that handle a secret, and two functions inside them, are
+checked whole in a second way: the operation is run from entry to return with its heavy callees replaced by
+stubs that return fresh secret bytes, each callee having its own line in the record. Everything not stubbed runs
+as it is in the binary.
 
-- its two heavy callees each have their own verdict in the record: `ProjectivePoint::mul` `secure`, `to_affine`
-  `secure*`;
-- the function itself is run with those two calls replaced by stubs that fill the result with fresh secret bytes
-  (`records/b4a68619/dh-composed.cfg`; `black_box` and the three `conditional_select` calls are run as they are):
-  one path, no branching point, 11 of 11 control-flow checks and 208 of 208 memory-access checks pass, `secure`
-  (`records/b4a68619/dh-composed.log`).
+| operation (address) | stubbed (each has its own line in the record) | run as it is | paths | flagged jumps | memory checks |
+|---|---|---|---|---|---|
+| `ChainKey::derive` (0x53b80) | `sha2::compress256`, `mul_by_generator`, `to_affine` | the HKDF glue, `finalize_fixed`, `memcpy`, the scalar decoding and its comparisons, `black_box` | 3, all finished | 2: `541f0`, `5424a` | 1289 of 1289 |
+| `ChainKey::sign` (0x52c80) | `sha2::compress256`, `HmacDrbg::update_v`, `Scalar::invert`, `mul_by_generator`, `to_affine`, the two `Scalar` multiplications, `Scalar` add and reduce, the two scalar-to-bytes conversions | the RFC 6979 glue (`bits2int`, `HmacDrbg::update`), `from_repr`, `conditional_select`, `ct_eq`, `ScalarValue::from_slice`, the shift, the limb decoding, the reduction of R.x written inline | 7, all finished | 5: `5322b`, `534e6`, `55c53`, `53878`, `538be` | 5230 of 5230 |
+| `recovery::encrypt` (0x347f0) | `sgx_read_rand` (32 fresh secret bytes), `PublicKey::from_sec1_bytes` (a public point), `ProjectivePoint::mul`, `to_affine` (the ephemeral PUBLIC key, so public), `diffie_hellman`, `recovery::kdf`, the allocator (a bump stub) | `SecretKey::from_slice`, the AES-256 key schedule, AES-GCM whole (`aes256_encrypt`, the keystream, POLYVAL, the tag), the output's assembly | 4, all finished | 2: `20e78`, `20ece` | 13424 of 13424 |
+| `recovery::kdf` (0x34230) | `sha2::compress256`, the allocator | HKDF extract and expand | 1 | 0 (`secure`) | 925 of 925 |
+| `ecdh::diffie_hellman` (0x20f80) | `ProjectivePoint::mul`, `to_affine` | `black_box`, the three `conditional_select`, the reduction written inline | 1 | 0 (`secure`) | 208 of 208 |
 
-What the two-part form assumes: that the callees behave on the values this caller gives them as they do on any
-values (they were checked with every byte of their inputs secret), and that a callee writes only its result buffer.
-It is one hand-written script tied to this binary's addresses (0x20f80, 0x38ea0, 0x389f0), not a mode of
-`ct-check.sh`; the full run's line for this function stays `unknown`.
+**The flagged jumps, one by one.** Every one is a jump on whether a freshly drawn value is usable, or the
+consequence of a stub; none depends on the key beyond that one bit, and none on the message.
+
+- `derive` `541f0`, `5424a`: the HKDF output is, or is not, a valid scalar (non-zero and below the order). An
+  invalid one takes the next `try`; the source says so. Once in about 2³² draws.
+- `sign` `5322b`: the RFC 6979 candidate is zero or not below the order, and the generator is asked again.
+  `53878`, `538be`: r or s is zero and the nonce is drawn again. `55c53`: the flag-to-result conversion inside
+  `ScalarValue::from_slice` (the record's `outcome` line for that function). `534e6`: the `unwrap` of k⁻¹ — flagged
+  only because the stub returns the "is some" flag as a fresh secret; in the binary the flag is 1 for every
+  candidate that passed `5322b` (a non-zero k has an inverse), which is the reading recorded in the request.
+- `encrypt` `20e78`, `20ece`: the flag-to-result conversion inside `SecretKey::from_slice` on the 32 random
+  bytes (the record's `outcome` line): the draw is, or is not, a valid scalar, and an invalid one is drawn again.
+
+**What this form assumes, and where it is weaker than a whole run.**
+- A callee behaves on the values this caller gives it as it does on any values (each was checked with every byte
+  of its inputs secret), and writes only the result buffer the stub writes. The stubs' sizes are read from the
+  caller's code (32 bytes for a scalar or a hash state, 72 for an affine point, 96 for a projective one).
+- **One attempt of each retry loop.** `derive` (up to 256 tries), `sign` (the RFC 6979 loop and the retries on a
+  zero r or s) and `encrypt` (16 tries) are cut at the loop's back edge: the attempts run the same instructions on
+  fresh values, and the tool does not finish 256 of them.
+- A public input is left unconstrained and public (`nondet`): the session nonce and `cpHash` in `sign`, the
+  recovery key, fingerprint and xpub in `encrypt`. The SHA-256 of the public message in `sign` comes out of the
+  stub as secret, which only checks more.
+- `diffie_hellman` got no verdict as one piece (no leak reported; the solver did not finish in 900 s, 6000 s and
+  then six hours), so its line in the full run stays `unknown` and the two-part check above is what there is.
+- These are hand-written scripts tied to this binary's addresses, not a mode of `ct-check.sh`. Rerun one with:
+  `binsec -sse -sse-depth 50000000 -smt-timeout 20 -checkct -checkct-features control-flow,memory-access
+  -checkct-leak-info instr -sse-script <name>.cfg enclave.so` in the pinned image. The `.log` beside each script
+  is that command's result lines.
+- Two forms of loop bound did not work in this tool version and are not used: a cut conditioned on a counter kept
+  in memory by a stub, and a computed jump out of a stub. `sign.cfg` bounds its inner loop by `cut at 0x530e0 if
+  al = 0`: `al` is zero there only on the back edge.
 
 ## What a run does not say
 
-- **Whole operations.** It checks functions one at a time. It does not follow `ChainKey::sign`, `ChainKey::derive`
-  or `recovery::encrypt` from entry to return: the rejection loops and the hash calls need stubs tied to one
-  binary's addresses. Such scripts are not written yet; until they are, the whole-operation claim rests on reading
-  the callers, not on this tool.
+- **Whole operations as one piece.** `ct-check.sh` checks functions one at a time. `ChainKey::sign`,
+  `ChainKey::derive` and `recovery::encrypt` are followed from entry to return only in the stubbed form of the
+  section above, with its assumptions; for the deployed binary `7aab5535` no such scripts exist.
 - **Instructions whose time depends on their operands.** A jump-free, table-free function can still use `div`, or
   `mul` on a processor outside Intel's list of data-operand-independent timing. The tool does not list such
   instructions yet.
@@ -116,6 +145,6 @@ still changing and patched by partial reruns, are in the branch's history only.
 | `secure*` | 0 | 9 |
 | `outcome` | 0 | 2 |
 | public-input by reach | 0 | 1 |
-| `unknown` | 0 | 1 (`diffie_hellman`; its two-part check is above, `dh-composed.*`) |
+| `unknown` | 0 | 1 (`diffie_hellman`; its two-part check is `whole/diffie_hellman.*`) |
 | public-input by name (not run) | 4 | 6 |
 | result line | every checked function is secure | NOT CLEAN, for the one `unknown` |
