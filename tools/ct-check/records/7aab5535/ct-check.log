@@ -1,7 +1,9 @@
 binary: enclave.so
+MRENCLAVE: 7aab5535e4b64ff74d03f2e88dd0119e9e575a1ac947aedc8070d364ad2363a9
+commit: fcdd5be
 sha256: 7b65cc0257f904fc4d82007eefc5bdbbf387147d22672d726800a6904aa41414
 image:  binsec/binsec@sha256:2a51e455f055874d71cbf030a778e8be19455876bcd57c1845c163fed6fc482f
-limit:  900 s per function, 4500 s for the pass under the overflow assumption
+limit:  900 s per function, 6000 s for the pass under the overflow assumption
 overflow checks in the binary: 153 jumps
 
 == 1. control (must be insecure)
@@ -56,7 +58,7 @@ overflow checks in the binary: 153 jumps
   secure    00000000000579c0  <primeorder::projective::ProjectivePoint<C> as group::Curve>::to_affine
   secure    000000000009b7c0  sha2::sha256::compress256
 
-checked: 43 addresses; public-input by name: 4
+checked: 43 addresses; public-input by name: 4, by reach: 0
 secure* (secure under the assumption that the compiler's overflow checks do not fire): 0
 outcome (the one secret-dependent jump is a declared validity result): 0
 RESULT: every checked function is secure, secure* or outcome

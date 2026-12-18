@@ -21,8 +21,8 @@
   script: explore all
 [sse:info] Load section .data.rel.ro (0x00000000001d5f60, 7552)
 [sse:info] Load section .rodata (0x00000000001b3000, 74816)
-[checkct:result] Instruction 0x05b3ad has control flow leak (0.105s)
-[checkct:result] Instruction 0x05b6a4 has control flow leak (0.128s)
+[checkct:result] Instruction 0x05b3ad has control flow leak (0.100s)
+[checkct:result] Instruction 0x05b6a4 has control flow leak (0.122s)
 
 ### 000000000003ac90 aes::soft::fixslice::aes256_encrypt 
   script: starting from 0x000000000003ac90
@@ -75,7 +75,7 @@
              visited instructions (static)    1579
              
            
-[checkct:result] Program status is : secure (1.414)
+[checkct:result] Program status is : secure (1.305)
 [checkct:info] 1 visited path covering 1579 instructions
 [checkct:info] 31 / 31 control flow checks pass
 [checkct:info] 2000 / 2000 memory access checks pass
@@ -131,7 +131,7 @@
              visited instructions (static)    1803
              
            
-[checkct:result] Program status is : secure (1.617)
+[checkct:result] Program status is : secure (1.492)
 [checkct:info] 1 visited path covering 1803 instructions
 [checkct:info] 521 / 521 control flow checks pass
 [checkct:info] 2449 / 2449 memory access checks pass
@@ -154,6 +154,7 @@
   script: @[0x30001000, 512] := secret as a
   script: @[0x30002000, 512] := secret as b
   script: @[0x30003000, 512] := secret as c
+  script: rdi := secret
   script: @[rsp, 8] := 0xdead0000 as return_address
   script: halt at return_address
   script: explore all
@@ -187,7 +188,7 @@
              visited instructions (static)    12
              
            
-[checkct:result] Program status is : secure (0.067)
+[checkct:result] Program status is : secure (0.062)
 [checkct:info] 1 visited path covering 12 instructions
 [checkct:info] 2 / 2 control flow checks pass
 [checkct:info] 3 / 3 memory access checks pass
@@ -243,7 +244,7 @@
              visited instructions (static)    2421
              
            
-[checkct:result] Program status is : secure (10.642)
+[checkct:result] Program status is : secure (8.897)
 [checkct:info] 1 visited path covering 2421 instructions
 [checkct:info] 35108 / 35108 control flow checks pass
 [checkct:info] 627509 / 627509 memory access checks pass
@@ -299,7 +300,7 @@
              visited instructions (static)    44
              
            
-[checkct:result] Program status is : secure (0.132)
+[checkct:result] Program status is : secure (0.101)
 [checkct:info] 1 visited path covering 44 instructions
 [checkct:info] 1 / 1 control flow checks pass
 [checkct:info] 9 / 9 memory access checks pass
@@ -355,7 +356,7 @@
              visited instructions (static)    852
              
            
-[checkct:result] Program status is : secure (0.769)
+[checkct:result] Program status is : secure (0.696)
 [checkct:info] 1 visited path covering 852 instructions
 [checkct:info] 749 / 749 control flow checks pass
 [checkct:info] 17686 / 17686 memory access checks pass
@@ -411,7 +412,7 @@
              visited instructions (static)    679
              
            
-[checkct:result] Program status is : secure (0.783)
+[checkct:result] Program status is : secure (0.631)
 [checkct:info] 1 visited path covering 679 instructions
 [checkct:info] 750 / 750 control flow checks pass
 [checkct:info] 17391 / 17391 memory access checks pass
@@ -467,7 +468,7 @@
              visited instructions (static)    254
              
            
-[checkct:result] Program status is : secure (0.297)
+[checkct:result] Program status is : secure (0.253)
 [checkct:info] 1 visited path covering 254 instructions
 [checkct:info] 3 / 3 control flow checks pass
 [checkct:info] 54 / 54 memory access checks pass
@@ -490,6 +491,7 @@
   script: @[0x30001000, 512] := secret as a
   script: @[0x30002000, 512] := secret as b
   script: @[0x30003000, 512] := secret as c
+  script: rcx := secret
   script: @[rsp, 8] := 0xdead0000 as return_address
   script: halt at return_address
   script: explore all
@@ -523,7 +525,7 @@
              visited instructions (static)    32
              
            
-[checkct:result] Program status is : secure (0.100)
+[checkct:result] Program status is : secure (0.081)
 [checkct:info] 1 visited path covering 32 instructions
 [checkct:info] 1 / 1 control flow checks pass
 [checkct:info] 13 / 13 memory access checks pass
@@ -579,7 +581,7 @@
              visited instructions (static)    29
              
            
-[checkct:result] Program status is : secure (0.089)
+[checkct:result] Program status is : secure (0.080)
 [checkct:info] 1 visited path covering 29 instructions
 [checkct:info] 3 / 3 control flow checks pass
 [checkct:info] 11 / 11 memory access checks pass
@@ -635,7 +637,7 @@
              visited instructions (static)    304
              
            
-[checkct:result] Program status is : secure (0.354)
+[checkct:result] Program status is : secure (0.312)
 [checkct:info] 1 visited path covering 304 instructions
 [checkct:info] 6 / 6 control flow checks pass
 [checkct:info] 69 / 69 memory access checks pass
@@ -691,7 +693,7 @@
              visited instructions (static)    814
              
            
-[checkct:result] Program status is : secure (0.807)
+[checkct:result] Program status is : secure (0.687)
 [checkct:info] 1 visited path covering 814 instructions
 [checkct:info] 742 / 742 control flow checks pass
 [checkct:info] 17666 / 17666 memory access checks pass
@@ -747,7 +749,7 @@
              visited instructions (static)    96
              
            
-[checkct:result] Program status is : secure (0.211)
+[checkct:result] Program status is : secure (0.145)
 [checkct:info] 1 visited path covering 96 instructions
 [checkct:info] 2 / 2 control flow checks pass
 [checkct:info] 11 / 11 memory access checks pass
@@ -803,7 +805,7 @@
              visited instructions (static)    670
              
            
-[checkct:result] Program status is : secure (0.663)
+[checkct:result] Program status is : secure (0.651)
 [checkct:info] 1 visited path covering 670 instructions
 [checkct:info] 748 / 748 control flow checks pass
 [checkct:info] 17387 / 17387 memory access checks pass
@@ -859,7 +861,7 @@
              visited instructions (static)    104
              
            
-[checkct:result] Program status is : secure (0.219)
+[checkct:result] Program status is : secure (0.149)
 [checkct:info] 1 visited path covering 104 instructions
 [checkct:info] 1 / 1 control flow checks pass
 [checkct:info] 15 / 15 memory access checks pass
@@ -915,7 +917,7 @@
              visited instructions (static)    48
              
            
-[checkct:result] Program status is : secure (0.148)
+[checkct:result] Program status is : secure (0.107)
 [checkct:info] 1 visited path covering 48 instructions
 [checkct:info] 1 / 1 control flow checks pass
 [checkct:info] 13 / 13 memory access checks pass
@@ -971,7 +973,7 @@
              visited instructions (static)    242
              
            
-[checkct:result] Program status is : secure (0.392)
+[checkct:result] Program status is : secure (0.258)
 [checkct:info] 1 visited path covering 242 instructions
 [checkct:info] 1 / 1 control flow checks pass
 [checkct:info] 50 / 50 memory access checks pass
@@ -1027,7 +1029,7 @@
              visited instructions (static)    33
              
            
-[checkct:result] Program status is : secure (0.093)
+[checkct:result] Program status is : secure (0.088)
 [checkct:info] 1 visited path covering 33 instructions
 [checkct:info] 1 / 1 control flow checks pass
 [checkct:info] 9 / 9 memory access checks pass
@@ -1083,7 +1085,7 @@
              visited instructions (static)    41
              
            
-[checkct:result] Program status is : secure (0.101)
+[checkct:result] Program status is : secure (0.098)
 [checkct:info] 1 visited path covering 41 instructions
 [checkct:info] 1 / 1 control flow checks pass
 [checkct:info] 13 / 13 memory access checks pass
@@ -1195,7 +1197,7 @@
              visited instructions (static)    18
              
            
-[checkct:result] Program status is : secure (0.086)
+[checkct:result] Program status is : secure (0.068)
 [checkct:info] 1 visited path covering 18 instructions
 [checkct:info] 1 / 1 control flow checks pass
 [checkct:info] 9 / 9 memory access checks pass
@@ -1251,7 +1253,7 @@
              visited instructions (static)    36
              
            
-[checkct:result] Program status is : secure (0.083)
+[checkct:result] Program status is : secure (0.098)
 [checkct:info] 1 visited path covering 36 instructions
 [checkct:info] 4 / 4 control flow checks pass
 [checkct:info] 15 / 15 memory access checks pass
@@ -1307,7 +1309,7 @@
              visited instructions (static)    74
              
            
-[checkct:result] Program status is : secure (0.152)
+[checkct:result] Program status is : secure (0.135)
 [checkct:info] 1 visited path covering 74 instructions
 [checkct:info] 1 / 1 control flow checks pass
 [checkct:info] 17 / 17 memory access checks pass
@@ -1363,7 +1365,7 @@
              visited instructions (static)    491
              
            
-[checkct:result] Program status is : secure (0.547)
+[checkct:result] Program status is : secure (0.495)
 [checkct:info] 1 visited path covering 491 instructions
 [checkct:info] 18 / 18 control flow checks pass
 [checkct:info] 146 / 146 memory access checks pass
@@ -1419,7 +1421,7 @@
              visited instructions (static)    491
              
            
-[checkct:result] Program status is : secure (0.515)
+[checkct:result] Program status is : secure (0.507)
 [checkct:info] 1 visited path covering 491 instructions
 [checkct:info] 18 / 18 control flow checks pass
 [checkct:info] 146 / 146 memory access checks pass
@@ -1475,7 +1477,7 @@
              visited instructions (static)    669
              
            
-[checkct:result] Program status is : secure (1.541)
+[checkct:result] Program status is : secure (1.512)
 [checkct:info] 1 visited path covering 669 instructions
 [checkct:info] 7681 / 7681 control flow checks pass
 [checkct:info] 67642 / 67642 memory access checks pass
@@ -1531,7 +1533,7 @@
              visited instructions (static)    93
              
            
-[checkct:result] Program status is : secure (0.132)
+[checkct:result] Program status is : secure (0.120)
 [checkct:info] 1 visited path covering 93 instructions
 [checkct:info] 5 / 5 control flow checks pass
 [checkct:info] 35 / 35 memory access checks pass
@@ -1587,7 +1589,7 @@
              visited instructions (static)    67
              
            
-[checkct:result] Program status is : secure (0.131)
+[checkct:result] Program status is : secure (0.099)
 [checkct:info] 1 visited path covering 67 instructions
 [checkct:info] 4 / 4 control flow checks pass
 [checkct:info] 24 / 24 memory access checks pass
@@ -1643,7 +1645,7 @@
              visited instructions (static)    199
              
            
-[checkct:result] Program status is : secure (0.267)
+[checkct:result] Program status is : secure (0.199)
 [checkct:info] 1 visited path covering 199 instructions
 [checkct:info] 1 / 1 control flow checks pass
 [checkct:info] 30 / 30 memory access checks pass
@@ -1699,7 +1701,7 @@
              visited instructions (static)    631
              
            
-[checkct:result] Program status is : secure (1.487)
+[checkct:result] Program status is : secure (1.507)
 [checkct:info] 1 visited path covering 631 instructions
 [checkct:info] 7674 / 7674 control flow checks pass
 [checkct:info] 67622 / 67622 memory access checks pass
@@ -1755,7 +1757,7 @@
              visited instructions (static)    482
              
            
-[checkct:result] Program status is : secure (0.505)
+[checkct:result] Program status is : secure (0.447)
 [checkct:info] 1 visited path covering 482 instructions
 [checkct:info] 16 / 16 control flow checks pass
 [checkct:info] 142 / 142 memory access checks pass
@@ -1811,7 +1813,7 @@
              visited instructions (static)    18
              
            
-[checkct:result] Program status is : secure (0.086)
+[checkct:result] Program status is : secure (0.074)
 [checkct:info] 1 visited path covering 18 instructions
 [checkct:info] 1 / 1 control flow checks pass
 [checkct:info] 9 / 9 memory access checks pass
@@ -1867,7 +1869,7 @@
              visited instructions (static)    18
              
            
-[checkct:result] Program status is : secure (0.083)
+[checkct:result] Program status is : secure (0.068)
 [checkct:info] 1 visited path covering 18 instructions
 [checkct:info] 1 / 1 control flow checks pass
 [checkct:info] 9 / 9 memory access checks pass
@@ -1890,6 +1892,10 @@
   script: @[0x30001000, 512] := secret as a
   script: @[0x30002000, 512] := secret as b
   script: @[0x30003000, 512] := secret as c
+  script: rdi := secret
+  script: rsi := secret
+  script: rdx := secret
+  script: rcx := secret
   script: @[rsp, 8] := 0xdead0000 as return_address
   script: halt at return_address
   script: explore all
@@ -1923,7 +1929,7 @@
              visited instructions (static)    605
              
            
-[checkct:result] Program status is : secure (0.666)
+[checkct:result] Program status is : secure (0.574)
 [checkct:info] 1 visited path covering 605 instructions
 [checkct:info] 1 / 1 control flow checks pass
 [checkct:info] 35 / 35 memory access checks pass
@@ -1979,7 +1985,7 @@
              visited instructions (static)    822
              
            
-[checkct:result] Program status is : secure (0.799)
+[checkct:result] Program status is : secure (0.580)
 [checkct:info] 1 visited path covering 822 instructions
 [checkct:info] 87 / 87 control flow checks pass
 [checkct:info] 1823 / 1823 memory access checks pass
@@ -2035,7 +2041,7 @@
              visited instructions (static)    822
              
            
-[checkct:result] Program status is : secure (0.719)
+[checkct:result] Program status is : secure (0.598)
 [checkct:info] 1 visited path covering 822 instructions
 [checkct:info] 87 / 87 control flow checks pass
 [checkct:info] 1823 / 1823 memory access checks pass
@@ -2091,7 +2097,7 @@
              visited instructions (static)    1509
              
            
-[checkct:result] Program status is : secure (9.285)
+[checkct:result] Program status is : secure (8.475)
 [checkct:info] 1 visited path covering 1509 instructions
 [checkct:info] 34335 / 34335 control flow checks pass
 [checkct:info] 609295 / 609295 memory access checks pass
@@ -2147,7 +2153,7 @@
              visited instructions (static)    1509
              
            
-[checkct:result] Program status is : secure (8.467)
+[checkct:result] Program status is : secure (8.020)
 [checkct:info] 1 visited path covering 1509 instructions
 [checkct:info] 34335 / 34335 control flow checks pass
 [checkct:info] 609295 / 609295 memory access checks pass
@@ -2203,7 +2209,7 @@
              visited instructions (static)    691
              
            
-[checkct:result] Program status is : secure (0.618)
+[checkct:result] Program status is : secure (0.511)
 [checkct:info] 1 visited path covering 691 instructions
 [checkct:info] 75 / 75 control flow checks pass
 [checkct:info] 1332 / 1332 memory access checks pass
@@ -2259,7 +2265,7 @@
              visited instructions (static)    691
              
            
-[checkct:result] Program status is : secure (0.663)
+[checkct:result] Program status is : secure (0.569)
 [checkct:info] 1 visited path covering 691 instructions
 [checkct:info] 75 / 75 control flow checks pass
 [checkct:info] 1332 / 1332 memory access checks pass
@@ -2315,7 +2321,7 @@
              visited instructions (static)    995
              
            
-[checkct:result] Program status is : secure (0.830)
+[checkct:result] Program status is : secure (0.792)
 [checkct:info] 1 visited path covering 995 instructions
 [checkct:info] 762 / 762 control flow checks pass
 [checkct:info] 17992 / 17992 memory access checks pass
@@ -2371,7 +2377,7 @@
              visited instructions (static)    995
              
            
-[checkct:result] Program status is : secure (0.892)
+[checkct:result] Program status is : secure (0.800)
 [checkct:info] 1 visited path covering 995 instructions
 [checkct:info] 762 / 762 control flow checks pass
 [checkct:info] 17992 / 17992 memory access checks pass
@@ -2427,7 +2433,7 @@
              visited instructions (static)    3499
              
            
-[checkct:result] Program status is : secure (4.860)
+[checkct:result] Program status is : secure (3.840)
 [checkct:info] 1 visited path covering 3499 instructions
 [checkct:info] 3 / 3 control flow checks pass
 [checkct:info] 431 / 431 memory access checks pass

@@ -1,7 +1,9 @@
 binary: enclave-r19-b4a68619.so
+MRENCLAVE: b4a68619990cb2929abc740dabe7e99ddacdeba6f9f317e9744b74ab6c41f4d8
+commit: 5f91b84
 sha256: 6f57e585c5dc5a52ff9b582ad981b3f0b6c96aff31b5c3ac87f0c378ec673c83
 image:  binsec/binsec@sha256:2a51e455f055874d71cbf030a778e8be19455876bcd57c1845c163fed6fc482f
-limit:  900 s per function, 4500 s for the pass under the overflow assumption
+limit:  900 s per function, 6000 s for the pass under the overflow assumption
 overflow checks in the binary: 191 jumps
 
 == 1. control (must be insecure)
@@ -74,8 +76,8 @@ overflow checks in the binary: 191 jumps
   secure*   00000000000389f0  <primeorder::projective::ProjectivePoint<C> as group::Curve>::to_affine
   secure*   000000000005b380  <primeorder::projective::ProjectivePoint<C> as group::Curve>::to_affine
   secure    000000000005b590  <primeorder::projective::ProjectivePoint<C> as group::Group>::mul_by_generator
-  secure    0000000000019d60  primeorder::tables::lookup::LookupTable<Point>::select
-  secure    000000000003dab0  primeorder::tables::lookup::LookupTable<Point>::select
+  secure*   0000000000019d60  primeorder::tables::lookup::LookupTable<Point>::select
+  secure*   000000000003dab0  primeorder::tables::lookup::LookupTable<Point>::select
   secure    000000000005a470  rfc6979::bits2int
   secure    000000000005a600  rfc6979::hmac_drbg::HmacDrbg<D>::update
   secure    000000000005b0a0  rfc6979::hmac_drbg::HmacDrbg<D>::update_v
@@ -83,7 +85,7 @@ overflow checks in the binary: 191 jumps
   public    00000000000605c0  wnaf::limb_buffer::LimbBuffer::get
   public    00000000000606d0  wnaf::limb_buffer::LimbBuffer::new
 
-checked: 63 addresses; public-input by name: 7
-secure* (secure under the assumption that the compiler's overflow checks do not fire): 7
+checked: 63 addresses; public-input by name: 6, by reach: 1
+secure* (secure under the assumption that the compiler's overflow checks do not fire): 9
 outcome (the one secret-dependent jump is a declared validity result): 2
 RESULT: NOT CLEAN — see the lines marked insecure, unknown or absent

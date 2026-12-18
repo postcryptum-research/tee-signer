@@ -21,11 +21,11 @@
   script: explore all
 [sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
 [sse:info] Load section .rodata (0x00000000001b8000, 79040)
-[checkct:result] Instruction 0x05e24e has control flow leak (0.563s)
-[checkct:result] Instruction 0x05e25c has control flow leak (0.574s)
-[checkct:result] Instruction 0x05e26a has control flow leak (0.586s)
-[checkct:result] Instruction 0x05e278 has control flow leak (0.597s)
-[checkct:result] Instruction 0x05e688 has control flow leak (14.217s)
+[checkct:result] Instruction 0x05e24e has control flow leak (0.544s)
+[checkct:result] Instruction 0x05e25c has control flow leak (0.555s)
+[checkct:result] Instruction 0x05e26a has control flow leak (0.565s)
+[checkct:result] Instruction 0x05e278 has control flow leak (0.575s)
+[checkct:result] Instruction 0x05e688 has control flow leak (14.569s)
 
 ### 000000000003b7f0 aes::soft::fixslice::aes256_encrypt 
   script: starting from 0x000000000003b7f0
@@ -78,7 +78,7 @@
              visited instructions (static)    1579
              
            
-[checkct:result] Program status is : secure (1.503)
+[checkct:result] Program status is : secure (2.257)
 [checkct:info] 1 visited path covering 1579 instructions
 [checkct:info] 31 / 31 control flow checks pass
 [checkct:info] 2000 / 2000 memory access checks pass
@@ -134,7 +134,7 @@
              visited instructions (static)    1803
              
            
-[checkct:result] Program status is : secure (1.653)
+[checkct:result] Program status is : secure (1.912)
 [checkct:info] 1 visited path covering 1803 instructions
 [checkct:info] 521 / 521 control flow checks pass
 [checkct:info] 2449 / 2449 memory access checks pass
@@ -157,6 +157,8 @@
   script: @[0x30001000, 512] := secret as a
   script: @[0x30002000, 512] := secret as b
   script: @[0x30003000, 512] := secret as c
+  script: rsi := 4
+  script: rcx := 4
   script: @[rsp, 8] := 0xdead0000 as return_address
   script: halt at return_address
   script: explore all
@@ -184,16 +186,16 @@
              pending paths                    0
              discontinued paths               0
              failed assertions                0
-             branching points                 1
-             max path depth                   13
-             visited instructions (unrolled)  13
+             branching points                 6
+             max path depth                   51
+             visited instructions (unrolled)  51
              visited instructions (static)    30
              
            
-[checkct:result] Program status is : secure (0.089)
+[checkct:result] Program status is : secure (0.091)
 [checkct:info] 1 visited path covering 30 instructions
-[checkct:info] 2 / 2 control flow checks pass
-[checkct:info] 1 / 1 memory access checks pass
+[checkct:info] 7 / 7 control flow checks pass
+[checkct:info] 9 / 9 memory access checks pass
 
 ### 000000000005c610 crypto_bigint::modular::mul::mul_montgomery_form 
   script: starting from 0x000000000005c610
@@ -231,8 +233,8 @@
                sat            0
                unsat          6
                unknown        10
-               time           241.87
-               average        15.12
+               time           242.47
+               average        15.15
              
            Exploration
              total paths                      4
@@ -248,7 +250,7 @@
            
 [sse:warning] Threat to completeness :
               - 3 SMT solver queries remain unsolved (-smt-timeout)
-[checkct:result] Program status is : unknown (242.127)
+[checkct:result] Program status is : unknown (242.734)
 [checkct:info] 1 visited path covering 238 instructions
 [checkct:info] 6 / 13 control flow checks pass
 [checkct:info] 104 / 104 memory access checks pass
@@ -291,7 +293,7 @@
                sat            0
                unsat          8
                unknown        0
-               time           0.02
+               time           0.03
                average        0.00
              
            Exploration
@@ -306,7 +308,7 @@
              visited instructions (static)    238
              
            
-[checkct:result] Program status is : secure (0.318)
+[checkct:result] Program status is : secure (0.467)
 [checkct:info] 1 visited path covering 238 instructions
 [checkct:info] 13 / 13 control flow checks pass
 [checkct:info] 104 / 104 memory access checks pass
@@ -362,7 +364,7 @@
              visited instructions (static)    326
              
            
-[checkct:result] Program status is : secure (0.341)
+[checkct:result] Program status is : secure (0.301)
 [checkct:info] 1 visited path covering 326 instructions
 [checkct:info] 26 / 26 control flow checks pass
 [checkct:info] 129 / 129 memory access checks pass
@@ -418,7 +420,7 @@
              visited instructions (static)    28
              
            
-[checkct:result] Program status is : secure (0.079)
+[checkct:result] Program status is : secure (0.086)
 [checkct:info] 1 visited path covering 28 instructions
 [checkct:info] 2 / 2 control flow checks pass
 [checkct:info] 4 / 4 memory access checks pass
@@ -476,14 +478,14 @@
                total          2666
                sat            2656
                unsat          10
-               time           1257.74
+               time           1273.80
              
              Satisfiability queries
                total          2264
                sat            0
                unsat          2264
                unknown        0
-               time           469.56
+               time           478.26
                average        0.21
              
            Exploration
@@ -498,7 +500,7 @@
              visited instructions (static)    1549
              
            
-[checkct:result] Program status is : secure (1733.425)
+[checkct:result] Program status is : secure (1758.230)
 [checkct:info] 1 visited path covering 1549 instructions
 [checkct:info] 2945 / 2945 control flow checks pass
 [checkct:info] 29940 / 29940 memory access checks pass
@@ -526,11 +528,11 @@
   script: explore all
 [sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
 [sse:info] Load section .rodata (0x00000000001b8000, 79040)
-[checkct:result] Instruction 0x05e24e has control flow leak (0.499s)
-[checkct:result] Instruction 0x05e25c has control flow leak (0.509s)
-[checkct:result] Instruction 0x05e26a has control flow leak (0.519s)
-[checkct:result] Instruction 0x05e278 has control flow leak (0.529s)
-[checkct:result] Instruction 0x05e688 has control flow leak (13.659s)
+[checkct:result] Instruction 0x05e24e has control flow leak (0.480s)
+[checkct:result] Instruction 0x05e25c has control flow leak (0.490s)
+[checkct:result] Instruction 0x05e26a has control flow leak (0.500s)
+[checkct:result] Instruction 0x05e278 has control flow leak (0.510s)
+[checkct:result] Instruction 0x05e688 has control flow leak (13.514s)
 
 ### 000000000005e160 crypto_bigint::modular::safegcd::invert_odd_mod_precomp assume
   script: starting from 0x000000000005e160
@@ -555,11 +557,11 @@
   script: explore all
 [sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
 [sse:info] Load section .rodata (0x00000000001b8000, 79040)
-[checkct:result] Instruction 0x05e24e has control flow leak (0.629s)
-[checkct:result] Instruction 0x05e25c has control flow leak (0.640s)
-[checkct:result] Instruction 0x05e26a has control flow leak (0.649s)
-[checkct:result] Instruction 0x05e278 has control flow leak (0.659s)
-[checkct:result] Instruction 0x05e688 has control flow leak (14.329s)
+[checkct:result] Instruction 0x05e24e has control flow leak (0.539s)
+[checkct:result] Instruction 0x05e25c has control flow leak (0.554s)
+[checkct:result] Instruction 0x05e26a has control flow leak (0.564s)
+[checkct:result] Instruction 0x05e278 has control flow leak (0.574s)
+[checkct:result] Instruction 0x05e688 has control flow leak (14.132s)
 
 ### 000000000005ce00 crypto_bigint::modular::safegcd::shr_in_place_wide 
   script: starting from 0x000000000005ce00
@@ -600,7 +602,7 @@
                sat            2
                unsat          8
                unknown        0
-               time           0.01
+               time           0.02
                average        0.00
              
            Exploration
@@ -615,7 +617,7 @@
              visited instructions (static)    426
              
            
-[checkct:result] Program status is : secure (0.412)
+[checkct:result] Program status is : secure (0.398)
 [checkct:info] 1 visited path covering 426 instructions
 [checkct:info] 25 / 25 control flow checks pass
 [checkct:info] 89 / 89 memory access checks pass
@@ -671,7 +673,7 @@
              visited instructions (static)    281
              
            
-[checkct:result] Program status is : secure (0.344)
+[checkct:result] Program status is : secure (0.300)
 [checkct:info] 1 visited path covering 281 instructions
 [checkct:info] 1 / 1 control flow checks pass
 [checkct:info] 91 / 91 memory access checks pass
@@ -731,7 +733,7 @@
              visited instructions (static)    1056
              
            
-[checkct:result] Program status is : secure (0.755)
+[checkct:result] Program status is : secure (0.899)
 [checkct:info] 1 visited path covering 1056 instructions
 [checkct:info] 31 / 31 control flow checks pass
 [checkct:info] 298 / 298 memory access checks pass
@@ -754,6 +756,7 @@
   script: @[0x30001000, 512] := secret as a
   script: @[0x30002000, 512] := secret as b
   script: @[0x30003000, 512] := secret as c
+  script: rdx := secret
   script: @[rsp, 8] := 0xdead0000 as return_address
   script: halt at return_address
   script: explore all
@@ -787,7 +790,7 @@
              visited instructions (static)    119
              
            
-[checkct:result] Program status is : secure (0.156)
+[checkct:result] Program status is : secure (0.216)
 [checkct:info] 1 visited path covering 119 instructions
 [checkct:info] 1 / 1 control flow checks pass
 [checkct:info] 42 / 42 memory access checks pass
@@ -846,7 +849,7 @@
              visited instructions (static)    434
              
            
-[checkct:result] Program status is : secure (0.321)
+[checkct:result] Program status is : secure (0.313)
 [checkct:info] 1 visited path covering 434 instructions
 [checkct:info] 81 / 81 control flow checks pass
 [checkct:info] 164 / 164 memory access checks pass
@@ -902,7 +905,7 @@
              visited instructions (static)    116
              
            
-[checkct:result] Program status is : secure (0.140)
+[checkct:result] Program status is : secure (0.153)
 [checkct:info] 1 visited path covering 116 instructions
 [checkct:info] 18 / 18 control flow checks pass
 [checkct:info] 106 / 106 memory access checks pass
@@ -959,7 +962,7 @@
              visited instructions (static)    43
              
            
-[checkct:result] Program status is : secure (0.104)
+[checkct:result] Program status is : secure (0.136)
 [checkct:info] 1 visited path covering 43 instructions
 [checkct:info] 10 / 10 control flow checks pass
 [checkct:info] 15 / 15 memory access checks pass
@@ -1015,7 +1018,7 @@
              visited instructions (static)    33
              
            
-[checkct:result] Program status is : secure (0.103)
+[checkct:result] Program status is : secure (0.078)
 [checkct:info] 1 visited path covering 33 instructions
 [checkct:info] 2 / 2 control flow checks pass
 [checkct:info] 2 / 2 memory access checks pass
@@ -1073,7 +1076,7 @@
              visited instructions (static)    146
              
            
-[checkct:result] Program status is : secure (0.195)
+[checkct:result] Program status is : secure (0.200)
 [checkct:info] 1 visited path covering 146 instructions
 [checkct:info] 3 / 3 control flow checks pass
 [checkct:info] 50 / 50 memory access checks pass
@@ -1150,7 +1153,7 @@
   script: explore all
 [sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
 [sse:info] Load section .rodata (0x00000000001b8000, 79040)
-[checkct:result] Instruction 0x055c53 has control flow leak (0.431s)
+[checkct:result] Instruction 0x055c53 has control flow leak (0.475s)
 [sse:info] Empty path worklist: halting ...
 [sse:info] SMT queries
              Preprocessing simplifications
@@ -1179,7 +1182,7 @@
              visited instructions (static)    549
              
            
-[checkct:result] Program status is : insecure (0.441)
+[checkct:result] Program status is : insecure (0.488)
 [checkct:info] 2 visited paths covering 549 instructions
 [checkct:info] 87 / 88 control flow checks pass
 [checkct:info] 229 / 229 memory access checks pass
@@ -1208,7 +1211,7 @@
   script: explore all
 [sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
 [sse:info] Load section .rodata (0x00000000001b8000, 79040)
-[checkct:result] Instruction 0x055c53 has control flow leak (0.461s)
+[checkct:result] Instruction 0x055c53 has control flow leak (0.587s)
 [sse:info] Empty path worklist: halting ...
 [sse:info] SMT queries
              Preprocessing simplifications
@@ -1237,7 +1240,7 @@
              visited instructions (static)    549
              
            
-[checkct:result] Program status is : insecure (0.478)
+[checkct:result] Program status is : insecure (0.598)
 [checkct:info] 2 visited paths covering 549 instructions
 [checkct:info] 87 / 88 control flow checks pass
 [checkct:info] 229 / 229 memory access checks pass
@@ -1266,8 +1269,8 @@
   script: explore all
 [sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
 [sse:info] Load section .rodata (0x00000000001b8000, 79040)
-[checkct:result] Instruction 0x020e78 has control flow leak (0.425s)
-[checkct:result] Instruction 0x020ece has control flow leak (0.466s)
+[checkct:result] Instruction 0x020e78 has control flow leak (0.531s)
+[checkct:result] Instruction 0x020ece has control flow leak (0.572s)
 [sse:info] Empty path worklist: halting ...
 [sse:info] SMT queries
              Preprocessing simplifications
@@ -1296,7 +1299,7 @@
              visited instructions (static)    595
              
            
-[checkct:result] Program status is : insecure (0.474)
+[checkct:result] Program status is : insecure (0.580)
 [checkct:info] 3 visited paths covering 595 instructions
 [checkct:info] 98 / 100 control flow checks pass
 [checkct:info] 262 / 262 memory access checks pass
@@ -1325,8 +1328,8 @@
   script: explore all
 [sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
 [sse:info] Load section .rodata (0x00000000001b8000, 79040)
-[checkct:result] Instruction 0x020e78 has control flow leak (0.469s)
-[checkct:result] Instruction 0x020ece has control flow leak (0.504s)
+[checkct:result] Instruction 0x020e78 has control flow leak (0.632s)
+[checkct:result] Instruction 0x020ece has control flow leak (0.677s)
 [sse:info] Empty path worklist: halting ...
 [sse:info] SMT queries
              Preprocessing simplifications
@@ -1355,7 +1358,7 @@
              visited instructions (static)    595
              
            
-[checkct:result] Program status is : insecure (0.511)
+[checkct:result] Program status is : insecure (0.685)
 [checkct:info] 3 visited paths covering 595 instructions
 [checkct:info] 98 / 100 control flow checks pass
 [checkct:info] 262 / 262 memory access checks pass
@@ -1411,7 +1414,7 @@
              visited instructions (static)    91
              
            
-[checkct:result] Program status is : secure (0.157)
+[checkct:result] Program status is : secure (0.139)
 [checkct:info] 1 visited path covering 91 instructions
 [checkct:info] 3 / 3 control flow checks pass
 [checkct:info] 29 / 29 memory access checks pass
@@ -1467,7 +1470,7 @@
              visited instructions (static)    53
              
            
-[checkct:result] Program status is : secure (0.084)
+[checkct:result] Program status is : secure (0.111)
 [checkct:info] 1 visited path covering 53 instructions
 [checkct:info] 11 / 11 control flow checks pass
 [checkct:info] 17 / 17 memory access checks pass
@@ -1523,7 +1526,7 @@
              visited instructions (static)    98
              
            
-[checkct:result] Program status is : secure (0.166)
+[checkct:result] Program status is : secure (0.197)
 [checkct:info] 1 visited path covering 98 instructions
 [checkct:info] 1 / 1 control flow checks pass
 [checkct:info] 19 / 19 memory access checks pass
@@ -1581,14 +1584,14 @@
                total          2669
                sat            2659
                unsat          10
-               time           1285.86
+               time           1278.45
              
              Satisfiability queries
                total          2264
                sat            0
                unsat          2264
                unknown        0
-               time           477.62
+               time           475.52
                average        0.21
              
            Exploration
@@ -1603,7 +1606,7 @@
              visited instructions (static)    1627
              
            
-[checkct:result] Program status is : secure (1769.879)
+[checkct:result] Program status is : secure (1760.108)
 [checkct:info] 1 visited path covering 1627 instructions
 [checkct:info] 2948 / 2948 control flow checks pass
 [checkct:info] 30003 / 30003 memory access checks pass
@@ -1659,7 +1662,7 @@
              visited instructions (static)    48
              
            
-[checkct:result] Program status is : secure (0.085)
+[checkct:result] Program status is : secure (0.082)
 [checkct:info] 1 visited path covering 48 instructions
 [checkct:info] 10 / 10 control flow checks pass
 [checkct:info] 15 / 15 memory access checks pass
@@ -1715,7 +1718,7 @@
              visited instructions (static)    92
              
            
-[checkct:result] Program status is : secure (0.123)
+[checkct:result] Program status is : secure (0.128)
 [checkct:info] 1 visited path covering 92 instructions
 [checkct:info] 3 / 3 control flow checks pass
 [checkct:info] 29 / 29 memory access checks pass
@@ -1773,15 +1776,15 @@
                total          1149
                sat            1149
                unsat          0
-               time           3024.31
+               time           2877.87
              
              Satisfiability queries
                total          1108
                sat            0
                unsat          1108
                unknown        0
-               time           1207.83
-               average        1.09
+               time           1159.61
+               average        1.05
              
            Exploration
              total paths                      1
@@ -1795,7 +1798,7 @@
              visited instructions (static)    1443
              
            
-[checkct:result] Program status is : secure (4242.649)
+[checkct:result] Program status is : secure (4047.718)
 [checkct:info] 1 visited path covering 1443 instructions
 [checkct:info] 3187 / 3187 control flow checks pass
 [checkct:info] 17232 / 17232 memory access checks pass
@@ -1851,7 +1854,7 @@
              visited instructions (static)    296
              
            
-[checkct:result] Program status is : secure (0.301)
+[checkct:result] Program status is : secure (0.304)
 [checkct:info] 1 visited path covering 296 instructions
 [checkct:info] 20 / 20 control flow checks pass
 [checkct:info] 178 / 178 memory access checks pass
@@ -1907,7 +1910,7 @@
              visited instructions (static)    261
              
            
-[checkct:result] Program status is : secure (0.280)
+[checkct:result] Program status is : secure (0.246)
 [checkct:info] 1 visited path covering 261 instructions
 [checkct:info] 7 / 7 control flow checks pass
 [checkct:info] 93 / 93 memory access checks pass
@@ -1963,7 +1966,7 @@
              visited instructions (static)    261
              
            
-[checkct:result] Program status is : secure (0.384)
+[checkct:result] Program status is : secure (0.262)
 [checkct:info] 1 visited path covering 261 instructions
 [checkct:info] 7 / 7 control flow checks pass
 [checkct:info] 93 / 93 memory access checks pass
@@ -1986,6 +1989,7 @@
   script: @[0x30001000, 512] := secret as a
   script: @[0x30002000, 512] := secret as b
   script: @[0x30003000, 512] := secret as c
+  script: rcx := secret
   script: @[rsp, 8] := 0xdead0000 as return_address
   script: halt at return_address
   script: explore all
@@ -2019,7 +2023,7 @@
              visited instructions (static)    29
              
            
-[checkct:result] Program status is : secure (0.073)
+[checkct:result] Program status is : secure (0.067)
 [checkct:info] 1 visited path covering 29 instructions
 [checkct:info] 1 / 1 control flow checks pass
 [checkct:info] 15 / 15 memory access checks pass
@@ -2075,7 +2079,7 @@
              visited instructions (static)    295
              
            
-[checkct:result] Program status is : secure (0.285)
+[checkct:result] Program status is : secure (0.281)
 [checkct:info] 1 visited path covering 295 instructions
 [checkct:info] 20 / 20 control flow checks pass
 [checkct:info] 178 / 178 memory access checks pass
@@ -2131,7 +2135,7 @@
              visited instructions (static)    110
              
            
-[checkct:result] Program status is : secure (0.190)
+[checkct:result] Program status is : secure (0.134)
 [checkct:info] 1 visited path covering 110 instructions
 [checkct:info] 3 / 3 control flow checks pass
 [checkct:info] 31 / 31 memory access checks pass
@@ -2187,7 +2191,7 @@
              visited instructions (static)    108
              
            
-[checkct:result] Program status is : secure (0.171)
+[checkct:result] Program status is : secure (0.133)
 [checkct:info] 1 visited path covering 108 instructions
 [checkct:info] 3 / 3 control flow checks pass
 [checkct:info] 31 / 31 memory access checks pass
@@ -2243,7 +2247,7 @@
              visited instructions (static)    80
              
            
-[checkct:result] Program status is : secure (0.179)
+[checkct:result] Program status is : secure (0.142)
 [checkct:info] 1 visited path covering 80 instructions
 [checkct:info] 1 / 1 control flow checks pass
 [checkct:info] 25 / 25 memory access checks pass
@@ -2299,7 +2303,7 @@
              visited instructions (static)    157
              
            
-[checkct:result] Program status is : secure (0.197)
+[checkct:result] Program status is : secure (0.194)
 [checkct:info] 1 visited path covering 157 instructions
 [checkct:info] 1 / 1 control flow checks pass
 [checkct:info] 35 / 35 memory access checks pass
@@ -2355,7 +2359,7 @@
              visited instructions (static)    97
              
            
-[checkct:result] Program status is : secure (0.224)
+[checkct:result] Program status is : secure (0.135)
 [checkct:info] 1 visited path covering 97 instructions
 [checkct:info] 1 / 1 control flow checks pass
 [checkct:info] 27 / 27 memory access checks pass
@@ -2411,7 +2415,7 @@
              visited instructions (static)    18
              
            
-[checkct:result] Program status is : secure (0.068)
+[checkct:result] Program status is : secure (0.071)
 [checkct:info] 1 visited path covering 18 instructions
 [checkct:info] 1 / 1 control flow checks pass
 [checkct:info] 9 / 9 memory access checks pass
@@ -2467,7 +2471,7 @@
              visited instructions (static)    18
              
            
-[checkct:result] Program status is : secure (0.097)
+[checkct:result] Program status is : secure (0.072)
 [checkct:info] 1 visited path covering 18 instructions
 [checkct:info] 1 / 1 control flow checks pass
 [checkct:info] 9 / 9 memory access checks pass
@@ -2523,7 +2527,7 @@
              visited instructions (static)    123
              
            
-[checkct:result] Program status is : secure (0.279)
+[checkct:result] Program status is : secure (0.163)
 [checkct:info] 1 visited path covering 123 instructions
 [checkct:info] 1 / 1 control flow checks pass
 [checkct:info] 44 / 44 memory access checks pass
@@ -2579,7 +2583,7 @@
              visited instructions (static)    134
              
            
-[checkct:result] Program status is : secure (0.171)
+[checkct:result] Program status is : secure (0.162)
 [checkct:info] 1 visited path covering 134 instructions
 [checkct:info] 3 / 3 control flow checks pass
 [checkct:info] 48 / 48 memory access checks pass
@@ -2635,7 +2639,7 @@
              visited instructions (static)    556
              
            
-[checkct:result] Program status is : secure (0.588)
+[checkct:result] Program status is : secure (0.484)
 [checkct:info] 1 visited path covering 556 instructions
 [checkct:info] 20 / 20 control flow checks pass
 [checkct:info] 209 / 209 memory access checks pass
@@ -2691,7 +2695,7 @@
              visited instructions (static)    556
              
            
-[checkct:result] Program status is : secure (0.592)
+[checkct:result] Program status is : secure (0.494)
 [checkct:info] 1 visited path covering 556 instructions
 [checkct:info] 20 / 20 control flow checks pass
 [checkct:info] 209 / 209 memory access checks pass
@@ -2749,15 +2753,15 @@
                total          2671
                sat            2661
                unsat          10
-               time           1292.61
+               time           1228.31
              
              Satisfiability queries
                total          2264
                sat            0
                unsat          2264
                unknown        0
-               time           472.33
-               average        0.21
+               time           450.58
+               average        0.20
              
            Exploration
              total paths                      1
@@ -2771,7 +2775,7 @@
              visited instructions (static)    1617
              
            
-[checkct:result] Program status is : secure (1771.302)
+[checkct:result] Program status is : secure (1685.107)
 [checkct:info] 1 visited path covering 1617 instructions
 [checkct:info] 2951 / 2951 control flow checks pass
 [checkct:info] 29973 / 29973 memory access checks pass
@@ -2827,7 +2831,7 @@
              visited instructions (static)    102
              
            
-[checkct:result] Program status is : secure (0.139)
+[checkct:result] Program status is : secure (0.150)
 [checkct:info] 1 visited path covering 102 instructions
 [checkct:info] 5 / 5 control flow checks pass
 [checkct:info] 45 / 45 memory access checks pass
@@ -2883,7 +2887,7 @@
              visited instructions (static)    84
              
            
-[checkct:result] Program status is : secure (0.139)
+[checkct:result] Program status is : secure (0.114)
 [checkct:info] 1 visited path covering 84 instructions
 [checkct:info] 3 / 3 control flow checks pass
 [checkct:info] 32 / 32 memory access checks pass
@@ -2906,6 +2910,7 @@
   script: @[0x30001000, 512] := secret as a
   script: @[0x30002000, 512] := secret as b
   script: @[0x30003000, 512] := secret as c
+  script: rcx := secret
   script: @[rsp, 8] := 0xdead0000 as return_address
   script: halt at return_address
   script: explore all
@@ -2939,7 +2944,7 @@
              visited instructions (static)    29
              
            
-[checkct:result] Program status is : secure (0.091)
+[checkct:result] Program status is : secure (0.074)
 [checkct:info] 1 visited path covering 29 instructions
 [checkct:info] 1 / 1 control flow checks pass
 [checkct:info] 15 / 15 memory access checks pass
@@ -2995,7 +3000,7 @@
              visited instructions (static)    48
              
            
-[checkct:result] Program status is : secure (0.092)
+[checkct:result] Program status is : secure (0.083)
 [checkct:info] 1 visited path covering 48 instructions
 [checkct:info] 10 / 10 control flow checks pass
 [checkct:info] 15 / 15 memory access checks pass
@@ -3051,7 +3056,7 @@
              visited instructions (static)    418
              
            
-[checkct:result] Program status is : secure (0.434)
+[checkct:result] Program status is : secure (0.417)
 [checkct:info] 1 visited path covering 418 instructions
 [checkct:info] 1 / 1 control flow checks pass
 [checkct:info] 66 / 66 memory access checks pass
@@ -3074,6 +3079,10 @@
   script: @[0x30001000, 512] := secret as a
   script: @[0x30002000, 512] := secret as b
   script: @[0x30003000, 512] := secret as c
+  script: rdi := secret
+  script: rsi := secret
+  script: rdx := secret
+  script: rcx := secret
   script: @[rsp, 8] := 0xdead0000 as return_address
   script: halt at return_address
   script: explore all
@@ -3107,7 +3116,7 @@
              visited instructions (static)    605
              
            
-[checkct:result] Program status is : secure (0.612)
+[checkct:result] Program status is : secure (0.525)
 [checkct:info] 1 visited path covering 605 instructions
 [checkct:info] 1 / 1 control flow checks pass
 [checkct:info] 35 / 35 memory access checks pass
@@ -3163,7 +3172,7 @@
              visited instructions (static)    950
              
            
-[checkct:result] Program status is : secure (0.674)
+[checkct:result] Program status is : secure (0.743)
 [checkct:info] 1 visited path covering 950 instructions
 [checkct:info] 411 / 411 control flow checks pass
 [checkct:info] 4125 / 4125 memory access checks pass
@@ -3219,7 +3228,7 @@
              visited instructions (static)    950
              
            
-[checkct:result] Program status is : secure (0.626)
+[checkct:result] Program status is : secure (0.620)
 [checkct:info] 1 visited path covering 950 instructions
 [checkct:info] 411 / 411 control flow checks pass
 [checkct:info] 4125 / 4125 memory access checks pass
@@ -3275,7 +3284,7 @@
              visited instructions (static)    830
              
            
-[checkct:result] Program status is : secure (0.573)
+[checkct:result] Program status is : secure (0.563)
 [checkct:info] 1 visited path covering 830 instructions
 [checkct:info] 358 / 358 control flow checks pass
 [checkct:info] 3380 / 3380 memory access checks pass
@@ -3309,15 +3318,15 @@
                total          52543
                sat            52351
                unsat          192
-               time           0.24
+               time           0.23
              
              Satisfiability queries
                total          128
                sat            0
                unsat          128
                unknown        0
-               time           3.21
-               average        0.03
+               time           3.08
+               average        0.02
              
            Exploration
              total paths                      1
@@ -3331,7 +3340,7 @@
              visited instructions (static)    2341
              
            
-[checkct:result] Program status is : secure (17.447)
+[checkct:result] Program status is : secure (16.792)
 [checkct:info] 1 visited path covering 2341 instructions
 [checkct:info] 127265 / 127265 control flow checks pass
 [checkct:info] 1256158 / 1256158 memory access checks pass
@@ -3389,15 +3398,15 @@
                total          2685
                sat            2675
                unsat          10
-               time           1288.83
+               time           1221.66
              
              Satisfiability queries
                total          2264
                sat            0
                unsat          2264
                unknown        0
-               time           479.91
-               average        0.21
+               time           452.35
+               average        0.20
              
            Exploration
              total paths                      1
@@ -3411,7 +3420,7 @@
              visited instructions (static)    2059
              
            
-[checkct:result] Program status is : secure (1775.421)
+[checkct:result] Program status is : secure (1680.386)
 [checkct:info] 1 visited path covering 2059 instructions
 [checkct:info] 2999 / 2999 control flow checks pass
 [checkct:info] 30571 / 30571 memory access checks pass
@@ -3469,15 +3478,15 @@
                total          2685
                sat            2675
                unsat          10
-               time           1317.30
+               time           1218.57
              
              Satisfiability queries
                total          2264
                sat            0
                unsat          2264
                unknown        0
-               time           480.75
-               average        0.21
+               time           453.54
+               average        0.20
              
            Exploration
              total paths                      1
@@ -3491,7 +3500,7 @@
              visited instructions (static)    2059
              
            
-[checkct:result] Program status is : secure (1804.691)
+[checkct:result] Program status is : secure (1678.246)
 [checkct:info] 1 visited path covering 2059 instructions
 [checkct:info] 2999 / 2999 control flow checks pass
 [checkct:info] 30571 / 30571 memory access checks pass
@@ -3525,15 +3534,15 @@
                total          52799
                sat            52607
                unsat          192
-               time           0.25
+               time           0.23
              
              Satisfiability queries
                total          128
                sat            0
                unsat          128
                unknown        0
-               time           3.31
-               average        0.03
+               time           3.02
+               average        0.02
              
            Exploration
              total paths                      1
@@ -3547,7 +3556,7 @@
              visited instructions (static)    2307
              
            
-[checkct:result] Program status is : secure (18.305)
+[checkct:result] Program status is : secure (16.322)
 [checkct:info] 1 visited path covering 2307 instructions
 [checkct:info] 127265 / 127265 control flow checks pass
 [checkct:info] 1258908 / 1258908 memory access checks pass
@@ -3570,6 +3579,70 @@
   script: @[0x30001000, 512] := secret as a
   script: @[0x30002000, 512] := secret as b
   script: @[0x30003000, 512] := secret as c
+  script: rdx := secret
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:warning] Cut path 1 (non executable) @ 0xfffffffffffffffe
+[sse:warning] Cut path 3 (non executable) @ 0x000000
+[sse:warning] Cut path 2 (non executable) @ 0xffffffffffffffff
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          83
+               sat            83
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          4
+               sat            4
+               unsat          0
+               unknown        0
+               time           0.00
+               average        0.00
+             
+           Exploration
+             total paths                      5
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               4
+             failed assertions                0
+             branching points                 9
+             max path depth                   1505
+             visited instructions (unrolled)  1522
+             visited instructions (static)    324
+             
+           
+[sse:warning] Threat to completeness :
+              - some jump targets may have been omitted (-sse-jump-enum)
+[checkct:result] Program status is : insecure (0.235)
+[checkct:info] 1 visited path covering 324 instructions
+[checkct:info] 87 / 88 control flow checks pass
+[checkct:info] 1372 / 1372 memory access checks pass
+[checkct:warning] Exploration is incomplete:
+                  - 3 paths fell into non executable code segments
+                  - some jump targets may have been omitted (-sse-jump-enum)
+
+### 0000000000019d60 primeorder::tables::lookup::LookupTable<Point>::select assume
+  script: starting from 0x0000000000019d60
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: rdx := secret
   script: @[rsp, 8] := 0xdead0000 as return_address
   script: halt at return_address
   script: explore all
@@ -3578,18 +3651,18 @@
 [sse:info] Empty path worklist: halting ...
 [sse:info] SMT queries
              Preprocessing simplifications
-               total          77
-               sat            77
+               total          78
+               sat            78
                unsat          0
                time           0.00
              
              Satisfiability queries
-               total          0
+               total          1
                sat            0
-               unsat          0
+               unsat          1
                unknown        0
                time           0.00
-               average        -nan
+               average        0.00
              
            Exploration
              total paths                      1
@@ -3603,7 +3676,7 @@
              visited instructions (static)    309
              
            
-[checkct:result] Program status is : secure (0.265)
+[checkct:result] Program status is : secure (0.268)
 [checkct:info] 1 visited path covering 309 instructions
 [checkct:info] 86 / 86 control flow checks pass
 [checkct:info] 1361 / 1361 memory access checks pass
@@ -3626,6 +3699,70 @@
   script: @[0x30001000, 512] := secret as a
   script: @[0x30002000, 512] := secret as b
   script: @[0x30003000, 512] := secret as c
+  script: rdx := secret
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:warning] Cut path 1 (non executable) @ 0xfffffffffffffffe
+[sse:warning] Cut path 3 (non executable) @ 0x000000
+[sse:warning] Cut path 2 (non executable) @ 0xffffffffffffffff
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          83
+               sat            83
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          4
+               sat            4
+               unsat          0
+               unknown        0
+               time           0.00
+               average        0.00
+             
+           Exploration
+             total paths                      5
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               4
+             failed assertions                0
+             branching points                 9
+             max path depth                   1505
+             visited instructions (unrolled)  1522
+             visited instructions (static)    324
+             
+           
+[sse:warning] Threat to completeness :
+              - some jump targets may have been omitted (-sse-jump-enum)
+[checkct:result] Program status is : insecure (0.258)
+[checkct:info] 1 visited path covering 324 instructions
+[checkct:info] 87 / 88 control flow checks pass
+[checkct:info] 1372 / 1372 memory access checks pass
+[checkct:warning] Exploration is incomplete:
+                  - 3 paths fell into non executable code segments
+                  - some jump targets may have been omitted (-sse-jump-enum)
+
+### 000000000003dab0 primeorder::tables::lookup::LookupTable<Point>::select assume
+  script: starting from 0x000000000003dab0
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: rdx := secret
   script: @[rsp, 8] := 0xdead0000 as return_address
   script: halt at return_address
   script: explore all
@@ -3634,18 +3771,18 @@
 [sse:info] Empty path worklist: halting ...
 [sse:info] SMT queries
              Preprocessing simplifications
-               total          77
-               sat            77
+               total          78
+               sat            78
                unsat          0
                time           0.00
              
              Satisfiability queries
-               total          0
+               total          1
                sat            0
-               unsat          0
+               unsat          1
                unknown        0
                time           0.00
-               average        -nan
+               average        0.00
              
            Exploration
              total paths                      1
@@ -3659,7 +3796,7 @@
              visited instructions (static)    309
              
            
-[checkct:result] Program status is : secure (0.296)
+[checkct:result] Program status is : secure (0.268)
 [checkct:info] 1 visited path covering 309 instructions
 [checkct:info] 86 / 86 control flow checks pass
 [checkct:info] 1361 / 1361 memory access checks pass
@@ -3716,7 +3853,7 @@
              visited instructions (static)    706
              
            
-[checkct:result] Program status is : secure (0.517)
+[checkct:result] Program status is : secure (0.480)
 [checkct:info] 1 visited path covering 706 instructions
 [checkct:info] 100 / 100 control flow checks pass
 [checkct:info] 292 / 292 memory access checks pass
@@ -3779,7 +3916,7 @@
              visited instructions (static)    4705
              
            
-[checkct:result] Program status is : secure (4.908)
+[checkct:result] Program status is : secure (4.830)
 [checkct:info] 1 visited path covering 4705 instructions
 [checkct:info] 950 / 950 control flow checks pass
 [checkct:info] 10222 / 10222 memory access checks pass
@@ -3835,7 +3972,7 @@
              visited instructions (static)    4266
              
            
-[checkct:result] Program status is : secure (4.647)
+[checkct:result] Program status is : secure (4.241)
 [checkct:info] 1 visited path covering 4266 instructions
 [checkct:info] 135 / 135 control flow checks pass
 [checkct:info] 2023 / 2023 memory access checks pass
@@ -3891,7 +4028,7 @@
              visited instructions (static)    3490
              
            
-[checkct:result] Program status is : secure (4.019)
+[checkct:result] Program status is : secure (3.748)
 [checkct:info] 1 visited path covering 3490 instructions
 [checkct:info] 3 / 3 control flow checks pass
 [checkct:info] 337 / 337 memory access checks pass

@@ -99,13 +99,23 @@ It is one hand-written script tied to this binary's addresses (0x20f80, 0x38ea0,
 
 - **Arguments that are secret values.** The model hands a function six pointers to secret bytes. A secret passed
   by value in a register (a selection flag, a table index, a 128-bit pair) is secret only if the script's `ARGS`
-  table declares it, from the signature and the function's first instructions; five are declared today. The first
-  record run predates the table's by-value lines: `by-value-rerun.log` in each record holds those functions again.
+  table declares it, from the signature and the function's first instructions; five are declared today.
 
 ## Records
 
 `records/<first 8 hex digits of MRENCLAVE>/` holds, per measured binary: `ct-check.log` (the run), `overflow-sites.txt`,
-`raw.txt` (the tool's output and the script per function). `by-value-rerun.log` and `by-value-rerun-raw.txt`: the functions with a declared
-by-value secret, run again with it secret. `review-rerun.log`: the slice comparison with its two lengths set, and every
-symbol naming a public or verifying key under the narrowed patterns (the co-author's review of #87). `BUILD`: the full
-MRENCLAVE, the commit and the runner's run, for the logs written before the script printed them.
+`raw.txt` (the tool's output and the script per function), and `BUILD` (the full MRENCLAVE, the commit and the
+runner's run with the same measurement). Both records are one complete run each of the script as committed
+(2026-12-17 21:26Z to 2026-12-18 06:54Z, limits 900 s and 6000 s); the earlier logs, made while the script was
+still changing and patched by partial reruns, are in the branch's history only.
+
+| | `7aab5535` (deployed, R18) | `b4a68619` (R19) |
+|---|---|---|
+| addresses checked | 43 | 63 |
+| `secure` | 43 | 50 |
+| `secure*` | 0 | 9 |
+| `outcome` | 0 | 2 |
+| public-input by reach | 0 | 1 |
+| `unknown` | 0 | 1 (`diffie_hellman`; its two-part check is above, `dh-composed.*`) |
+| public-input by name (not run) | 4 | 6 |
+| result line | every checked function is secure | NOT CLEAN, for the one `unknown` |
