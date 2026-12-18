@@ -112,6 +112,37 @@ consequence of a stub; none depends on the key beyond that one bit, and none on 
   in memory by a stub, and a computed jump out of a stub. `sign.cfg` bounds its inner loop by `cut at 0x530e0 if
   al = 0`: `al` is zero there only on the back edge.
 
+## Multiplications on secret operands (`records/b4a68619/mul/`)
+
+The same script, the same binary, with `FEATURES=control-flow,memory-access,multiplication` (limits 300 s and
+300 s; 2026-12-18 07:58Z to about 11:50Z). The tool then flags every multiply instruction with a secret-dependent
+operand, so this run is a list and not a verdict: its `insecure` lines mean "multiplies a secret", which the curve
+arithmetic must. It is the input to the question of data-dependent multiply timing on the processor (the request's
+§5.5), which no run of this tool answers.
+
+`mul-sites.txt` maps the 75 flagged instructions (203 reports) to their functions in the disassembly
+(`mul-sites.py`): ten leaf functions.
+
+| function | flagged | multiply instructions in the function |
+|---|---|---|
+| `polyval::backend::soft::U64x2::mul` (0x3a310) | 8 | 96 |
+| `FieldElement::from_repr` (0x59c90) | 7 | 7 |
+| `widening_mul_fixed` (0x5c450) | 7 | 7 |
+| `mul_montgomery_form` (0x5c610) | 8 | 9 |
+| `square_montgomery_form` (0x5c960) | 8 | 18 |
+| `SignedInt::lincomb_int` (0x5cf80) | 8 | 8 |
+| `field_impl::montgomery_reduce` (0x5e780) | 5 | 5 |
+| `scalar_impl::barrett_reduce` (0x5ed70) | 8 | 32 |
+| `FieldElement::retrieve` (0x60480) | 8 | 10 |
+| `invert_mod_u64` (0x61100) | 8 | 8 |
+
+Every other `insecure` line of that log is a caller that reaches one of these. What the list is not: complete per
+function. In four functions the tool flagged fewer instructions than the function has (8 of 96 in POLYVAL's
+multiply, 8 of 32 in the Barrett reduction), and we have not established why (a limit of the tool on reports per
+run, operands it resolved as public, or code it did not reach in the time). Read it as "at least these". With this
+feature on, the lines `by reach` also differ from the record run's, since a multiply makes a function `insecure`;
+the record run above is the one to read for control flow and memory access.
+
 ## What a run does not say
 
 - **Whole operations as one piece.** `ct-check.sh` checks functions one at a time. `ChainKey::sign`,
