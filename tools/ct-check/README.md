@@ -115,7 +115,7 @@ consequence of a stub; none depends on the key beyond that one bit, and none on 
 ## Multiplications on secret operands (`records/b4a68619/mul/`)
 
 The same script, the same binary, with `FEATURES=control-flow,memory-access,multiplication` (limits 300 s and
-300 s; 2026-12-18 07:58Z to about 11:50Z). The tool then flags every multiply instruction with a secret-dependent
+300 s; 2026-12-18 07:58Z to 09:55Z). The tool then flags every multiply instruction with a secret-dependent
 operand, so this run is a list and not a verdict: its `insecure` lines mean "multiplies a secret", which the curve
 arithmetic must. It is the input to the question of data-dependent multiply timing on the processor (the request's
 §5.5), which no run of this tool answers.
