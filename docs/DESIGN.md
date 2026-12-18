@@ -119,8 +119,13 @@ relies on, the first two are developer and audit tooling:
   `seq` than the witness has seen, so every fresh token fails the second check and the enclave
   refuses until the owner re-arms it (an owner-signed `Rearm { enclave_id, nonce, seq }` — with the
   owner nonce, so a captured Rearm cannot re-enable a later rollback; auditor R13). An old token
-  replayed after a rollback fails the first check once the chain has moved; **within `maxTipLag`
-  blocks of the rollback point it passes once** — `maxTipLag` is the residual, chosen small. The witness key can pause signing or
+  replayed after a rollback fails the first check only once the enclave's chain has moved more than
+  `maxTipLag` blocks past its tip; **a token whose `last_seen_seq` equals the rolled-back sequence passes
+  on every cycle, and an attacker who also pins the header feed keeps its tip fresh indefinitely** (the
+  judge disarms only on a token *ahead* of the enclave; `THREAT-MODEL.md §5`, the row on a replayed
+  witness token — the earlier wording here, "passes once", was wrong and is withdrawn, issue #92). So
+  this layer is detection and bar-raising, not a bound: it stops the rollback that does not also
+  replay a token and pin the feed. The witness key can pause signing or
   hide a rollback; it can never loosen the mandate or sign — so a hosted "watchtower" can hold it.
 - **No signature after a restart until the owner arms this load (R7, `audit/REQ-r7-arm-after-restart-design-2026-11-05.md`).**
   Every rollback is a restart: within a process the session high-water mark (§4a of `ENCLAVE.md`)
