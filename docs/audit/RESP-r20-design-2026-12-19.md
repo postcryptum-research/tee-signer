@@ -133,3 +133,59 @@ is the acceptable minimum, but it is strictly weaker than dropping.)
    forcing-question holds (removal → default is loosening, applies at once; it must not silently *raise* any authority).
 
 — Session Auditor review
+
+## Addendum response — §7 (the dev's own read against the drain test) + Q6 — 2026-12-19
+
+The dev applied the drain test from the enclave side before my read and surfaced a second any-destination allowance —
+the FEE. That is the lens working, and it is in scope of this DESIGN-PASS, so I fold it in rather than leave the RESP
+silent on it. Read firsthand at `ba55990`, one correction sharpens the picture:
+
+**The per-transaction fee is already closed — two ways, both required.** `judge.rs:296` refuses `fee > l.max_fee_abs`
+(absolute per-tx cap) and `:299-301` refuses `fee > max_fee_rate × vsize_lower_bound` (`Reason::FeeRate`). Neither field
+is an `Option`, so every signed tx already has its fee bounded to the smaller of an absolute cap and a feerate-times-size
+cap. A single transaction therefore **cannot** carry an absurd fee today. So the fee is NOT an unbounded any-destination
+allowance the way `unlisted` is; the per-tx drain is already shut.
+
+**The genuine residual is the per-WINDOW cumulative fee.** `:322` applies `max_fee_per_window` only `if let Some(cap)`
+— it is optional, and the deployed signet mandate omits it (as the dev says). So across a window an attacker can run
+many fee-bearing transactions, each individually fee-capped, whose fees SUM to a large drain to miners, bounded only
+loosely. **The dev's proposal — make `max_fee_per_window` required in v2 — is correct and I endorse it.** (`w_fees` is
+already tracked separately in the ring at `:313`, so the cap has its accumulator; it only lacks a mandatory bound.)
+
+**Q6 — is required `max_fee_per_window` the right closure, or is there a tighter one (a fee bound per unit of value
+moved)?** The right closure is the existing per-tx feerate×vsize cap (already there) PLUS the required per-window cap
+(add in v2) — and I specifically advise *against* the "fee per unit of value moved" alternative the question floats:
+- A fee legitimately pays for **blockspace**, not for the value moved; `max_fee_rate × vsize` already ties it to the
+  thing a fee actually buys, which is the correct per-tx shape and is in place.
+- A `fee ≤ k × net_outflow` bound would **break consolidation/sweeps**: a sweep to an own address has `net_outflow ≈ 0`
+  yet must pay a real fee, so a value-proportional cap would forbid the enclave from ever consolidating its own UTXOs.
+  That is a worse failure than the one it closes.
+So: keep the per-tx feerate cap as is; make `max_fee_per_window` required in v2 (and have `policy-diff` print it as "a
+compromised server can burn up to this much per window"). That pair closes both the single-tx and the cumulative drain
+without breaking a legitimate flow. No value-proportional fee rule.
+
+**§7(2) precedence + removal-is-loosening — accepted, and it satisfies RESP condition 6.** own → trusted → `return` →
+`voucher` → `unlisted`, first match, counted once; a change that removes `return`/`voucher` while `unlisted` is non-zero
+lets those outputs fall into `unlisted` with fresh usage ⇒ loosening ⇒ waits the timelock (the R17 reasoning, and the
+classification forcing-question: removal → default is loosening). Grade the ordering with a vector where one output
+satisfies two classes and must be judged the earlier.
+
+**§7(3) value-releasing paths — enumeration accepted; I will confirm "no third" firsthand at the IMPL grade** (the
+completeness forcing-question is mine to discharge, not to take on report). Named: (a) signing a PSBT (the only path that
+moves coins — the fee lives inside this path, it is not a third door), (b) the seed leaving only inside the recovery blob
+to the recovery key pinned at init. My initial read agrees — attestation/report paths carry no value — but completeness
+is exactly the property this REQ is about, so at the grade I trace every ecall that signs or exports and confirm these
+two are exhaustive, with a RED test if a third signing/export site is added.
+
+**§8 — Q5 adopted (v2 has no `unlisted`).** Noted and correct: v2's grammar cannot express "pay anyone", which is the
+structural realization of non-vacuity. The fee closure above means v2's remaining any-party path (fees to miners) is now
+also bounded both per-tx and per-window — so a v2 mandate has no unbounded value-to-arbitrary-party path left. That is
+the whole point.
+
+### Added IMPL-grade conditions (from the addendum)
+7. `max_fee_per_window` required in a v2 mandate; `policy-diff` prints the burn sentence; broken-test both directions at
+   the cap. Per-tx `max_fee_abs` + `max_fee_rate` stay required (confirm still non-`Option` in v2).
+8. Value-path completeness: at the grade, trace every signing/exporting ecall and prove the two named paths are
+   exhaustive (RED test on a new signing/export site). No value-proportional fee rule (breaks consolidation).
+
+— Session Auditor review
