@@ -9,3 +9,7 @@ e3d14c568c1081ca3db87a42a94a43f55ead4ce4:docs/audit/REQ-r5-t2-azure-impl-2026-11
 4fb7512d20f6d70eebaa3ab71e2954c80605890f:docs/studies/NOSTD-ENCLAVE-LAB-2026-11-03.md:generic-api-key:959
 # the sha256 of the PUBLIC Intel SGX repository key file, pinned in the build recipe (re-audit of 2026-12-06; the name holds KEY)
 7c49a9b7915fb18374191bac2b5ed3d8a55380af:docker/Dockerfile.enclave-build:generic-api-key:47
+# 2026-12-19 (issue #97): the 40-hex fingerprint of Intel's PUBLIC package-signing key, pinned in the two build
+# recipes; a public value, not a credential. Excluded by the exact finding, as above.
+30cc93f8e629ee6bf73137d834049b353d552637:btcpay/docker/Dockerfile.signerd-t2:generic-api-key:34
+30cc93f8e629ee6bf73137d834049b353d552637:docker/Dockerfile.enclave-build:generic-api-key:49

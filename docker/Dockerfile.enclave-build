@@ -42,13 +42,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential ca-certificates curl gnupg python3 openssl binutils git pkg-config libtss2-dev xz-utils \
     && rm -rf /var/lib/apt/lists/*
 # Intel SGX repository, every package pinned to what the cluster runs (measured on sgx-node-3).
-# The repository key is checked against its sha256 (recorded 2026-12-06; fingerprint 1504 34D1 488B F803 08B6 9398
-# E5C7 F0FA 1C6C 6C3C, expires 2027-03-20) before apt trusts it: another key under the same URL fails the build.
-ARG INTEL_SGX_KEY_SHA256=92f96f84281031d889deb81060c44325f0481aee621ae47a15ae1df4431b4a23
+# The repository KEY is pinned by its fingerprint (1504 34D1 488B F803 08B6 9398 E5C7 F0FA 1C6C 6C3C, expires
+# 2027-03-20), not the file by its hash: on 2026-12-18 Intel added a second key to the file, which nothing but the
+# URL vouches for (see the issue on the key file). Only the pinned key is exported into apt's keyring; a file without
+# it, or an export that holds anything else, fails the build. Another key under the same URL is never trusted.
+ARG INTEL_SGX_KEY_FPR=150434D1488BF80308B69398E5C7F0FA1C6C6C3C
 RUN mkdir -p /etc/apt/keyrings && \
     curl -fsSL https://download.01.org/intel-sgx/sgx_repo/ubuntu/intel-sgx-deb.key -o /tmp/intel-sgx-deb.key && \
-    echo "${INTEL_SGX_KEY_SHA256}  /tmp/intel-sgx-deb.key" | sha256sum -c - && \
-    gpg --dearmor -o /etc/apt/keyrings/intel-sgx.gpg < /tmp/intel-sgx-deb.key && rm /tmp/intel-sgx-deb.key && \
+    export GNUPGHOME="$(mktemp -d)" && \
+    gpg --batch --quiet --import /tmp/intel-sgx-deb.key && \
+    gpg --batch --export "${INTEL_SGX_KEY_FPR}" > /etc/apt/keyrings/intel-sgx.gpg && \
+    test -s /etc/apt/keyrings/intel-sgx.gpg && \
+    test "$(gpg --batch --show-keys --with-colons /etc/apt/keyrings/intel-sgx.gpg | awk -F: '$1=="pub"{p=1;next} p&&$1=="fpr"{print $10;p=0}')" = "${INTEL_SGX_KEY_FPR}" && \
+    rm -rf "$GNUPGHOME" /tmp/intel-sgx-deb.key && \
     echo 'deb [arch=amd64 signed-by=/etc/apt/keyrings/intel-sgx.gpg] https://download.01.org/intel-sgx/sgx_repo/ubuntu jammy main' > /etc/apt/sources.list.d/intel-sgx.list && \
     apt-get update && apt-get install -y --no-install-recommends \
         libsgx-headers=2.28.100.1-jammy1 \
