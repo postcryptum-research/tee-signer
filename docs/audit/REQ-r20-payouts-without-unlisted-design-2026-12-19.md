@@ -159,3 +159,16 @@ that test, before the auditor's own read, so the request carries what the dev al
 
 Question 6 for the auditor: is the required `maxFeePerWindow` of item 1 the right closure for the fee, or do you see a
 tighter one (a fee bound per unit of value moved)?
+
+## 8. After the DESIGN-PASS (`RESP-r20-design-2026-12-19.md`, 2026-12-19)
+
+The verdict was written against the request before §7. Taken from it:
+
+- **Q5 adopted: mandate version 2 has no `unlisted` at all.** Its grammar cannot say "pay any address". §3.3 changes
+  accordingly: `unlisted` exists only in version-1 mandates, which the documents label as the open allowance. With
+  that, the precedence of §7 item 3 in version 2 is own, trusted, `return`, `voucher`, else refuse; and removing a
+  class is a tightening (its outputs are refused), as condition 6 has it.
+- Conditions 1 to 6 are the implementation's checklist; the reserved voucher-key slot (Q4) is in the version-2 format
+  from the start.
+- **Still open with the auditor: §7's question 6** (the fee as an any-destination allowance; `maxFeePerWindow`
+  required in version 2). The implementation treats it as required unless the auditor rules otherwise.
