@@ -172,7 +172,7 @@ is closed for this wallet. The same measurement is built on a GitHub runner by t
 a machine that is neither the project's nor a developer's. Two things are open on it and are current work: the
 enclave's quote covers the wallet's card without the chain's birth, which the owner's tool checks through the
 identity signature instead (issue #78), and a timing advisory in a dependency of the chain key's signature (issue
-#76). Deployments and their record: [`deploy/README.md`](deploy/README.md); the
+#76: the build that replaces the dependency is reviewed and merged, and is not deployed yet). Deployments and their record: [`deploy/README.md`](deploy/README.md); the
 open conditions of the audit rounds: [`docs/audit/CONDITIONS.md`](docs/audit/CONDITIONS.md).
 
 ## Docs
