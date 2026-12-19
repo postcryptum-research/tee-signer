@@ -10,8 +10,12 @@ use alloc::vec::Vec;
 
 use crate::encoding::{Dec, DecodeError, Enc};
 
-/// Current mandate encoding version.
+/// The first mandate encoding: `destinations.unlisted` pays any address within its caps.
 pub const MANDATE_VERSION: u16 = 1;
+/// The second mandate encoding (REQ-r20): no `unlisted` class. A payment to an address the owner did not list is
+/// either the `return` of a received coin to the one script that paid it, or carries the owner's `voucher`;
+/// anything else is refused. `limits.maxFeePerWindow` is required.
+pub const MANDATE_VERSION_2: u16 = 2;
 
 /// Bounds enforced by `validate` and by the decoder (the decoder's bounds are the loose ones that
 /// keep allocation sane; `validate` holds the exact ones).
@@ -171,13 +175,29 @@ pub struct ClassCaps {
     pub max_per_window: u64,
 }
 
+/// The version 2 classes for payments to addresses the owner did not list (REQ-r20 §8, §10, §11).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Payouts {
+    /// `destinations.return`: caps on returns of received coins to the script that paid them. The rule itself
+    /// needs no cap (a coin is returned once, to one script); the caps bound what a server can make the wallet
+    /// send back in a window.
+    pub ret: ClassCaps,
+    /// `destinations.voucher.maxPerWindow`: the sum the owner's vouchers may release in a window.
+    pub voucher_max_per_window: u64,
+    /// `destinations.voucher.key`: a P-256 key (SEC1 uncompressed) that may sign vouchers instead of the owner
+    /// key; `None` means only the owner key signs them.
+    pub voucher_pk: Option<[u8; 65]>,
+}
+
 /// `destinations` section.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Destinations {
     /// Trusted destinations.
     pub trusted: Vec<TrustedDest>,
-    /// Caps for everything else.
+    /// Version 1: caps for everything else. Version 2 has no such class: both caps are zero and are not encoded.
     pub unlisted: ClassCaps,
+    /// Version 2: the `return` and `voucher` classes. `None` in version 1.
+    pub payouts: Option<Payouts>,
 }
 
 /// `limits` section.
@@ -331,6 +351,11 @@ pub enum Invalid {
     Checkpoint,
     /// Timelock zero.
     Timelock,
+    /// The version and the destination classes disagree: version 1 with `return`/`voucher`, version 2 without
+    /// them or with a non-zero `unlisted`; or the voucher key is not a P-256 point.
+    Payouts,
+    /// Version 2 without `limits.maxFeePerWindow` (REQ-r20 §7: the fee is a value path and gets its window cap).
+    FeeWindow,
 }
 
 impl Mandate {
@@ -365,8 +390,25 @@ impl Mandate {
             e.u64(t.max_per_tx);
             e.u64(t.max_per_window);
         });
-        e.u64(self.destinations.unlisted.max_per_tx);
-        e.u64(self.destinations.unlisted.max_per_window);
+        if self.version == MANDATE_VERSION_2 {
+            // A version 2 mandate that `validate` accepts always has `payouts`; one that does not is encoded
+            // with zero caps, so the bytes never grant what the structure did not hold.
+            let zero = Payouts {
+                ret: ClassCaps { max_per_tx: 0, max_per_window: 0 },
+                voucher_max_per_window: 0,
+                voucher_pk: None,
+            };
+            let p = self.destinations.payouts.as_ref().unwrap_or(&zero);
+            e.u64(p.ret.max_per_tx);
+            e.u64(p.ret.max_per_window);
+            e.u64(p.voucher_max_per_window);
+            e.option(p.voucher_pk.as_ref(), |e, k| {
+                e.fixed(k);
+            });
+        } else {
+            e.u64(self.destinations.unlisted.max_per_tx);
+            e.u64(self.destinations.unlisted.max_per_window);
+        }
         let l = &self.limits;
         e.u64(l.max_per_tx);
         e.u32(l.window_blocks);
@@ -404,7 +446,7 @@ impl Mandate {
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut d = Dec::new(bytes);
         let version = d.u16()?;
-        if version != MANDATE_VERSION {
+        if version != MANDATE_VERSION && version != MANDATE_VERSION_2 {
             return Err(DecodeError);
         }
         let network = Network::from_u8(d.u8()?)?;
@@ -427,7 +469,14 @@ impl Mandate {
             let max_per_window = d.u64()?;
             Ok(TrustedDest { label, matcher, max_per_tx, max_per_window })
         })?;
-        let unlisted = ClassCaps { max_per_tx: d.u64()?, max_per_window: d.u64()? };
+        let (unlisted, payouts) = if version == MANDATE_VERSION_2 {
+            let ret = ClassCaps { max_per_tx: d.u64()?, max_per_window: d.u64()? };
+            let voucher_max_per_window = d.u64()?;
+            let voucher_pk = d.option(|d| d.fixed::<65>())?;
+            (ClassCaps { max_per_tx: 0, max_per_window: 0 }, Some(Payouts { ret, voucher_max_per_window, voucher_pk }))
+        } else {
+            (ClassCaps { max_per_tx: d.u64()?, max_per_window: d.u64()? }, None)
+        };
         let limits = Limits {
             max_per_tx: d.u64()?,
             window_blocks: d.u32()?,
@@ -473,7 +522,7 @@ impl Mandate {
             version,
             network,
             wallet: WalletSpec { fingerprint, account, script_types },
-            destinations: Destinations { trusted, unlisted },
+            destinations: Destinations { trusted, unlisted, payouts },
             limits,
             rules: Rules { sighash, payjoin, op_return, rbf },
             checkpoint,
@@ -492,8 +541,25 @@ impl Mandate {
     /// Structural validation (`POLICY.md §3`). Independent of any sealed state; the network and
     /// wallet match against the sealed values is `update`'s job.
     pub fn validate(&self) -> Result<(), Invalid> {
-        if self.version != MANDATE_VERSION {
-            return Err(Invalid::Version);
+        match (self.version, &self.destinations.payouts) {
+            (MANDATE_VERSION, None) => {}
+            (MANDATE_VERSION, Some(_)) => return Err(Invalid::Payouts),
+            (MANDATE_VERSION_2, None) => return Err(Invalid::Payouts),
+            (MANDATE_VERSION_2, Some(p)) => {
+                let u = &self.destinations.unlisted;
+                if u.max_per_tx != 0 || u.max_per_window != 0 {
+                    return Err(Invalid::Payouts);
+                }
+                if let Some(pk) = &p.voucher_pk {
+                    if crate::update::parse_p256_pubkey(pk).is_none() {
+                        return Err(Invalid::Payouts);
+                    }
+                }
+                if self.limits.max_fee_per_window.is_none() {
+                    return Err(Invalid::FeeWindow);
+                }
+            }
+            _ => return Err(Invalid::Version),
         }
         let a = &self.wallet.account;
         if a.purpose != 84 || a.coin != self.network.coin_type() {
@@ -624,7 +690,8 @@ pub fn compare(installed: &Mandate, new: &Mandate) -> Result<Change, Immutable> 
             tight = false;
         }
     };
-    // version: equal only (decoder already pins it; stated for completeness)
+    // version: equal only. A move between version 1 and version 2 changes which classes exist, so it is never a
+    // tightening, in either direction: it waits the timelock like every change that is not provably restrictive.
     clear(installed.version == new.version);
     // trusted: the set of trusted classes may not change in a tightening (REQ-r17 §1, H-1 of the re-audit of
     // 2026-12-06). Every new entry exists in installed and every installed entry exists in new, under the same label
@@ -647,6 +714,18 @@ pub fn compare(installed: &Mandate, new: &Mandate) -> Result<Change, Immutable> 
     let (ou, nu) = (installed.destinations.unlisted, new.destinations.unlisted);
     clear(nu.max_per_tx <= ou.max_per_tx);
     clear(nu.max_per_window <= ou.max_per_window);
+    // return and voucher (REQ-r20): a cap may only go down. The voucher key: unchanged, or removed (only the
+    // owner key signs vouchers then); a key added or replaced gives someone new the power to release funds.
+    match (&installed.destinations.payouts, &new.destinations.payouts) {
+        (None, None) => {}
+        (Some(o), Some(n)) => {
+            clear(n.ret.max_per_tx <= o.ret.max_per_tx);
+            clear(n.ret.max_per_window <= o.ret.max_per_window);
+            clear(n.voucher_max_per_window <= o.voucher_max_per_window);
+            clear(n.voucher_pk.is_none() || n.voucher_pk == o.voucher_pk);
+        }
+        _ => clear(false),
+    }
     let (ol, nl) = (installed.limits, new.limits);
     clear(nl.max_per_tx <= ol.max_per_tx);
     clear(nl.window_blocks >= ol.window_blocks);

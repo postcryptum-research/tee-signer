@@ -844,6 +844,9 @@ fn to_mandate(j: &MandateJson) -> Result<Mandate> {
                 max_per_tx: j.destinations.unlisted.max_per_tx,
                 max_per_window: j.destinations.unlisted.max_per_window,
             },
+            // version 2 (REQ-r20) is built by `policy-build` once the enclave side enforces it; until then this
+            // tool writes version 1 only
+            payouts: None,
         },
         limits: Limits {
             max_per_tx: j.limits.max_per_tx,

@@ -133,6 +133,7 @@ pub fn base_mandate(w: &Wallet, cold: &Wallet) -> Mandate {
                 max_per_window: 5 * BTC,
             }],
             unlisted: ClassCaps { max_per_tx: 1_000_000, max_per_window: 5_000_000 },
+            payouts: None,
         },
         limits: Limits {
             max_per_tx: BTC,
