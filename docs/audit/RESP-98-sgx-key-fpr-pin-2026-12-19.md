@@ -51,9 +51,8 @@ self-signature and our pinned key does not sign it, so there is no chain from ou
 the old key; a scheduled check of which key signs InRelease is the right trigger to watch. Treat
 2027-03-20 as the hard deadline to have the out-of-band authentication in hand.
 
-## Cross-project note
+## Other projects
 
-The same 2026-12-18 rotation hits our other SGX recipes, which are unpinned (`curl | gpg --dearmor`):
-bridge (`docker/Dockerfile`, `docker/Dockerfile.prover`) and phoenix
-(`EthSignerEnclave/Dockerfile.azure`); perp's measured build is insulated by its sgx-mirror sha256
-`.deb` pins. The fingerprint-pin pattern is being routed to those projects separately.
+The same key file is used by build recipes outside this repository. Those projects are private and are handled
+through their own channels; nothing about them belongs in this public record. (A paragraph that named them was
+removed on 2026-12-19 at the co-author's request.)
