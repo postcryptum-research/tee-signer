@@ -1,0 +1,135 @@
+# REQ-r20 — payouts that do not pay unknown addresses — design — 2026-12-19
+
+**To the auditor. Design only: no line of `core/` or `enclave/` is written before a DESIGN-PASS.** No urgency against
+the rounds already in your queue (R19's implementation, the agent-keys audit); this one waits its turn.
+
+Issue #94. The owner's direction of 2026-12-19: the `unlisted` budget is the product's weak assumption, and the
+design should aim at not paying addresses the owner does not know.
+
+## 1. What holds today, read in the code at `main` (`ba55990`)
+
+- `core/src/classify.rs` gives every output one of three classes: own (derived in the enclave, I3), trusted (matches an
+  entry of the mandate), and `Unlisted` — "every output that is neither own nor trusted" (`docs/POLICY.md` §3).
+- `core/src/judge.rs` bounds `Unlisted` by `destinations.unlisted.maxPerTx` and `maxPerWindow`, and by the window's
+  whole outflow. Nothing else is asked of an unlisted output: its address is whatever the PSBT carries.
+- The PSBT comes from the host. So a root on the server, with no rollback and no fault in the enclave, obtains
+  signatures to addresses of his choice up to `unlisted.maxPerWindow` in any window, until the owner freezes
+  (`docs/THREAT-MODEL.md`, the "Cannot" paragraph and the rows on V1). The documents say so; the design is what is weak.
+- With `unlisted` at 0 the loss to an attacker's address is zero, and a rollback re-spends only budgets whose
+  destinations are the owner's own. Then the wallet cannot pay a customer at all.
+- Every own input already needs its full previous transaction (`non_witness_utxo`, I2: the txid is recomputed).
+
+## 2. What BTCPay gives a signer to work with (its documentation, read 2026-12-19)
+
+- A refund is a pull payment made from a paid invoice. The store shares a claim link; "Once a customer clicks on the
+  link you've provided adds their refund bitcoin address and claims the invoice, the next step is to process a refund"
+  (docs.btcpayserver.org/Refund).
+- Nothing in the pages read commits a refund address at payment time or proves that the claimant is the payer; "Anyone
+  who has it [the claim link] may submit a claim against the available limit, although the store can reject an
+  unapproved payout" (docs.btcpayserver.org/Users/pull-payments).
+- A payout waits in "Awaiting Approval" until the store approves it; approval may be automatic per pull payment.
+
+So in stock BTCPay the only thing that vouches for a payout address is the store's approval, given on the server:
+exactly the party the threat model distrusts. `docs/POLICY.md` §4 refuses "approved payout lists from BTCPay" for that
+reason, and that stays.
+
+## 3. The proposal: two new destination classes, and `unlisted` named as what it is
+
+An output that is neither own nor trusted is judged, in this order, as one of:
+
+### 3.1 `return` — the coin goes back to where it came from (no owner present, nothing taken from the host)
+
+**Rule.** An output with script `S` and amount `a` is of class `return` when the transaction has an own input `I`
+whose previous transaction `T` (already required, I2) has an input `J` such that:
+
+1. the PSBT carries the full transaction `G` that `J` spends (a new per-input proprietary field; the enclave recomputes
+   `G`'s txid and compares it with `J`'s outpoint, as I2 does for `T`);
+2. `S` equals the script of the output of `G` that `J` spends;
+3. `a` ≤ the value of the own output of `T` that `I` spends, and each `I` backs at most one `return` output in the
+   transaction.
+
+In words: the wallet received a coin in `T`; a `return` output sends at most that coin's value to an address that
+funded `T`, and the transaction spends that very coin.
+
+**Why the host cannot bend it.** `T` and `G` are bound by hashes down from the outpoint the enclave signs for; a forged
+`T` or `G` gives a signature for a coin that does not exist, which is never mined. The address is read out of the
+chain's own data, not out of anything the host asserts.
+
+**Why it needs no counter and no state.** The refund spends the coin it refunds. The chain lets a coin be spent once,
+so a rollback, a fork of the state or a replay cannot repeat a `return`: the second one is a double spend. This class
+has no rollback loss by construction.
+
+**What an attacker gets.** Only what he paid in himself: to receive a `return` he must own an input of `T`. He can
+also push other payers' coins back to those payers, which costs the merchant those sales and him nothing gained; that
+is bounded by `return`'s own caps (§3.4) and by the freeze.
+
+**Limits of the class, named.**
+- The coin must still be unspent: a refund after the coin was swept or consolidated is not a `return`.
+- The money goes to the paying address, which for a customer who paid from an exchange is the exchange's. BTCPay's
+  documentation prefers asking the customer for an address for this reason. The owner chooses per mandate whether the
+  class is on.
+- A `T` with inputs of several parties (a coinjoin, a batched payment) lets any of them be the target. With
+  `rules.payjoin: inflow-only` the merchant's own input may be among them; a `return` to an own script is an own
+  output and is not counted here.
+- Fees: the refund's fee comes out of the same net outflow as today.
+- One more full transaction per refunded coin in the PSBT (size and parsing in the trusted code; bounds in §5).
+
+### 3.2 `voucher` — an address the owner signed for (the owner present, off the server)
+
+**Rule.** The owner's key signs a voucher `{enclave_id, script S, max amount, not-after height, voucher nonce}` with
+`owner-cli` on his own device, as he signs a mandate today. The PSBT carries the voucher next to the output. The
+enclave checks the signature under the pinned owner key, `S`, the amount and the height, and records the nonce in
+sealed state so one voucher pays once.
+
+**Cost, said plainly.** This is the per-payout owner approval that `docs/POLICY.md` §4 declined ("that would be a
+hardware wallet"). It is proposed as an option for the payouts `return` cannot serve (payroll, a customer who must be
+paid to a new address), not as the main path. A voucher's replay under a rollback pays the same approved address
+again; its loss is bounded by the voucher and lands at an address the owner chose, and the freshness designs of R7/R9
+apply to the nonce as to every other counter in the state.
+
+### 3.3 `unlisted` stays, off by default, and is described as a hole
+
+`destinations.unlisted` keeps its meaning and its caps for an owner who decides to carry the risk. Changes:
+- `owner-cli policy-build` writes `unlisted` as 0/0 unless asked, and `policy-diff` prints, for a non-zero value, the
+  sentence "a compromised server can take up to this much per window".
+- `README.md`, `docs/POLICY.md`, `docs/THREAT-MODEL.md` and the FAQ call it what it is: a bounded allowance to any
+  address, not a protection.
+
+### 3.4 Caps
+
+`destinations.return: { maxPerTx, maxPerWindow }` and `destinations.voucher: { maxPerWindow }`, both absent = class
+off. Both count toward `limits.window.maxOutflow` like every class.
+
+## 4. Mandate and wire changes
+
+- Mandate version 2 with the two optional objects of §3.4; a version-1 mandate keeps today's behaviour exactly.
+- A loosening by `docs/POLICY.md` §6's table: adding or raising `return` or `voucher` waits the timelock; removing or
+  lowering applies at once.
+- PSBT proprietary fields: per input, the grandparent transaction(s) for `return`; per output, a voucher.
+- Sealed state: the used voucher nonces (bounded count, like the trusted entries; the bound is part of this REQ's
+  implementation and must seal within the existing blob size — the lesson of the sixty-fifth entry).
+- New refusal reasons, each with vectors: grandparent missing or txid mismatch; `return` script mismatch; `return`
+  above the coin; two `return`s on one coin; voucher signature, enclave id, script, amount, height, nonce reuse;
+  the two classes' caps.
+
+## 5. Questions for the auditor
+
+1. Is §3.1's binding sound as stated: does anything let the host choose `S` other than by being a funder of `T`?
+   Particular doubts: a `T` whose input `J` spends a script the attacker controls only jointly; taproot key-path inputs
+   (the script is in `G`, not in `J`'s witness, which is why `G` is required for every type); a `T` that is itself
+   unconfirmed or replaced.
+2. Is "the chain lets a coin be spent once" enough to leave `return` without a window counter, or should the caps of
+   §3.4 stay as a second bound (my proposal: they stay, for the griefing case)?
+3. Parsing two more levels of host-supplied transactions in the trusted code: which bounds do you want on `G`
+   (size, count per PSBT), given the existing limits on `T`?
+4. `voucher`: is the owner's mandate key the right key for it, or does it need its own domain separation tag and
+   possibly a delegated, weaker key (a second device that can approve payouts and cannot change the mandate)?
+5. Is there a reason to keep `unlisted` in version 2 at all, or should version 2 drop it and leave it to version-1
+   mandates?
+
+## 6. Not in this request
+
+- Any payer-side commitment of a refund address at payment time: no wallet or BTCPay support exists to build on.
+- The plugin's part (asking NBXplorer for `G`, a "refund to source" action, vouchers in the payout processor): host
+  side, untrusted, follows the enclave's rules.
+- Deployment and the migration of the T2 wallet to a version-2 mandate.
