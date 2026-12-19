@@ -23,12 +23,20 @@ RUN sed -i "s|http://archive.ubuntu.com/ubuntu|https://snapshot.ubuntu.com/ubunt
     printf 'Package: *\nPin: origin "snapshot.ubuntu.com"\nPin-Priority: 1001\n' > /etc/apt/preferences.d/99snapshot && \
     apt-get update && apt-get install -y --no-install-recommends --allow-downgrades openssl libssl3 ca-certificates && \
     rm -rf /var/lib/apt/lists/*
+# Intel's repository key is pinned by fingerprint, as in docker/Dockerfile.enclave-build (only that key reaches apt's
+# keyring; the file at the URL gained a second key on 2026-12-18 that nothing else vouches for).
 # libtss2-*: the daemon's `tss` TPM transport (REQ-r9) — used only when the compose fragment
 # opt-add-tee-signer-tpm.custom maps /dev/tpmrm0 and sets SIGNERD_TPM; inert otherwise.
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl gnupg libprotobuf23 zlib1g \
         libtss2-esys-3.0.2-0 libtss2-tctildr0 libtss2-tcti-device0 libtss2-mu0 libtss2-sys1 && \
     mkdir -p /etc/apt/keyrings && \
-    curl -fsSL https://download.01.org/intel-sgx/sgx_repo/ubuntu/intel-sgx-deb.key | gpg --dearmor -o /etc/apt/keyrings/intel-sgx.gpg && \
+    curl -fsSL https://download.01.org/intel-sgx/sgx_repo/ubuntu/intel-sgx-deb.key -o /tmp/intel-sgx-deb.key && \
+    export GNUPGHOME="$(mktemp -d)" INTEL_SGX_KEY_FPR=150434D1488BF80308B69398E5C7F0FA1C6C6C3C && \
+    gpg --batch --quiet --import /tmp/intel-sgx-deb.key && \
+    gpg --batch --export "${INTEL_SGX_KEY_FPR}" > /etc/apt/keyrings/intel-sgx.gpg && \
+    test -s /etc/apt/keyrings/intel-sgx.gpg && \
+    test "$(gpg --batch --show-keys --with-colons /etc/apt/keyrings/intel-sgx.gpg | awk -F: '$1=="pub"{p=1;next} p&&$1=="fpr"{print $10;p=0}')" = "${INTEL_SGX_KEY_FPR}" && \
+    rm -rf "$GNUPGHOME" /tmp/intel-sgx-deb.key && \
     echo 'deb [arch=amd64 signed-by=/etc/apt/keyrings/intel-sgx.gpg] https://download.01.org/intel-sgx/sgx_repo/ubuntu jammy main' > /etc/apt/sources.list.d/intel-sgx.list && \
     apt-get update && apt-get install -y --no-install-recommends \
         libsgx-enclave-common=2.28.100.1-jammy1 \

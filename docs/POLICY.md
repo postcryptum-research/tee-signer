@@ -6,6 +6,13 @@ representation; the enclave sees only the **canonical binary encoding** produced
 sides (a misspelled cap must never become "unlimited"). Amounts are satoshis as unsigned integers;
 heights are block heights; there are no wall-clock fields.
 
+> **Read first: the mandate is the protection, so a wrong mandate is the vulnerability.** The enclave signs what the
+> mandate allows and nothing else; it cannot tell a good rule from a bad one. `THREAT-MODEL.md` §0 gives the test (name
+> the policy, then look for the input that satisfies it and still drains funds) and says where this format stands on
+> it. The plain consequence for version 1: `destinations.unlisted` above zero means a compromised server can take that
+> much per window, to any address, with no fault in the signer. Set it to `0` unless you accept exactly that
+> (issue #94; the replacement is designed in REQ-r20 and not yet written).
+
 ## 1. The one rule: the file is intent, the sealed state is law
 
 Editing a mandate file changes nothing. The enclave enforces only the mandate that was installed by
