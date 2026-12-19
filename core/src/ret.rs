@@ -181,7 +181,7 @@ mod tests {
         let g1 = funding(1, &[(PAYER, 50_000)]);
         let g2 = funding(2, &[(PAYER, 60_000)]);
         let t = spend(&[(&g1, 0), (&g2, 0)], &[(WALLET, 100_000)]);
-        assert_eq!(sole_funding_script(&t, &[g1.clone()]), Err(NotReturnable::GrandparentCount));
+        assert_eq!(sole_funding_script(&t, core::slice::from_ref(&g1)), Err(NotReturnable::GrandparentCount));
         assert_eq!(sole_funding_script(&t, &[g1.clone(), g2.clone(), g1]), Err(NotReturnable::GrandparentCount));
     }
 
