@@ -479,7 +479,7 @@ fn keygen_tpm(handle: u32, role: &str) -> Result<[u8; 65]> {
 
 impl Drop for OpenKey {
     fn drop(&mut self) {
-        // SigningKey zeroizes on drop in p256 0.13
+        // SigningKey zeroizes on drop (p256's own Drop; nothing to do here)
     }
 }
 
