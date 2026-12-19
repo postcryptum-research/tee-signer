@@ -172,3 +172,45 @@ The verdict was written against the request before §7. Taken from it:
   from the start.
 - **Still open with the auditor: §7's question 6** (the fee as an any-destination allowance; `maxFeePerWindow`
   required in version 2). The implementation treats it as required unless the auditor rules otherwise.
+
+## 9. Correction to §3.1 (2026-12-19): `return` as first written is unsound for a multi-party `T`
+
+Found by the co-author's review of this pull request; checked by the dev and correct. §3.1 took `S` from *any* input
+`J` of `T` and bounded the amount by the wallet's coin. Nothing tied the amount to what the owner of `J` put in. The
+input that satisfies the rule and drains funds: `T` is a coinjoin that pays the merchant, the attacker is one of its
+participants with an input from `S_att` (his own value returns to him as his own output of `T`), and root builds a
+`return` of the customer's whole payment to `S_att`. All three conditions of §3.1 hold. So §3.1's sentence "Only what
+he paid in himself" was false, the "limits" bullet on several parties understated it, and the review's answer (a) to
+Q1 rests on the same sentence. Bounding the amount by `J`'s value does not repair it, for the reason in brackets.
+
+**The rule that replaces conditions 1 and 2 of §3.1.** A coin `I` (an own output of `T`) is returnable only if
+**every input of `T` that does not spend a script of the wallet's own** spends an output with **one and the same
+script `S`**, each such output read from its full transaction `G_j` carried in the PSBT and matched by txid; the
+`return` output's script must equal that `S`. Condition 3 (amount ≤ the coin; one `return` per coin) stands.
+
+- Whether an input of `T` is the wallet's own is decided by the enclave's derivation over the script read from its
+  `G_j` (I3's rule), never by a label. So a `G_j` is required for every input of `T`, own or not.
+- What it covers: a payer who pays from one address; a batch from one hot address; a payjoin under `inflow-only`
+  (the merchant's own inputs are set aside by the bullet above).
+- What it does not cover: a coinjoin, and a payer who combines coins from several addresses. Those refunds are not a
+  `return`; they need a `voucher`.
+- Why this is the line: which scripts belong to one party is not on the chain. One script on every foreign input is
+  the only statement of "one payer" the enclave can check from transaction data. A shared script (a multisig) is one
+  payer for this purpose: the refund goes back under the same joint control.
+- Bounds for the trusted parser change with it: `T` may have at most a stated number of inputs for its coin to be
+  returnable (proposal: 8), each with one `G_j` under the size bound of Q3. Over the count: not returnable, a named
+  refusal, nothing truncated.
+
+**"No rollback loss by construction" now holds without the qualification the review raised**, because the class no
+longer contains a destination the host chooses: a rolled-back enclave can re-sign a `return` only to the payer's own
+script, and the chain still takes one spend per coin.
+
+**The product consequence, for the owner (the co-author's question 2).** With `unlisted` gone from version 2 (§8), a
+refund to a customer who paid from several addresses or through a coinjoin has no unattended path: the owner signs a
+`voucher` for it. The dev's position, to be confirmed by the owner: accept that (option a). Keeping `unlisted` as an
+opt-in would put back the rule the owner asked to remove, for the convenience of the minority of refunds that `return`
+cannot serve.
+
+**For the auditor:** Q1's answer (a) and condition 1 need a second read against this section; new vectors: a `T` with
+two foreign scripts (refuse), a `T` with one foreign script on several inputs (accept), a `T` with own inputs plus one
+foreign script (accept), a missing or mismatched `G_j` on any input (refuse), `T` over the input count (refuse).
