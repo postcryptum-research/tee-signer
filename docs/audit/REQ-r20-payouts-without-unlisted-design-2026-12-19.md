@@ -242,3 +242,10 @@ per coin.
   foreign script, the payjoin case (refuse, with the amount of the over-refund it would have allowed in the test's
   name); a missing or mismatched `G_j` on any input (refuse); `T` over the input count (refuse); amount above the
   coin (refuse); two returns on one coin (refuse).
+
+## 11. The owner's decision (2026-12-19)
+
+Asked whether refunds that `return` cannot serve (a coinjoin, a payer with several addresses, a payjoin) get only the
+voucher path or `unlisted` returns to version 2 as an opt-in, the owner answered: only by the owner's signature.
+So §8 stands without a transition clause: a version-2 mandate has own, trusted, `return` (§10) and `voucher`, and
+refuses every other output.
