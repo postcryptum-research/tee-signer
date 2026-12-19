@@ -37,7 +37,7 @@ pub fn p256_key(b: u8) -> P256Key {
     let mut bytes = [b; 32];
     bytes[0] = 1;
     let sk = p256::ecdsa::SigningKey::from_bytes((&bytes).into()).expect("scalar");
-    let point = sk.verifying_key().to_encoded_point(false);
+    let point = sk.verifying_key().to_sec1_point(false);
     let mut pk = [0u8; 65];
     pk.copy_from_slice(point.as_bytes());
     P256Key { sk, pk }

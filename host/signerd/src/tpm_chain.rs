@@ -214,7 +214,7 @@ mod tests {
             K(p256::ecdsa::SigningKey::from_slice(&[seed; 32]).unwrap())
         }
         fn pk(&self) -> [u8; 65] {
-            <[u8; 65]>::try_from(self.0.verifying_key().to_encoded_point(false).as_bytes()).unwrap()
+            <[u8; 65]>::try_from(self.0.verifying_key().to_sec1_point(false).as_bytes()).unwrap()
         }
         fn policy(&self) -> [u8; 32] {
             policy_signed_digest(&key_name(&self.pk()).unwrap())

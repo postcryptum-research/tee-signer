@@ -1,0 +1,64 @@
+binary: enclave.so
+MRENCLAVE: 7aab5535e4b64ff74d03f2e88dd0119e9e575a1ac947aedc8070d364ad2363a9
+commit: fcdd5be
+sha256: 7b65cc0257f904fc4d82007eefc5bdbbf387147d22672d726800a6904aa41414
+image:  binsec/binsec@sha256:2a51e455f055874d71cbf030a778e8be19455876bcd57c1845c163fed6fc482f
+limit:  900 s per function, 6000 s for the pass under the overflow assumption
+overflow checks in the binary: 153 jumps
+
+== 1. control (must be insecure)
+  <p256::arithmetic::scalar::Scalar as elliptic_curve::ops::Invert>::invert_vartime: insecure
+
+== 2. every function of the curve stack that is not public-input, and the hash / cipher leaves
+  secure    000000000003ac90  aes::soft::fixslice::aes256_encrypt
+  secure    000000000003b1d0  aes::soft::fixslice::aes256_key_schedule
+  secure    000000000005c420  crypto_bigint::ct_choice::<impl core::convert::From<crypto_bigint::ct_choice::CtChoice> for subtle::Choice>::from
+  secure    00000000000209a0  elliptic_curve::ecdh::diffie_hellman
+  public    000000000001fff0  elliptic_curve::public_key::PublicKey<C>::from_sec1_bytes
+  secure    000000000005afb0  <p256::arithmetic::field::FieldElement as ff::Field>::double
+  secure    000000000005b060  <p256::arithmetic::field::FieldElement as ff::Field>::invert
+  secure    000000000005af90  <p256::arithmetic::field::FieldElement as ff::Field>::sqrt
+  secure    0000000000059130  <p256::arithmetic::field::FieldElement as ff::Field>::square
+  secure    000000000005bd20  <p256::arithmetic::field::FieldElement as subtle::ConditionallySelectable>::conditional_select
+  secure    000000000005b320  <p256::arithmetic::field::FieldElement as subtle::ConstantTimeEq>::ct_eq
+  secure    0000000000059150  p256::arithmetic::field::FieldElement::from_bytes
+  secure    0000000000059210  p256::arithmetic::field::FieldElement::invert_unchecked
+  secure    000000000005a210  p256::arithmetic::field::FieldElement::is_odd
+  secure    0000000000059b60  p256::arithmetic::field::FieldElement::sqrt
+  secure    000000000005a340  p256::arithmetic::field::FieldElement::to_bytes
+  secure    0000000000058c40  p256::arithmetic::field::field_impl::fe_add
+  secure    0000000000058cf0  p256::arithmetic::field::field_impl::fe_mul
+  secure    0000000000059030  p256::arithmetic::field::field_impl::fe_neg
+  secure    00000000000590a0  p256::arithmetic::field::field_impl::fe_sub
+  secure    000000000005a7c0  p256::arithmetic::scalar::<impl core::convert::From<&p256::arithmetic::scalar::Scalar> for generic_array::GenericArray<u8,typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UTerm,typenum::bit::B1>,typenum::bit::B0>,typenum::bit::B0>,typenum::bit::B0>,typenum::bit::B0>,typenum::bit::B0>>>::from
+  secure    000000000005a780  p256::arithmetic::scalar::<impl core::convert::From<p256::arithmetic::scalar::Scalar> for generic_array::GenericArray<u8,typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UTerm,typenum::bit::B1>,typenum::bit::B0>,typenum::bit::B0>,typenum::bit::B0>,typenum::bit::B0>,typenum::bit::B0>>>::from
+  secure    000000000005b190  <p256::arithmetic::scalar::Scalar as core::cmp::PartialEq>::eq
+  secure    000000000005b1e0  <p256::arithmetic::scalar::Scalar as core::ops::arith::Add>::add
+  secure    000000000005b300  <p256::arithmetic::scalar::Scalar as core::ops::arith::Mul>::mul
+  secure    0000000000058ab0  <p256::arithmetic::scalar::Scalar as core::ops::arith::Mul<&p256::arithmetic::scalar::Scalar>>::mul
+  secure    000000000005af30  <p256::arithmetic::scalar::Scalar as elliptic_curve::ops::Invert>::invert
+  public    000000000005b360  <p256::arithmetic::scalar::Scalar as elliptic_curve::ops::Invert>::invert_vartime
+  secure    0000000000058ad0  <p256::arithmetic::scalar::Scalar as elliptic_curve::ops::Reduce<crypto_bigint::uint::Uint<4_usize>>>::reduce_bytes
+  secure    000000000005b0c0  <p256::arithmetic::scalar::Scalar as ff::PrimeField>::from_repr
+  secure    000000000005a4a0  p256::arithmetic::scalar::scalar_impl::q1_times_mu_shift_five
+  secure    000000000005a800  p256::arithmetic::scalar::Scalar::invert_unchecked
+  secure    000000000005aa60  p256::arithmetic::scalar::Scalar::multiply
+  secure    000000000005aeb0  p256::arithmetic::scalar::Scalar::to_bytes
+  secure    000000000005aef0  p256::<impl elliptic_curve::field::FieldBytesEncoding<p256::NistP256> for crypto_bigint::uint::Uint<4_usize>>::decode_field_bytes
+  secure    00000000000397b0  <polyval::backend::soft::U64x2 as core::ops::arith::Mul>::mul
+  public    00000000000199f0  <primeorder::affine::AffinePoint<C> as elliptic_curve::point::DecompressPoint<C>>::decompress
+  public    000000000003cc20  <primeorder::affine::AffinePoint<C> as elliptic_curve::point::DecompressPoint<C>>::decompress
+  secure    000000000001f430  <primeorder::point_arithmetic::EquationAIsMinusThree as primeorder::point_arithmetic::sealed::PointArithmetic<C>>::add
+  secure    0000000000053640  <primeorder::point_arithmetic::EquationAIsMinusThree as primeorder::point_arithmetic::sealed::PointArithmetic<C>>::add
+  secure    0000000000038d80  <primeorder::projective::ProjectivePoint<C> as core::ops::arith::Mul<S>>::mul
+  secure    00000000000582c0  <primeorder::projective::ProjectivePoint<C> as core::ops::arith::Mul<S>>::mul
+  secure    0000000000038650  <primeorder::projective::ProjectivePoint<C> as elliptic_curve::point::Double>::double
+  secure    0000000000057d00  <primeorder::projective::ProjectivePoint<C> as elliptic_curve::point::Double>::double
+  secure    0000000000038310  <primeorder::projective::ProjectivePoint<C> as group::Curve>::to_affine
+  secure    00000000000579c0  <primeorder::projective::ProjectivePoint<C> as group::Curve>::to_affine
+  secure    000000000009b7c0  sha2::sha256::compress256
+
+checked: 43 addresses; public-input by name: 4, by reach: 0
+secure* (secure under the assumption that the compiler's overflow checks do not fire): 0
+outcome (the one secret-dependent jump is a declared validity result): 0
+RESULT: every checked function is secure, secure* or outcome

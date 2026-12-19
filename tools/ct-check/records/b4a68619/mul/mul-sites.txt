@@ -1,0 +1,21 @@
+ 3a310   8  <polyval::backend::soft::U64x2 as core::ops::arith::Mul>::mul  [imul x8]
+          3a48b 3a492 3a4bb 3a4c7 3a4d4 3a4db 3a4e5 3a4ec
+ 59c90   7  <p256::arithmetic::field::FieldElement as ff::PrimeField>::from_repr  [mul x7]
+          59d97 59da8 59dc5 59de2 59df7 59e10 59e5b
+ 5c450   7  crypto_bigint::uint::mul::karatsuba::widening_mul_fixed  [mul x1, mulq x6]
+          5c487 5c4ac 5c4e3 5c508 5c534 5c573 5c59a
+ 5c610   8  crypto_bigint::modular::mul::mul_montgomery_form  [imul x1, mul x6, mulq x1]
+          5c6a7 5c6bf 5c6cb 5c6d7 5c6f6 5c715 5c733 5c754
+ 5c960   8  crypto_bigint::modular::mul::square_montgomery_form  [mul x8]
+          5c982 5c992 5c9a4 5c9b0 5c9be 5c9e7 5c9ff 5ca1a
+ 5cf80   8  crypto_bigint::modular::safegcd::SignedInt<_>::lincomb_int  [mulq x8]
+          5cfdb 5cfed 5d003 5d016 5d03a 5d049 5d058 5d065
+ 5e780   5  p256::arithmetic::field::field_impl::montgomery_reduce  [mul x5]
+          5e79b 5e7c2 5e7f4 5e82e 5e868
+ 5ed70   8  p256::arithmetic::scalar::scalar_impl::barrett_reduce  [mul x8]
+          5ed9b 5edae 5edc4 5edda 5ede9 5ee1b 5ee47 5ee66
+ 60480   8  <p256::arithmetic::field::FieldElement as crypto_bigint::modular::Retrieve>::retrieve  [mul x8]
+          604a3 604c5 604d7 604ea 60516 60522 60535 60561
+ 61100   8  crypto_bigint::uint::ref_type::invert_mod::<impl crypto_bigint::odd::Odd<crypto_bigint::uint::ref_type::UintRef>>::invert_mod_u64  [imul x8]
+          61113 61127 6112b 61133 61137 6113f 61143 6114a
+total 75 unmapped []

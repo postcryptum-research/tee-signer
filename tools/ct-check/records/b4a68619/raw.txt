@@ -1,0 +1,4035 @@
+### 0000000000060340 <p256::arithmetic::scalar::Scalar as crypto_bigint::traits::Invert>::invert_vartime 
+  script: starting from 0x0000000000060340
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[checkct:result] Instruction 0x05e24e has control flow leak (0.544s)
+[checkct:result] Instruction 0x05e25c has control flow leak (0.555s)
+[checkct:result] Instruction 0x05e26a has control flow leak (0.565s)
+[checkct:result] Instruction 0x05e278 has control flow leak (0.575s)
+[checkct:result] Instruction 0x05e688 has control flow leak (14.569s)
+
+### 000000000003b7f0 aes::soft::fixslice::aes256_encrypt 
+  script: starting from 0x000000000003b7f0
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          27
+               sat            27
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 4
+             max path depth                   5817
+             visited instructions (unrolled)  5817
+             visited instructions (static)    1579
+             
+           
+[checkct:result] Program status is : secure (2.257)
+[checkct:info] 1 visited path covering 1579 instructions
+[checkct:info] 31 / 31 control flow checks pass
+[checkct:info] 2000 / 2000 memory access checks pass
+
+### 000000000003bd30 aes::soft::fixslice::aes256_key_schedule 
+  script: starting from 0x000000000003bd30
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          39
+               sat            39
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 482
+             max path depth                   8358
+             visited instructions (unrolled)  8358
+             visited instructions (static)    1803
+             
+           
+[checkct:result] Program status is : secure (1.912)
+[checkct:info] 1 visited path covering 1803 instructions
+[checkct:info] 521 / 521 control flow checks pass
+[checkct:info] 2449 / 2449 memory access checks pass
+
+### 0000000000060f30 crypto_bigint::limb::ct::<impl ctutils::traits::ct_eq::CtEqSlice for crypto_bigint::limb::Limb>::ct_eq_slice 
+  script: starting from 0x0000000000060f30
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: rsi := 4
+  script: rcx := 4
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          1
+               sat            1
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 6
+             max path depth                   51
+             visited instructions (unrolled)  51
+             visited instructions (static)    30
+             
+           
+[checkct:result] Program status is : secure (0.091)
+[checkct:info] 1 visited path covering 30 instructions
+[checkct:info] 7 / 7 control flow checks pass
+[checkct:info] 9 / 9 memory access checks pass
+
+### 000000000005c610 crypto_bigint::modular::mul::mul_montgomery_form 
+  script: starting from 0x000000000005c610
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          9
+               sat            9
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          16
+               sat            0
+               unsat          6
+               unknown        10
+               time           242.47
+               average        15.15
+             
+           Exploration
+             total paths                      4
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               3
+             failed assertions                0
+             branching points                 12
+             max path depth                   467
+             visited instructions (unrolled)  467
+             visited instructions (static)    238
+             
+           
+[sse:warning] Threat to completeness :
+              - 3 SMT solver queries remain unsolved (-smt-timeout)
+[checkct:result] Program status is : unknown (242.734)
+[checkct:info] 1 visited path covering 238 instructions
+[checkct:info] 6 / 13 control flow checks pass
+[checkct:info] 104 / 104 memory access checks pass
+[checkct:warning] Exploration is incomplete:
+                  - 10 SMT solver queries remain unsolved (-smt-timeout)
+
+### 000000000005c610 crypto_bigint::modular::mul::mul_montgomery_form assume
+  script: starting from 0x000000000005c610
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          9
+               sat            9
+               unsat          0
+               time           0.01
+             
+             Satisfiability queries
+               total          8
+               sat            0
+               unsat          8
+               unknown        0
+               time           0.03
+               average        0.00
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 12
+             max path depth                   467
+             visited instructions (unrolled)  467
+             visited instructions (static)    238
+             
+           
+[checkct:result] Program status is : secure (0.467)
+[checkct:info] 1 visited path covering 238 instructions
+[checkct:info] 13 / 13 control flow checks pass
+[checkct:info] 104 / 104 memory access checks pass
+
+### 000000000005c960 crypto_bigint::modular::mul::square_montgomery_form 
+  script: starting from 0x000000000005c960
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          1
+               sat            1
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 25
+             max path depth                   474
+             visited instructions (unrolled)  474
+             visited instructions (static)    326
+             
+           
+[checkct:result] Program status is : secure (0.301)
+[checkct:info] 1 visited path covering 326 instructions
+[checkct:info] 26 / 26 control flow checks pass
+[checkct:info] 129 / 129 memory access checks pass
+
+### 0000000000061200 crypto_bigint::modular::pow::pow_init 
+  script: starting from 0x0000000000061200
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          1
+               sat            1
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 1
+             max path depth                   22
+             visited instructions (unrolled)  22
+             visited instructions (static)    28
+             
+           
+[checkct:result] Program status is : secure (0.086)
+[checkct:info] 1 visited path covering 28 instructions
+[checkct:info] 2 / 2 control flow checks pass
+[checkct:info] 4 / 4 memory access checks pass
+
+### 000000000005da10 crypto_bigint::modular::safegcd::invert_odd_mod_precomp 
+  script: starting from 0x000000000005da10
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+
+### 000000000005da10 crypto_bigint::modular::safegcd::invert_odd_mod_precomp assume
+  script: starting from 0x000000000005da10
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          2666
+               sat            2656
+               unsat          10
+               time           1273.80
+             
+             Satisfiability queries
+               total          2264
+               sat            0
+               unsat          2264
+               unknown        0
+               time           478.26
+               average        0.21
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 2563
+             max path depth                   89809
+             visited instructions (unrolled)  89809
+             visited instructions (static)    1549
+             
+           
+[checkct:result] Program status is : secure (1758.230)
+[checkct:info] 1 visited path covering 1549 instructions
+[checkct:info] 2945 / 2945 control flow checks pass
+[checkct:info] 29940 / 29940 memory access checks pass
+
+### 000000000005e160 crypto_bigint::modular::safegcd::invert_odd_mod_precomp 
+  script: starting from 0x000000000005e160
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[checkct:result] Instruction 0x05e24e has control flow leak (0.480s)
+[checkct:result] Instruction 0x05e25c has control flow leak (0.490s)
+[checkct:result] Instruction 0x05e26a has control flow leak (0.500s)
+[checkct:result] Instruction 0x05e278 has control flow leak (0.510s)
+[checkct:result] Instruction 0x05e688 has control flow leak (13.514s)
+
+### 000000000005e160 crypto_bigint::modular::safegcd::invert_odd_mod_precomp assume
+  script: starting from 0x000000000005e160
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[checkct:result] Instruction 0x05e24e has control flow leak (0.539s)
+[checkct:result] Instruction 0x05e25c has control flow leak (0.554s)
+[checkct:result] Instruction 0x05e26a has control flow leak (0.564s)
+[checkct:result] Instruction 0x05e278 has control flow leak (0.574s)
+[checkct:result] Instruction 0x05e688 has control flow leak (14.132s)
+
+### 000000000005ce00 crypto_bigint::modular::safegcd::shr_in_place_wide 
+  script: starting from 0x000000000005ce00
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: rdx := nondet
+  script: assume rdx < 64
+  script: assume rdx > 0
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          16
+               sat            16
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          10
+               sat            2
+               unsat          8
+               unknown        0
+               time           0.02
+               average        0.00
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 17
+             max path depth                   224
+             visited instructions (unrolled)  224
+             visited instructions (static)    426
+             
+           
+[checkct:result] Program status is : secure (0.398)
+[checkct:info] 1 visited path covering 426 instructions
+[checkct:info] 25 / 25 control flow checks pass
+[checkct:info] 89 / 89 memory access checks pass
+
+### 000000000005cf80 crypto_bigint::modular::safegcd::SignedInt<_>::lincomb_int 
+  script: starting from 0x000000000005cf80
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          1
+               sat            1
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 0
+             max path depth                   281
+             visited instructions (unrolled)  281
+             visited instructions (static)    281
+             
+           
+[checkct:result] Program status is : secure (0.300)
+[checkct:info] 1 visited path covering 281 instructions
+[checkct:info] 1 / 1 control flow checks pass
+[checkct:info] 91 / 91 memory access checks pass
+
+### 000000000005d370 crypto_bigint::modular::safegcd::SignedInt<_>::lincomb_int_reduce_shift_mod 
+  script: starting from 0x000000000005d370
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: r9 := nondet
+  script: assume r9 < 63
+  script: assume r9 > 0
+  script: @[rsp + 8, 8] := 0x30005000
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          16
+               sat            16
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          8
+               sat            2
+               unsat          6
+               unknown        0
+               time           0.01
+               average        0.00
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 21
+             max path depth                   845
+             visited instructions (unrolled)  845
+             visited instructions (static)    1056
+             
+           
+[checkct:result] Program status is : secure (0.899)
+[checkct:info] 1 visited path covering 1056 instructions
+[checkct:info] 31 / 31 control flow checks pass
+[checkct:info] 298 / 298 memory access checks pass
+
+### 000000000005d880 crypto_bigint::modular::safegcd::SignedInt<_>::norm 
+  script: starting from 0x000000000005d880
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: rdx := secret
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          1
+               sat            1
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 0
+             max path depth                   119
+             visited instructions (unrolled)  119
+             visited instructions (static)    119
+             
+           
+[checkct:result] Program status is : secure (0.216)
+[checkct:info] 1 visited path covering 119 instructions
+[checkct:info] 1 / 1 control flow checks pass
+[checkct:info] 42 / 42 memory access checks pass
+
+### 0000000000060f90 crypto_bigint::uint::encoding::fill_limbs_from_be_slice_truncated 
+  script: starting from 0x0000000000060f90
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: rsi := 32
+  script: rcx := 4
+  script: r8 := 256
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          29
+               sat            29
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 52
+             max path depth                   684
+             visited instructions (unrolled)  684
+             visited instructions (static)    434
+             
+           
+[checkct:result] Program status is : secure (0.313)
+[checkct:info] 1 visited path covering 434 instructions
+[checkct:info] 81 / 81 control flow checks pass
+[checkct:info] 164 / 164 memory access checks pass
+
+### 000000000005c450 crypto_bigint::uint::mul::karatsuba::widening_mul_fixed 
+  script: starting from 0x000000000005c450
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          1
+               sat            1
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 17
+             max path depth                   200
+             visited instructions (unrolled)  200
+             visited instructions (static)    116
+             
+           
+[checkct:result] Program status is : secure (0.153)
+[checkct:info] 1 visited path covering 116 instructions
+[checkct:info] 18 / 18 control flow checks pass
+[checkct:info] 106 / 106 memory access checks pass
+
+### 0000000000061170 crypto_bigint::uint::ref_type::bits::<impl crypto_bigint::uint::ref_type::UintRef>::leading_zeros 
+  script: starting from 0x0000000000061170
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: rsi := 4
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          5
+               sat            1
+               unsat          4
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 9
+             max path depth                   90
+             visited instructions (unrolled)  90
+             visited instructions (static)    43
+             
+           
+[checkct:result] Program status is : secure (0.136)
+[checkct:info] 1 visited path covering 43 instructions
+[checkct:info] 10 / 10 control flow checks pass
+[checkct:info] 15 / 15 memory access checks pass
+
+### 0000000000061100 crypto_bigint::uint::ref_type::invert_mod::<impl crypto_bigint::odd::Odd<crypto_bigint::uint::ref_type::UintRef>>::invert_mod_u64 
+  script: starting from 0x0000000000061100
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          1
+               sat            1
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 1
+             max path depth                   25
+             visited instructions (unrolled)  25
+             visited instructions (static)    33
+             
+           
+[checkct:result] Program status is : secure (0.078)
+[checkct:info] 1 visited path covering 33 instructions
+[checkct:info] 2 / 2 control flow checks pass
+[checkct:info] 2 / 2 memory access checks pass
+
+### 0000000000055910 crypto_bigint::uint::shr::<impl crypto_bigint::uint::Uint<_>>::shr 
+  script: starting from 0x0000000000055910
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: rdx := nondet
+  script: assume rdx < 256
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          3
+               sat            3
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          3
+               sat            1
+               unsat          2
+               unknown        0
+               time           0.00
+               average        0.00
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 2
+             max path depth                   129
+             visited instructions (unrolled)  129
+             visited instructions (static)    146
+             
+           
+[checkct:result] Program status is : secure (0.200)
+[checkct:info] 1 visited path covering 146 instructions
+[checkct:info] 3 / 3 control flow checks pass
+[checkct:info] 50 / 50 memory access checks pass
+
+### 0000000000020f80 elliptic_curve::ecdh::diffie_hellman 
+  script: starting from 0x0000000000020f80
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+
+### 0000000000020f80 elliptic_curve::ecdh::diffie_hellman assume
+  script: starting from 0x0000000000020f80
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+
+### 0000000000055b10 elliptic_curve::scalar::value::ScalarValue<C>::from_slice 
+  script: starting from 0x0000000000055b10
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: rdx := 32
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[checkct:result] Instruction 0x055c53 has control flow leak (0.475s)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          35
+               sat            35
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          1
+               sat            1
+               unsat          0
+               unknown        0
+               time           0.01
+               average        0.01
+             
+           Exploration
+             total paths                      2
+             completed/cut paths              2
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 54
+             max path depth                   785
+             visited instructions (unrolled)  797
+             visited instructions (static)    549
+             
+           
+[checkct:result] Program status is : insecure (0.488)
+[checkct:info] 2 visited paths covering 549 instructions
+[checkct:info] 87 / 88 control flow checks pass
+[checkct:info] 229 / 229 memory access checks pass
+
+### 0000000000055b10 elliptic_curve::scalar::value::ScalarValue<C>::from_slice assume
+  script: starting from 0x0000000000055b10
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: rdx := 32
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[checkct:result] Instruction 0x055c53 has control flow leak (0.587s)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          35
+               sat            35
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          1
+               sat            1
+               unsat          0
+               unknown        0
+               time           0.01
+               average        0.01
+             
+           Exploration
+             total paths                      2
+             completed/cut paths              2
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 54
+             max path depth                   785
+             visited instructions (unrolled)  797
+             visited instructions (static)    549
+             
+           
+[checkct:result] Program status is : insecure (0.598)
+[checkct:info] 2 visited paths covering 549 instructions
+[checkct:info] 87 / 88 control flow checks pass
+[checkct:info] 229 / 229 memory access checks pass
+
+### 0000000000020d50 elliptic_curve::secret_key::SecretKey<C>::from_slice 
+  script: starting from 0x0000000000020d50
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: rdx := 32
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[checkct:result] Instruction 0x020e78 has control flow leak (0.531s)
+[checkct:result] Instruction 0x020ece has control flow leak (0.572s)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          41
+               sat            41
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          2
+               sat            2
+               unsat          0
+               unknown        0
+               time           0.02
+               average        0.01
+             
+           Exploration
+             total paths                      3
+             completed/cut paths              3
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 61
+             max path depth                   861
+             visited instructions (unrolled)  887
+             visited instructions (static)    595
+             
+           
+[checkct:result] Program status is : insecure (0.580)
+[checkct:info] 3 visited paths covering 595 instructions
+[checkct:info] 98 / 100 control flow checks pass
+[checkct:info] 262 / 262 memory access checks pass
+
+### 0000000000020d50 elliptic_curve::secret_key::SecretKey<C>::from_slice assume
+  script: starting from 0x0000000000020d50
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: rdx := 32
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[checkct:result] Instruction 0x020e78 has control flow leak (0.632s)
+[checkct:result] Instruction 0x020ece has control flow leak (0.677s)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          41
+               sat            41
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          2
+               sat            2
+               unsat          0
+               unknown        0
+               time           0.02
+               average        0.01
+             
+           Exploration
+             total paths                      3
+             completed/cut paths              3
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 61
+             max path depth                   861
+             visited instructions (unrolled)  887
+             visited instructions (static)    595
+             
+           
+[checkct:result] Program status is : insecure (0.685)
+[checkct:info] 3 visited paths covering 595 instructions
+[checkct:info] 98 / 100 control flow checks pass
+[checkct:info] 262 / 262 memory access checks pass
+
+### 000000000005ec20 p256::arithmetic::field::FieldElement::add 
+  script: starting from 0x000000000005ec20
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          3
+               sat            3
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 0
+             max path depth                   91
+             visited instructions (unrolled)  91
+             visited instructions (static)    91
+             
+           
+[checkct:result] Program status is : secure (0.139)
+[checkct:info] 1 visited path covering 91 instructions
+[checkct:info] 3 / 3 control flow checks pass
+[checkct:info] 29 / 29 memory access checks pass
+
+### 0000000000060220 <p256::arithmetic::field::FieldElement as core::cmp::PartialEq>::eq 
+  script: starting from 0x0000000000060220
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          5
+               sat            5
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 6
+             max path depth                   76
+             visited instructions (unrolled)  76
+             visited instructions (static)    53
+             
+           
+[checkct:result] Program status is : secure (0.111)
+[checkct:info] 1 visited path covering 53 instructions
+[checkct:info] 11 / 11 control flow checks pass
+[checkct:info] 17 / 17 memory access checks pass
+
+### 0000000000060480 <p256::arithmetic::field::FieldElement as crypto_bigint::modular::Retrieve>::retrieve 
+  script: starting from 0x0000000000060480
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          1
+               sat            1
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 0
+             max path depth                   98
+             visited instructions (unrolled)  98
+             visited instructions (static)    98
+             
+           
+[checkct:result] Program status is : secure (0.197)
+[checkct:info] 1 visited path covering 98 instructions
+[checkct:info] 1 / 1 control flow checks pass
+[checkct:info] 19 / 19 memory access checks pass
+
+### 0000000000060000 <p256::arithmetic::field::FieldElement as crypto_bigint::traits::Invert>::invert 
+  script: starting from 0x0000000000060000
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+
+### 0000000000060000 <p256::arithmetic::field::FieldElement as crypto_bigint::traits::Invert>::invert assume
+  script: starting from 0x0000000000060000
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          2669
+               sat            2659
+               unsat          10
+               time           1278.45
+             
+             Satisfiability queries
+               total          2264
+               sat            0
+               unsat          2264
+               unknown        0
+               time           475.52
+               average        0.21
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 2563
+             max path depth                   89889
+             visited instructions (unrolled)  89889
+             visited instructions (static)    1627
+             
+           
+[checkct:result] Program status is : secure (1760.108)
+[checkct:info] 1 visited path covering 1627 instructions
+[checkct:info] 2948 / 2948 control flow checks pass
+[checkct:info] 30003 / 30003 memory access checks pass
+
+### 0000000000060310 <p256::arithmetic::field::FieldElement as ctutils::traits::ct_eq::CtEq>::ct_eq 
+  script: starting from 0x0000000000060310
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          4
+               sat            4
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 6
+             max path depth                   71
+             visited instructions (unrolled)  71
+             visited instructions (static)    48
+             
+           
+[checkct:result] Program status is : secure (0.082)
+[checkct:info] 1 visited path covering 48 instructions
+[checkct:info] 10 / 10 control flow checks pass
+[checkct:info] 15 / 15 memory access checks pass
+
+### 000000000005ec90 <p256::arithmetic::field::FieldElement as ff::Field>::double 
+  script: starting from 0x000000000005ec90
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          3
+               sat            3
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 0
+             max path depth                   92
+             visited instructions (unrolled)  92
+             visited instructions (static)    92
+             
+           
+[checkct:result] Program status is : secure (0.128)
+[checkct:info] 1 visited path covering 92 instructions
+[checkct:info] 3 / 3 control flow checks pass
+[checkct:info] 29 / 29 memory access checks pass
+
+### 000000000005f670 <p256::arithmetic::field::FieldElement as ff::Field>::sqrt 
+  script: starting from 0x000000000005f670
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+
+### 000000000005f670 <p256::arithmetic::field::FieldElement as ff::Field>::sqrt assume
+  script: starting from 0x000000000005f670
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          1149
+               sat            1149
+               unsat          0
+               time           2877.87
+             
+             Satisfiability queries
+               total          1108
+               sat            0
+               unsat          1108
+               unknown        0
+               time           1159.61
+               average        1.05
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 3146
+             max path depth                   114498
+             visited instructions (unrolled)  114498
+             visited instructions (static)    1443
+             
+           
+[checkct:result] Program status is : secure (4047.718)
+[checkct:info] 1 visited path covering 1443 instructions
+[checkct:info] 3187 / 3187 control flow checks pass
+[checkct:info] 17232 / 17232 memory access checks pass
+
+### 000000000005ecb0 <p256::arithmetic::field::FieldElement as ff::Field>::square 
+  script: starting from 0x000000000005ecb0
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          3
+               sat            3
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 17
+             max path depth                   380
+             visited instructions (unrolled)  380
+             visited instructions (static)    296
+             
+           
+[checkct:result] Program status is : secure (0.304)
+[checkct:info] 1 visited path covering 296 instructions
+[checkct:info] 20 / 20 control flow checks pass
+[checkct:info] 178 / 178 memory access checks pass
+
+### 0000000000037410 <p256::arithmetic::field::FieldElement as ff::PrimeField>::from_repr 
+  script: starting from 0x0000000000037410
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          3
+               sat            3
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 4
+             max path depth                   477
+             visited instructions (unrolled)  477
+             visited instructions (static)    261
+             
+           
+[checkct:result] Program status is : secure (0.246)
+[checkct:info] 1 visited path covering 261 instructions
+[checkct:info] 7 / 7 control flow checks pass
+[checkct:info] 93 / 93 memory access checks pass
+
+### 0000000000059c90 <p256::arithmetic::field::FieldElement as ff::PrimeField>::from_repr 
+  script: starting from 0x0000000000059c90
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          3
+               sat            3
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 4
+             max path depth                   477
+             visited instructions (unrolled)  477
+             visited instructions (static)    261
+             
+           
+[checkct:result] Program status is : secure (0.262)
+[checkct:info] 1 visited path covering 261 instructions
+[checkct:info] 7 / 7 control flow checks pass
+[checkct:info] 93 / 93 memory access checks pass
+
+### 0000000000060420 <p256::arithmetic::field::FieldElement as subtle::ConditionallySelectable>::conditional_select 
+  script: starting from 0x0000000000060420
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: rcx := secret
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          1
+               sat            1
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 0
+             max path depth                   29
+             visited instructions (unrolled)  29
+             visited instructions (static)    29
+             
+           
+[checkct:result] Program status is : secure (0.067)
+[checkct:info] 1 visited path covering 29 instructions
+[checkct:info] 1 / 1 control flow checks pass
+[checkct:info] 15 / 15 memory access checks pass
+
+### 000000000005ed10 p256::arithmetic::field::FieldElement::multiply 
+  script: starting from 0x000000000005ed10
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          3
+               sat            3
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 17
+             max path depth                   379
+             visited instructions (unrolled)  379
+             visited instructions (static)    295
+             
+           
+[checkct:result] Program status is : secure (0.281)
+[checkct:info] 1 visited path covering 295 instructions
+[checkct:info] 20 / 20 control flow checks pass
+[checkct:info] 178 / 178 memory access checks pass
+
+### 000000000005ec40 p256::arithmetic::field::FieldElement::neg 
+  script: starting from 0x000000000005ec40
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          3
+               sat            3
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 0
+             max path depth                   110
+             visited instructions (unrolled)  110
+             visited instructions (static)    110
+             
+           
+[checkct:result] Program status is : secure (0.134)
+[checkct:info] 1 visited path covering 110 instructions
+[checkct:info] 3 / 3 control flow checks pass
+[checkct:info] 31 / 31 memory access checks pass
+
+### 000000000005ec70 p256::arithmetic::field::FieldElement::sub 
+  script: starting from 0x000000000005ec70
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          3
+               sat            3
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 0
+             max path depth                   108
+             visited instructions (unrolled)  108
+             visited instructions (static)    108
+             
+           
+[checkct:result] Program status is : secure (0.133)
+[checkct:info] 1 visited path covering 108 instructions
+[checkct:info] 3 / 3 control flow checks pass
+[checkct:info] 31 / 31 memory access checks pass
+
+### 000000000005e9a0 p256::arithmetic::field::field_impl::add 
+  script: starting from 0x000000000005e9a0
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          1
+               sat            1
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 0
+             max path depth                   80
+             visited instructions (unrolled)  80
+             visited instructions (static)    80
+             
+           
+[checkct:result] Program status is : secure (0.142)
+[checkct:info] 1 visited path covering 80 instructions
+[checkct:info] 1 / 1 control flow checks pass
+[checkct:info] 25 / 25 memory access checks pass
+
+### 000000000005e780 p256::arithmetic::field::field_impl::montgomery_reduce 
+  script: starting from 0x000000000005e780
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          1
+               sat            1
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 0
+             max path depth                   157
+             visited instructions (unrolled)  157
+             visited instructions (static)    157
+             
+           
+[checkct:result] Program status is : secure (0.194)
+[checkct:info] 1 visited path covering 157 instructions
+[checkct:info] 1 / 1 control flow checks pass
+[checkct:info] 35 / 35 memory access checks pass
+
+### 000000000005ead0 p256::arithmetic::field::field_impl::sub 
+  script: starting from 0x000000000005ead0
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          1
+               sat            1
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 0
+             max path depth                   97
+             visited instructions (unrolled)  97
+             visited instructions (static)    97
+             
+           
+[checkct:result] Program status is : secure (0.135)
+[checkct:info] 1 visited path covering 97 instructions
+[checkct:info] 1 / 1 control flow checks pass
+[checkct:info] 27 / 27 memory access checks pass
+
+### 000000000005f3f0 p256::arithmetic::scalar::<impl core::convert::From<&p256::arithmetic::scalar::Scalar> for hybrid_array::Array<u8,typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UTerm,typenum::bit::B1>,typenum::bit::B0>,typenum::bit::B0>,typenum::bit::B0>,typenum::bit::B0>,typenum::bit::B0>>>::from 
+  script: starting from 0x000000000005f3f0
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          1
+               sat            1
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 0
+             max path depth                   18
+             visited instructions (unrolled)  18
+             visited instructions (static)    18
+             
+           
+[checkct:result] Program status is : secure (0.071)
+[checkct:info] 1 visited path covering 18 instructions
+[checkct:info] 1 / 1 control flow checks pass
+[checkct:info] 9 / 9 memory access checks pass
+
+### 000000000005f3b0 p256::arithmetic::scalar::<impl core::convert::From<p256::arithmetic::scalar::Scalar> for hybrid_array::Array<u8,typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UTerm,typenum::bit::B1>,typenum::bit::B0>,typenum::bit::B0>,typenum::bit::B0>,typenum::bit::B0>,typenum::bit::B0>>>::from 
+  script: starting from 0x000000000005f3b0
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          1
+               sat            1
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 0
+             max path depth                   18
+             visited instructions (unrolled)  18
+             visited instructions (static)    18
+             
+           
+[checkct:result] Program status is : secure (0.072)
+[checkct:info] 1 visited path covering 18 instructions
+[checkct:info] 1 / 1 control flow checks pass
+[checkct:info] 9 / 9 memory access checks pass
+
+### 000000000005f430 p256::arithmetic::scalar::Scalar::add 
+  script: starting from 0x000000000005f430
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          1
+               sat            1
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 0
+             max path depth                   123
+             visited instructions (unrolled)  123
+             visited instructions (static)    123
+             
+           
+[checkct:result] Program status is : secure (0.163)
+[checkct:info] 1 visited path covering 123 instructions
+[checkct:info] 1 / 1 control flow checks pass
+[checkct:info] 44 / 44 memory access checks pass
+
+### 0000000000060260 <p256::arithmetic::scalar::Scalar as core::ops::arith::Add>::add 
+  script: starting from 0x0000000000060260
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          3
+               sat            3
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 0
+             max path depth                   134
+             visited instructions (unrolled)  134
+             visited instructions (static)    134
+             
+           
+[checkct:result] Program status is : secure (0.162)
+[checkct:info] 1 visited path covering 134 instructions
+[checkct:info] 3 / 3 control flow checks pass
+[checkct:info] 48 / 48 memory access checks pass
+
+### 0000000000060280 <p256::arithmetic::scalar::Scalar as core::ops::arith::Mul>::mul 
+  script: starting from 0x0000000000060280
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          3
+               sat            3
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 17
+             max path depth                   640
+             visited instructions (unrolled)  640
+             visited instructions (static)    556
+             
+           
+[checkct:result] Program status is : secure (0.484)
+[checkct:info] 1 visited path covering 556 instructions
+[checkct:info] 20 / 20 control flow checks pass
+[checkct:info] 209 / 209 memory access checks pass
+
+### 000000000005c290 <p256::arithmetic::scalar::Scalar as core::ops::arith::Mul<&p256::arithmetic::scalar::Scalar>>::mul 
+  script: starting from 0x000000000005c290
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          3
+               sat            3
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 17
+             max path depth                   640
+             visited instructions (unrolled)  640
+             visited instructions (static)    556
+             
+           
+[checkct:result] Program status is : secure (0.494)
+[checkct:info] 1 visited path covering 556 instructions
+[checkct:info] 20 / 20 control flow checks pass
+[checkct:info] 209 / 209 memory access checks pass
+
+### 000000000005f5f0 <p256::arithmetic::scalar::Scalar as crypto_bigint::traits::Invert>::invert 
+  script: starting from 0x000000000005f5f0
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+
+### 000000000005f5f0 <p256::arithmetic::scalar::Scalar as crypto_bigint::traits::Invert>::invert assume
+  script: starting from 0x000000000005f5f0
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          2671
+               sat            2661
+               unsat          10
+               time           1228.31
+             
+             Satisfiability queries
+               total          2264
+               sat            0
+               unsat          2264
+               unknown        0
+               time           450.58
+               average        0.20
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 2564
+             max path depth                   89875
+             visited instructions (unrolled)  89875
+             visited instructions (static)    1617
+             
+           
+[checkct:result] Program status is : secure (1685.107)
+[checkct:info] 1 visited path covering 1617 instructions
+[checkct:info] 2951 / 2951 control flow checks pass
+[checkct:info] 29973 / 29973 memory access checks pass
+
+### 000000000005c2f0 <p256::arithmetic::scalar::Scalar as crypto_bigint::traits::Reduce<crypto_bigint::uint::Uint<4_usize>>>::reduce 
+  script: starting from 0x000000000005c2f0
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          5
+               sat            5
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 0
+             max path depth                   109
+             visited instructions (unrolled)  109
+             visited instructions (static)    102
+             
+           
+[checkct:result] Program status is : secure (0.150)
+[checkct:info] 1 visited path covering 102 instructions
+[checkct:info] 5 / 5 control flow checks pass
+[checkct:info] 45 / 45 memory access checks pass
+
+### 0000000000060110 <p256::arithmetic::scalar::Scalar as ff::PrimeField>::from_repr 
+  script: starting from 0x0000000000060110
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          3
+               sat            3
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 0
+             max path depth                   84
+             visited instructions (unrolled)  84
+             visited instructions (static)    84
+             
+           
+[checkct:result] Program status is : secure (0.114)
+[checkct:info] 1 visited path covering 84 instructions
+[checkct:info] 3 / 3 control flow checks pass
+[checkct:info] 32 / 32 memory access checks pass
+
+### 00000000000603c0 <p256::arithmetic::scalar::Scalar as subtle::ConditionallySelectable>::conditional_select 
+  script: starting from 0x00000000000603c0
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: rcx := secret
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          1
+               sat            1
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 0
+             max path depth                   29
+             visited instructions (unrolled)  29
+             visited instructions (static)    29
+             
+           
+[checkct:result] Program status is : secure (0.074)
+[checkct:info] 1 visited path covering 29 instructions
+[checkct:info] 1 / 1 control flow checks pass
+[checkct:info] 15 / 15 memory access checks pass
+
+### 00000000000602e0 <p256::arithmetic::scalar::Scalar as subtle::ConstantTimeEq>::ct_eq 
+  script: starting from 0x00000000000602e0
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          4
+               sat            4
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 6
+             max path depth                   71
+             visited instructions (unrolled)  71
+             visited instructions (static)    48
+             
+           
+[checkct:result] Program status is : secure (0.083)
+[checkct:info] 1 visited path covering 48 instructions
+[checkct:info] 10 / 10 control flow checks pass
+[checkct:info] 15 / 15 memory access checks pass
+
+### 000000000005ed70 p256::arithmetic::scalar::scalar_impl::barrett_reduce 
+  script: starting from 0x000000000005ed70
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          1
+               sat            1
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 0
+             max path depth                   418
+             visited instructions (unrolled)  418
+             visited instructions (static)    418
+             
+           
+[checkct:result] Program status is : secure (0.417)
+[checkct:info] 1 visited path covering 418 instructions
+[checkct:info] 1 / 1 control flow checks pass
+[checkct:info] 66 / 66 memory access checks pass
+
+### 000000000003a310 <polyval::backend::soft::U64x2 as core::ops::arith::Mul>::mul 
+  script: starting from 0x000000000003a310
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: rdi := secret
+  script: rsi := secret
+  script: rdx := secret
+  script: rcx := secret
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          1
+               sat            1
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 0
+             max path depth                   605
+             visited instructions (unrolled)  605
+             visited instructions (static)    605
+             
+           
+[checkct:result] Program status is : secure (0.525)
+[checkct:info] 1 visited path covering 605 instructions
+[checkct:info] 1 / 1 control flow checks pass
+[checkct:info] 35 / 35 memory access checks pass
+
+### 000000000001f6d0 <primeorder::point_arithmetic::EquationAIsMinusThree as primeorder::point_arithmetic::sealed::PointArithmetic<C>>::add_assign 
+  script: starting from 0x000000000001f6d0
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          173
+               sat            173
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 238
+             max path depth                   8581
+             visited instructions (unrolled)  8581
+             visited instructions (static)    950
+             
+           
+[checkct:result] Program status is : secure (0.743)
+[checkct:info] 1 visited path covering 950 instructions
+[checkct:info] 411 / 411 control flow checks pass
+[checkct:info] 4125 / 4125 memory access checks pass
+
+### 0000000000054b00 <primeorder::point_arithmetic::EquationAIsMinusThree as primeorder::point_arithmetic::sealed::PointArithmetic<C>>::add_assign 
+  script: starting from 0x0000000000054b00
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          173
+               sat            173
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 238
+             max path depth                   8581
+             visited instructions (unrolled)  8581
+             visited instructions (static)    950
+             
+           
+[checkct:result] Program status is : secure (0.620)
+[checkct:info] 1 visited path covering 950 instructions
+[checkct:info] 411 / 411 control flow checks pass
+[checkct:info] 4125 / 4125 memory access checks pass
+
+### 0000000000055350 <primeorder::point_arithmetic::EquationAIsMinusThree as primeorder::point_arithmetic::sealed::PointArithmetic<C>>::double_in_place 
+  script: starting from 0x0000000000055350
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          137
+               sat            137
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 221
+             max path depth                   7278
+             visited instructions (unrolled)  7278
+             visited instructions (static)    830
+             
+           
+[checkct:result] Program status is : secure (0.563)
+[checkct:info] 1 visited path covering 830 instructions
+[checkct:info] 358 / 358 control flow checks pass
+[checkct:info] 3380 / 3380 memory access checks pass
+
+### 0000000000038ea0 <primeorder::projective::ProjectivePoint<C> as core::ops::arith::Mul<S>>::mul 
+  script: starting from 0x0000000000038ea0
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          52543
+               sat            52351
+               unsat          192
+               time           0.23
+             
+             Satisfiability queries
+               total          128
+               sat            0
+               unsat          128
+               unknown        0
+               time           3.08
+               average        0.02
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 74978
+             max path depth                   2579096
+             visited instructions (unrolled)  2579096
+             visited instructions (static)    2341
+             
+           
+[checkct:result] Program status is : secure (16.792)
+[checkct:info] 1 visited path covering 2341 instructions
+[checkct:info] 127265 / 127265 control flow checks pass
+[checkct:info] 1256158 / 1256158 memory access checks pass
+
+### 00000000000389f0 <primeorder::projective::ProjectivePoint<C> as group::Curve>::to_affine 
+  script: starting from 0x00000000000389f0
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+
+### 00000000000389f0 <primeorder::projective::ProjectivePoint<C> as group::Curve>::to_affine assume
+  script: starting from 0x00000000000389f0
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          2685
+               sat            2675
+               unsat          10
+               time           1221.66
+             
+             Satisfiability queries
+               total          2264
+               sat            0
+               unsat          2264
+               unknown        0
+               time           452.35
+               average        0.20
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 2598
+             max path depth                   90850
+             visited instructions (unrolled)  90850
+             visited instructions (static)    2059
+             
+           
+[checkct:result] Program status is : secure (1680.386)
+[checkct:info] 1 visited path covering 2059 instructions
+[checkct:info] 2999 / 2999 control flow checks pass
+[checkct:info] 30571 / 30571 memory access checks pass
+
+### 000000000005b380 <primeorder::projective::ProjectivePoint<C> as group::Curve>::to_affine 
+  script: starting from 0x000000000005b380
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+
+### 000000000005b380 <primeorder::projective::ProjectivePoint<C> as group::Curve>::to_affine assume
+  script: starting from 0x000000000005b380
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          2685
+               sat            2675
+               unsat          10
+               time           1218.57
+             
+             Satisfiability queries
+               total          2264
+               sat            0
+               unsat          2264
+               unknown        0
+               time           453.54
+               average        0.20
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 2598
+             max path depth                   90850
+             visited instructions (unrolled)  90850
+             visited instructions (static)    2059
+             
+           
+[checkct:result] Program status is : secure (1678.246)
+[checkct:info] 1 visited path covering 2059 instructions
+[checkct:info] 2999 / 2999 control flow checks pass
+[checkct:info] 30571 / 30571 memory access checks pass
+
+### 000000000005b590 <primeorder::projective::ProjectivePoint<C> as group::Group>::mul_by_generator 
+  script: starting from 0x000000000005b590
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          52799
+               sat            52607
+               unsat          192
+               time           0.23
+             
+             Satisfiability queries
+               total          128
+               sat            0
+               unsat          128
+               unknown        0
+               time           3.02
+               average        0.02
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 74722
+             max path depth                   2583205
+             visited instructions (unrolled)  2583205
+             visited instructions (static)    2307
+             
+           
+[checkct:result] Program status is : secure (16.322)
+[checkct:info] 1 visited path covering 2307 instructions
+[checkct:info] 127265 / 127265 control flow checks pass
+[checkct:info] 1258908 / 1258908 memory access checks pass
+
+### 0000000000019d60 primeorder::tables::lookup::LookupTable<Point>::select 
+  script: starting from 0x0000000000019d60
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: rdx := secret
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:warning] Cut path 1 (non executable) @ 0xfffffffffffffffe
+[sse:warning] Cut path 3 (non executable) @ 0x000000
+[sse:warning] Cut path 2 (non executable) @ 0xffffffffffffffff
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          83
+               sat            83
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          4
+               sat            4
+               unsat          0
+               unknown        0
+               time           0.00
+               average        0.00
+             
+           Exploration
+             total paths                      5
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               4
+             failed assertions                0
+             branching points                 9
+             max path depth                   1505
+             visited instructions (unrolled)  1522
+             visited instructions (static)    324
+             
+           
+[sse:warning] Threat to completeness :
+              - some jump targets may have been omitted (-sse-jump-enum)
+[checkct:result] Program status is : insecure (0.235)
+[checkct:info] 1 visited path covering 324 instructions
+[checkct:info] 87 / 88 control flow checks pass
+[checkct:info] 1372 / 1372 memory access checks pass
+[checkct:warning] Exploration is incomplete:
+                  - 3 paths fell into non executable code segments
+                  - some jump targets may have been omitted (-sse-jump-enum)
+
+### 0000000000019d60 primeorder::tables::lookup::LookupTable<Point>::select assume
+  script: starting from 0x0000000000019d60
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: rdx := secret
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          78
+               sat            78
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          1
+               sat            0
+               unsat          1
+               unknown        0
+               time           0.00
+               average        0.00
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 9
+             max path depth                   1505
+             visited instructions (unrolled)  1505
+             visited instructions (static)    309
+             
+           
+[checkct:result] Program status is : secure (0.268)
+[checkct:info] 1 visited path covering 309 instructions
+[checkct:info] 86 / 86 control flow checks pass
+[checkct:info] 1361 / 1361 memory access checks pass
+
+### 000000000003dab0 primeorder::tables::lookup::LookupTable<Point>::select 
+  script: starting from 0x000000000003dab0
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: rdx := secret
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:warning] Cut path 1 (non executable) @ 0xfffffffffffffffe
+[sse:warning] Cut path 3 (non executable) @ 0x000000
+[sse:warning] Cut path 2 (non executable) @ 0xffffffffffffffff
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          83
+               sat            83
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          4
+               sat            4
+               unsat          0
+               unknown        0
+               time           0.00
+               average        0.00
+             
+           Exploration
+             total paths                      5
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               4
+             failed assertions                0
+             branching points                 9
+             max path depth                   1505
+             visited instructions (unrolled)  1522
+             visited instructions (static)    324
+             
+           
+[sse:warning] Threat to completeness :
+              - some jump targets may have been omitted (-sse-jump-enum)
+[checkct:result] Program status is : insecure (0.258)
+[checkct:info] 1 visited path covering 324 instructions
+[checkct:info] 87 / 88 control flow checks pass
+[checkct:info] 1372 / 1372 memory access checks pass
+[checkct:warning] Exploration is incomplete:
+                  - 3 paths fell into non executable code segments
+                  - some jump targets may have been omitted (-sse-jump-enum)
+
+### 000000000003dab0 primeorder::tables::lookup::LookupTable<Point>::select assume
+  script: starting from 0x000000000003dab0
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: rdx := secret
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          78
+               sat            78
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          1
+               sat            0
+               unsat          1
+               unknown        0
+               time           0.00
+               average        0.00
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 9
+             max path depth                   1505
+             visited instructions (unrolled)  1505
+             visited instructions (static)    309
+             
+           
+[checkct:result] Program status is : secure (0.268)
+[checkct:info] 1 visited path covering 309 instructions
+[checkct:info] 86 / 86 control flow checks pass
+[checkct:info] 1361 / 1361 memory access checks pass
+
+### 000000000005a470 rfc6979::bits2int 
+  script: starting from 0x000000000005a470
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[0x30002000, 32] := 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          35
+               sat            35
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 65
+             max path depth                   975
+             visited instructions (unrolled)  975
+             visited instructions (static)    706
+             
+           
+[checkct:result] Program status is : secure (0.480)
+[checkct:info] 1 visited path covering 706 instructions
+[checkct:info] 100 / 100 control flow checks pass
+[checkct:info] 292 / 292 memory access checks pass
+
+### 000000000005a600 rfc6979::hmac_drbg::HmacDrbg<D>::update 
+  script: starting from 0x000000000005a600
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: rdx := 3
+  script: @[0x30001000, 8] := 0x30002000
+  script: @[0x30001008, 8] := 32
+  script: @[0x30001010, 8] := 0x30002100
+  script: @[0x30001018, 8] := 32
+  script: @[0x30001020, 8] := 0x30003000
+  script: @[0x30001028, 8] := 32
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          201
+               sat            201
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 749
+             max path depth                   76423
+             visited instructions (unrolled)  76423
+             visited instructions (static)    4705
+             
+           
+[checkct:result] Program status is : secure (4.830)
+[checkct:info] 1 visited path covering 4705 instructions
+[checkct:info] 950 / 950 control flow checks pass
+[checkct:info] 10222 / 10222 memory access checks pass
+
+### 000000000005b0a0 rfc6979::hmac_drbg::HmacDrbg<D>::update_v 
+  script: starting from 0x000000000005b0a0
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          31
+               sat            31
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 104
+             max path depth                   14924
+             visited instructions (unrolled)  14924
+             visited instructions (static)    4266
+             
+           
+[checkct:result] Program status is : secure (4.241)
+[checkct:info] 1 visited path covering 4266 instructions
+[checkct:info] 135 / 135 control flow checks pass
+[checkct:info] 2023 / 2023 memory access checks pass
+
+### 00000000000a05d0 sha2::sha256::compress256 
+  script: starting from 0x00000000000a05d0
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001dcd88, 8] := 0
+  script: @[0x00000000001dcd80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 1
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001dcaa0, 8768)
+[sse:info] Load section .rodata (0x00000000001b8000, 79040)
+[sse:info] Empty path worklist: halting ...
+[sse:info] SMT queries
+             Preprocessing simplifications
+               total          1
+               sat            1
+               unsat          0
+               time           0.00
+             
+             Satisfiability queries
+               total          0
+               sat            0
+               unsat          0
+               unknown        0
+               time           0.00
+               average        -nan
+             
+           Exploration
+             total paths                      1
+             completed/cut paths              1
+             pending paths                    0
+             discontinued paths               0
+             failed assertions                0
+             branching points                 2
+             max path depth                   3490
+             visited instructions (unrolled)  3490
+             visited instructions (static)    3490
+             
+           
+[checkct:result] Program status is : secure (3.748)
+[checkct:info] 1 visited path covering 3490 instructions
+[checkct:info] 3 / 3 control flow checks pass
+[checkct:info] 337 / 337 memory access checks pass
+

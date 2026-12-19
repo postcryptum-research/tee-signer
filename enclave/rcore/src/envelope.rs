@@ -48,7 +48,12 @@ pub struct Envelope {
     /// every later open re-checks that the state's anchor names the same identity (C-R14-1). `None` without a TPM.
     /// REQ-r18: with a chain, `chain.value` is the chain's birth value — the value after the one first extend `INIT`
     /// authorised — frozen like the birth counter.
-    pub genesis: Option<signer_core::tpm_attest::TpmAnchor>,
+    ///
+    /// **Private, and that is the guard** (REQ-r19 B): the identity card's birth value is read from here for the
+    /// whole life of the wallet (`ops::card_of`), so nothing may write it after birth. Outside this module the field
+    /// cannot be named — `born` takes it, `genesis()` lends it read-only — and inside it no method has the envelope
+    /// mutably (the test `nothing_rewrites_the_birth_anchor`). A later writer has to change this file to exist.
+    genesis: Option<signer_core::tpm_attest::TpmAnchor>,
     /// Core state, once a mandate is installed.
     pub state: Option<State>,
     /// Two-phase sign record.
@@ -63,6 +68,26 @@ impl Drop for Envelope {
 }
 
 impl Envelope {
+    /// The envelope of a wallet at its birth (`INIT`): the one place outside `decode` where an envelope comes into
+    /// being, and the only moment its birth anchor is given.
+    #[allow(clippy::too_many_arguments)]
+    pub fn born(
+        network: u8,
+        seed: [u8; 32],
+        identity_sk: [u8; 32],
+        owner_pk: [u8; 65],
+        recovery_pk: [u8; 65],
+        genesis: Option<signer_core::tpm_attest::TpmAnchor>,
+        state: Option<State>,
+    ) -> Self {
+        Envelope { network, seed, identity_sk, owner_pk, recovery_pk, genesis, state, last_judged: None }
+    }
+
+    /// The birth anchor, read-only (see the field).
+    pub fn genesis(&self) -> Option<&signer_core::tpm_attest::TpmAnchor> {
+        self.genesis.as_ref()
+    }
+
     /// Canonical plaintext.
     pub fn encode(&self) -> Vec<u8> {
         let mut e = Enc::new();
@@ -139,5 +164,57 @@ impl Envelope {
         let env = Envelope::decode(&plain).ok();
         plain.zeroize();
         env
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// REQ-r19 B: the envelope's birth anchor is written when an envelope comes into being (`born`, `decode`) and
+    /// never after. Outside this module the compiler holds it (the field is private; `genesis()` lends `&`). Inside,
+    /// this test does: the field stays private, the only method that has the envelope mutably is `Drop` (which
+    /// erases the two secrets), and no line assigns to the field or borrows it mutably. Whoever needs to rewrite
+    /// the birth anchor has to change this test to do it — and the identity card's birth value with it.
+    #[test]
+    fn nothing_rewrites_the_birth_anchor() {
+        let src = include_str!("envelope.rs");
+        let src = &src[..src.find(["#[cfg(", "test)]"].concat().as_str()).unwrap()];
+        assert_eq!(
+            src.matches(["\n    genesis", ": Option<"].concat().as_str()).count(),
+            1,
+            "the field, without `pub`"
+        );
+        assert_eq!(src.matches(["pub genesis", ":"].concat().as_str()).count(), 0);
+        assert_eq!(src.matches(["pub(", ""].concat().as_str()).count(), 0, "no restricted-visibility back door");
+        assert_eq!(src.matches(["&mut", " self"].concat().as_str()).count(), 1, "one `&mut self`");
+        assert_eq!(src.matches(["fn drop(&mut", " self)"].concat().as_str()).count(), 1, "and it is Drop");
+        for w in [
+            "self.genesis =",
+            "genesis.as_mut(",
+            "&mut self.genesis",
+            "genesis.take(",
+            "genesis.replace(",
+            "genesis.insert(",
+        ] {
+            assert_eq!(src.matches(w).count(), 0, "{w}");
+        }
+        // whatever the binding is called, and whoever holds the envelope: no assignment through any name, no
+        // function that takes an envelope mutably, and exactly two places that build one (`born`, `decode`) — so a
+        // by-value rebuild with another anchor is a third literal (the co-author's review of #87)
+        assert_eq!(src.matches([".genesis", " = "].concat().as_str()).count(), 0, "an assignment through any name");
+        assert_eq!(
+            src.matches(["&mut", " Envelope"].concat().as_str()).count(),
+            0,
+            "a function with the envelope mutably"
+        );
+        assert_eq!(
+            src.matches(["Envelope {", " network"].concat().as_str()).count(),
+            2,
+            "two literals: born and decode"
+        );
+        assert_eq!(src.matches(["..", "self"].concat().as_str()).count(), 0, "no rebuild from self");
+        // every mention of the field: its declaration, the two constructors' shorthand, and reads
+        let reads = src.matches("self.genesis.as_ref()").count();
+        assert_eq!(reads, 2, "encode and genesis()");
+        assert_eq!(src.matches("self.genesis").count(), reads, "no other use of the field through self");
     }
 }

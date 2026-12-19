@@ -1,0 +1,10 @@
+             total paths                      1
+             pending paths                    0
+             discontinued paths               0
+             branching points                 0
+             visited instructions (unrolled)  272
+             visited instructions (static)    210
+[checkct:result] Program status is : secure (0.244)
+[checkct:info] 1 visited path covering 210 instructions
+[checkct:info] 11 / 11 control flow checks pass
+[checkct:info] 208 / 208 memory access checks pass

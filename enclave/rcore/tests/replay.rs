@@ -22,7 +22,7 @@ use signer_core::sign::verify_digest_secp;
 use signer_core::state::State;
 use signer_core::update::Message;
 
-/// The session mark is process-global (one enclave = one process); the two tests serialize.
+/// The session mark is process-global (one enclave = one process); every test of this file serializes on it.
 static SESSION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn call(op_code: u32, input: &[u8]) -> Response {
@@ -43,7 +43,7 @@ fn p256_key(b: u8) -> P256Key {
     let mut bytes = [b; 32];
     bytes[0] = 1;
     let sk = p256::ecdsa::SigningKey::from_bytes((&bytes).into()).unwrap();
-    let point = sk.verifying_key().to_encoded_point(false);
+    let point = sk.verifying_key().to_sec1_point(false);
     let mut pk = [0u8; 65];
     pk.copy_from_slice(point.as_bytes());
     P256Key { sk, pk }
@@ -668,6 +668,9 @@ fn replay_r1_vectors_through_the_dispatcher() {
 /// `report_data`, changes nothing, and refuses anything but a 544-byte input.
 #[test]
 fn report_binds_card_and_nonce() {
+    // it resets the process-global session like every test here; without the lock it did so under a test running
+    // beside it, which then lost its deposited nonce (`TPM_NONCE`) — a failure that came and went with timing
+    let _guard = SESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let owner = p256_key(0xa1);
     let recovery = p256_key(0xb2);
     let entropy = [0x33u8; 32];
@@ -743,7 +746,7 @@ impl SoftTpm {
         let attest = signer_core::tpm_attest::build_nv_attest(&[0u8; 34], nonce, name, counter);
         let d = signer_core::sha256(&attest);
         let sig: p256::ecdsa::Signature = key.sk.sign_prehash(&d).unwrap();
-        let sig = sig.normalize_s().unwrap_or(sig);
+        let sig = sig.normalize_s();
         let mut s = [0u8; 64];
         s.copy_from_slice(&sig.to_bytes());
         proto::TpmProof { attest, sig: s, chain: None }
@@ -2675,7 +2678,7 @@ impl Tpm2 {
         if let Some(v) = self.chain.value {
             let attest = signer_core::tpm_attest::build_nv_attest_bytes(&[0u8; 34], nonce, &self.chain.name(), &v);
             let sig: p256::ecdsa::Signature = self.soft.ak.sk.sign_prehash(&signer_core::sha256(&attest)).unwrap();
-            let sig = sig.normalize_s().unwrap_or(sig);
+            let sig = sig.normalize_s();
             p.chain = Some((attest, sig.to_bytes().into()));
         }
         p
@@ -2877,7 +2880,7 @@ fn r18_recreated_index_and_the_single_first_extend() {
     assert!(!r.ok && r.reasons == vec!["TPM_REQUIRED"], "the counter's attestation alone: {:?}", r.reasons);
     let ak_sign = |attest: &[u8]| -> [u8; 64] {
         let s: p256::ecdsa::Signature = tpm.soft.ak.sk.sign_prehash(&signer_core::sha256(attest)).unwrap();
-        s.normalize_s().unwrap_or(s).to_bytes().into()
+        s.normalize_s().to_bytes().into()
     };
     let k_policy = tpm.chain.policy.unwrap();
     let live = tpm.chain.value.unwrap();
@@ -3116,4 +3119,134 @@ fn r18_an_old_pair_and_the_anchor_sibling() {
     tpm.chain.recreate();
     let (r, _) = tpm.sealing(op::JUDGE, &with(&a_blob, &payout));
     assert!(!r.ok && r.reasons == vec!["TPM_REQUIRED"], "{:?}", r.reasons);
+}
+
+/// The three ways a wallet is born, for the card test below.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Born {
+    WithoutTpm,
+    BoundToCounter,
+    WithChain,
+}
+
+/// REQ-r19 B3 (issue #78): **the card `INIT` signs is the card a quote covers** — for each kind of wallet, on the
+/// keys-only blob, on the installed state after its first seal, and after ten more. `REPORT` built its own card
+/// from the envelope and left `chain_birth` out, so for a wallet born with a chain the quote covered every field
+/// but the last; nothing compared the two. This is the comparison, on the host build: `REPORT`'s pure part (the
+/// card and the 32 bytes it puts into `report_data`) needs no hardware.
+#[test]
+fn r19_the_card_of_init_is_the_card_of_report_for_every_kind_of_wallet() {
+    let _guard = SESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for born in [Born::WithoutTpm, Born::BoundToCounter, Born::WithChain] {
+        call(op::TEST_RESET_SESSION, &[]);
+        let (owner, recovery) = (p256_key(0xa1), p256_key(0xb2));
+        let mut tpm = Tpm2 { soft: SoftTpm::new(0xe9, 0x5E, 40), chain: Chain::new(0x0180_0263) };
+        // one sealing call, the host's whole part of it for this kind of wallet
+        let seal = |tpm: &mut Tpm2, op_code: u32, input: &[u8]| -> Response {
+            match born {
+                Born::WithoutTpm => call(op_code, input),
+                Born::BoundToCounter => {
+                    let r = fresh_call(&tpm.soft, op_code, input);
+                    if r.ok {
+                        tpm.soft.increment();
+                    }
+                    r
+                }
+                Born::WithChain => {
+                    let (r, s) = tpm.sealing(op_code, input);
+                    if r.ok {
+                        tpm.apply(&s);
+                    }
+                    r
+                }
+            }
+        };
+        // what REPORT says about a blob: the card, and report_data[..32]
+        let check = |sealed: &[u8], nonce: [u8; 32], init_card: &[u8], when: &str| {
+            let mut data = vec![0u8; proto::quote::TARGET_INFO_LEN];
+            data.extend_from_slice(&nonce);
+            let r = call(op::REPORT, &proto::SealedWith { sealed: sealed.to_vec(), data, extra: None }.encode());
+            assert!(r.ok, "{born:?}, {when}: {:?}", r.reasons);
+            let rr = proto::ReportResponse::decode(&r.payload).unwrap();
+            assert_eq!(rr.card.encode(), init_card, "{born:?}, {when}: REPORT's card is INIT's card, byte for byte");
+            let o = proto::quote::REPORT_DATA_OFFSET;
+            assert_eq!(
+                rr.report[o..o + 32],
+                signer_core::sha256(&proto::quote::preimage(&nonce, init_card)),
+                "{born:?}, {when}: report_data = SHA-256(domain ‖ nonce ‖ the card INIT signed)"
+            );
+        };
+
+        let genesis = match born {
+            Born::WithoutTpm => None,
+            Born::BoundToCounter => {
+                Some(proto::GenesisId { ak_pk: tpm.soft.ak.pk, nv_name: tpm.soft.name, chain: None })
+            }
+            Born::WithChain => {
+                Some(proto::GenesisId { ak_pk: tpm.soft.ak.pk, nv_name: tpm.soft.name, chain: Some(tpm.chain.handle) })
+            }
+        };
+        let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: recovery.pk, genesis };
+        let treq = proto::TestInitRequest { init, seed: [0x37; 32], identity_sk: [0x66; 32], state: vec![] }.encode();
+        let ir = if born == Born::WithChain {
+            // the index does not exist until the host defines it from K, which the card names
+            let (r, s0) = tpm.sealing(op::TEST_INIT, &treq);
+            assert!(r.ok, "{born:?}, init: {:?}", r.reasons);
+            let ir = proto::InitResponse::decode(&r.payload).unwrap();
+            tpm.chain.define(&ir_k(&ir));
+            tpm.apply(&s0);
+            ir
+        } else {
+            let r = seal(&mut tpm, op::TEST_INIT, &treq);
+            assert!(r.ok, "{born:?}, init: {:?}", r.reasons);
+            proto::InitResponse::decode(&r.payload).unwrap()
+        };
+        let card = proto::IdentityCard::decode(&ir.card).unwrap();
+        assert_eq!(card.chain_birth.is_some(), born == Born::WithChain, "{born:?}: the card names a chain or none");
+        assert_eq!(card.genesis.is_some(), born != Born::WithoutTpm);
+        check(&ir.sealed, [0x70; 32], &ir.card, "the keys-only blob");
+
+        // INSTALL: the first seal of a state
+        let genesis_header = Header {
+            version: bitcoin::block::Version::TWO,
+            prev_blockhash: bitcoin::BlockHash::all_zeros(),
+            merkle_root: bitcoin::TxMerkleNode::all_zeros(),
+            time: 1_000_000,
+            bits: CompactTarget::from_consensus(0x207f_ffff),
+            nonce: 0,
+        };
+        let cp = mine(&genesis_header, 1_000_000, 1);
+        let mandate = regtest_mandate(ir.fingerprint, &cp);
+        let enclave_id = signer_core::sha256(&ir.identity_pk);
+        let mut m = Message::PolicyUpdate { enclave_id, nonce: 0, mandate: mandate.encode(), sig: [0; 64] };
+        owner.sign(&mut m);
+        let install =
+            proto::SealedWith { sealed: ir.sealed.clone(), data: mandate.encode(), extra: Some(m.sig().to_vec()) };
+        let r = seal(&mut tpm, op::INSTALL, &install.encode());
+        assert!(r.ok, "{born:?}, install: {:?}", r.reasons);
+        let mut blob = proto::SealedResponse::decode(&r.payload).unwrap().sealed;
+        check(&blob, [0x71; 32], &ir.card, "the installed state, one seal");
+
+        // ten more seals, each its own blob
+        let mut prev = cp;
+        for i in 0..10u32 {
+            let h = mine(&prev, prev.time.checked_add(10).unwrap(), 100u32.checked_add(i).unwrap());
+            let with = proto::SealedWith { sealed: blob, data: serialize(&h), extra: None };
+            let r = seal(&mut tpm, op::HEADERS, &with.encode());
+            assert!(r.ok, "{born:?}, headers {i}: {:?}", r.reasons);
+            blob = proto::HeadersResponse::decode(&r.payload).unwrap().sealed;
+            prev = h;
+        }
+        check(&blob, [0x72; 32], &ir.card, "after ten more seals");
+
+        // the test would pass vacuously if nothing had moved under the card: the state's own chain value did
+        if born == Born::WithChain {
+            let birth = card.chain_birth.unwrap().1;
+            let now = state_of(&blob).tpm.unwrap().chain.unwrap().value;
+            assert_ne!(now, birth, "the state's chain value moved with every seal; the card's birth value did not");
+            assert_eq!(tpm.chain.value, Some(now), "and the index stands where the state expects it");
+        }
+        // an older blob of the same wallet gives the same card: the card is the wallet's, not a blob's
+        check(&ir.sealed, [0x73; 32], &ir.card, "the keys-only blob again, after the lineage moved on");
+    }
 }
