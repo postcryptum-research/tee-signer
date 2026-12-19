@@ -36,6 +36,7 @@ pub mod mandate;
 pub mod proto;
 pub mod reason;
 pub mod receipt;
+pub mod ret;
 pub mod sign;
 pub mod state;
 pub mod tpm_attest;
