@@ -232,3 +232,33 @@ NET: DESIGN-PASS stands ONLY with §9's replacement of conditions 1–2 in place
 payjoin amount-bound candidate resolved (tighten to S's contribution, or show inflow-only precludes it) before IMPL.
 
 — Session Auditor review
+
+## §10 — payjoin candidate confirmed, my min() bound also insufficient, §10 ACCEPTED as the sound converged rule — 2026-12-19
+
+The dev confirmed my §9 payjoin candidate AND correctly found my proposed fix insufficient: min(value of I, sum of T's
+inputs from S) still over-refunds because the payer's inputs include his CHANGE (input 1.2 from S, 0.2 change back,
+payment 1 → my bound 1.2 > true payment 1). The true figure is net inflow, which needs own-ness of every input+output
+of T and cross-transaction state — too much. I own that my bound was insufficient (the change subtlety).
+
+§10 (origin/r20-design 9f7aa2db) — verified firsthand and ACCEPTED as sound:
+Rule: a coin I (own output of T) is returnable only if EVERY input of T spends one and the same script S (each read
+from a txid-matched G_j), S is not own, the return pays S, amount ≤ I, one return per coin.
+Soundness (checked firsthand): if every input of T spends the same S, all value into T came from S, so every own output
+is S's money and Σ(returns from T) ≤ Σ(own outputs) ≤ Σ(outputs) = Σ(inputs) = all from S. S can never get back more
+than it put in — no net-inflow arithmetic, no state, no own-ness decision over T's inputs. I verified it holds with a
+change output (input 1.2 from S → payment 1 + change 0.2; refund ≤ 1, total to S = 0.2+1.0 = 1.2 = contribution) and
+with multiple own outputs (Σ returns ≤ Σ own outputs ≤ inputs). Payjoin closed: an own input makes "every input one
+non-own S" fail ⇒ payjoin-received coin → voucher (§9's payjoin-covered bullet withdrawn). Coinjoin closed: ≥2 scripts
+fail. More restrictive than §9 (a legit payjoin-received coin now needs a voucher) but strictly safe, and it drops §9's
+own-ness-over-inputs decision entirely (just script-equality + one not-own check). Vectors (replace §9's): one script
+every input (accept); two scripts (refuse); own input + one foreign script = payjoin (refuse, over-refund amount in the
+test name); missing/mismatched G_j (refuse); over input-count (refuse); amount > coin (refuse); two returns one coin
+(refuse) — break-tests both directions, the payjoin vector names the exact leak it prevents. Input-count bound (8) +
+G_j-per-input under Q3 size bound stand.
+
+NET (supersedes the §9 line above): DESIGN-PASS stands with §10 as the `return` rule (conditions 1–2 of my original
+superseded; the payjoin over-refund is closed, not merely bounded). Remaining for IMPL grade: the §10 vectors as named
+RED tests; Q3/Q4/voucher conditions; fee window-cap (§7); value-path completeness (§7(3), "no third" at grade).
+Voucher-only (option a) still recommended to owner.
+
+— Session Auditor review
