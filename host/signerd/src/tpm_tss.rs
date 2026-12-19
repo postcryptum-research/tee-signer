@@ -614,7 +614,7 @@ fn pad32(b: &[u8]) -> Result<[u8; 32]> {
 fn low_s(r: &[u8; 32], s: &[u8; 32]) -> Result<[u8; 64]> {
     let sig = p256::ecdsa::Signature::from_scalars(*r, *s)
         .map_err(|_| anyhow!("TPM signature is not a valid P-256 (r, s)"))?;
-    let sig = sig.normalize_s().unwrap_or(sig);
+    let sig = sig.normalize_s();
     let mut out = [0u8; 64];
     out.copy_from_slice(&sig.to_bytes());
     Ok(out)

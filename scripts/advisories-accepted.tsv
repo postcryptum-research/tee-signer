@@ -1,12 +1,7 @@
 # Advisories that scripts/cargo-audit.sh accepts, one per line: <lock file>	<advisory id, or yanked:<crate>@<version>>	<crate>	<reason>
 # A finding that is not listed fails the check; so does a line here that no longer matches anything (remove it).
-# crypto-bigint 0.5.5 comes with p256 0.13 (signer-core). Fixed only by the move of the curve stack to the 0.14 generation: an enclave change with a new measurement, C-R18-11 in docs/audit/CONDITIONS.md, issue #76. A hard gate before real funds.
-core/Cargo.lock	RUSTSEC-2026-0387	crypto-bigint	C-R18-11: the curve stack moves with the next measurement (issue #76)
-enclave/rcore/Cargo.lock	RUSTSEC-2026-0387	crypto-bigint	C-R18-11: the curve stack moves with the next measurement (issue #76)
-host/signerd/Cargo.lock	RUSTSEC-2026-0387	crypto-bigint	C-R18-11: through signer-core; signerd holds no secret scalar (the keys are in the enclave)
-owner/owner-cli/Cargo.lock	RUSTSEC-2026-0387	crypto-bigint	C-R18-11: through signer-core; a PIV or TPM owner key signs in its device; a keyfile owner key and the recovery key are software P-256 scalars used on the owner's own machine (mandate signing; recover, recovery-verify), not on a server an attacker can time
-fuzz/Cargo.lock	RUSTSEC-2026-0387	crypto-bigint	C-R18-11: through signer-core; the harness holds test keys only
-tools/seed-leak-vector/Cargo.lock	RUSTSEC-2026-0387	crypto-bigint	C-R18-11: through signer-core; a test tool with throwaway keys
+# crypto-bigint 0.5.5 left the enclave and every tree of ours with the move of the curve stack to p256 0.14 (REQ-r19 A, C-R18-11, issue #76). One copy remains, in owner-cli's tree only, through the pinned revision of the hardware-key library (hw-signer, on p256 0.13 at that revision).
+owner/owner-cli/Cargo.lock	RUSTSEC-2026-0387	crypto-bigint	only through hw-signer at its pinned revision, built with the PIV and TPM backends: both sign inside the device, so that copy never holds a secret scalar; the tool's own software keys (a keyfile owner key, the recovery key) run on p256 0.14 since REQ-r19. Leaves with the library's next revision, which is on p256 0.14
 # owner-cli: what its dependencies bring and the tool does not reach with a secret.
 owner/owner-cli/Cargo.lock	RUSTSEC-2026-0620	curve25519-dalek	4.1.3 comes with dcap-qvl's certificate verifier (Ed25519 support); Intel's chain is ECDSA P-256, and verification holds no secret
 owner/owner-cli/Cargo.lock	RUSTSEC-2023-0071	rsa	a timing leak of private-key operations; the tool only verifies RSA signatures (the YubiKey's attestation chain, piv_attest.rs), private keys appear in its tests alone; the copy under the yubikey crate does no software private-key operation for slot 9a (P-256, in the token)

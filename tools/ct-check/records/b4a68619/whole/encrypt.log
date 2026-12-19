@@ -1,0 +1,13 @@
+[checkct:result] Instruction 0x020e78 has control flow leak (0.472s)
+[checkct:result] Instruction 0x020ece has control flow leak (0.509s)
+             total paths                      4
+             completed/cut paths              4
+             pending paths                    0
+             discontinued paths               0
+             branching points                 981
+             visited instructions (unrolled)  42846
+             visited instructions (static)    5106
+[checkct:result] Program status is : insecure (4.036)
+[checkct:info] 4 visited paths covering 5106 instructions
+[checkct:info] 1304 / 1306 control flow checks pass
+[checkct:info] 13424 / 13424 memory access checks pass

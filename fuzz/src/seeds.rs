@@ -80,7 +80,7 @@ pub fn name(tag: u8) -> [u8; NV_NAME_LEN] {
 pub fn sign_attest(ak: &P256Key, attest: &[u8]) -> [u8; 64] {
     let d = signer_core::sha256(attest);
     let sig: p256::ecdsa::Signature = ak.sk.sign_prehash(&d).expect("p256 sign");
-    let sig = sig.normalize_s().unwrap_or(sig);
+    let sig = sig.normalize_s();
     let mut out = [0u8; 64];
     out.copy_from_slice(&sig.to_bytes());
     out

@@ -337,9 +337,13 @@ future-time rule (no clock). Signet's cheap PoW and regtest's absent PoW are lab
    creation. They cannot be removed without dropping the SDK runtime (the same residual
    trust-bridge's Teaclave patch names), so they are counted, pinned (`SDK_CPUID_BASELINE`) and
    labeled; a change in the count — a Rust dependency growing a runtime probe, or an SDK update —
-   fails the build and is a REQ. Our own code reaches zero by `sha2`'s `force-soft` feature and the
-   `aes_force_soft` / `polyval_force_soft` cfgs (the first hardware build caught `aes` and
-   `polyval` probing, exactly the case the gate exists for).
+   fails the build and is a REQ. Our own code reaches zero by three compiler flags in the build's
+   `RUSTFLAGS`: `aes_force_soft`, `polyval_force_soft` (the first hardware build caught `aes` and
+   `polyval` probing, exactly the case the gate exists for) and, since REQ-r19, `sha2_backend="soft"`
+   — `sha2` 0.11 chooses its software backend by that flag and no longer by a cargo feature. A build
+   without it would still compile, with the probing backend; so `rcore` refuses to compile for the
+   enclave unless the flag is present and spelled exactly (`src/lib.rs`), and this gate is the second
+   guard behind that one.
 2. `nm enclave.so` has no symbol from `hollow-test` or `test-init` in a release build (C-R9,
    `RELEASE=1` refuses the features and asserts).
 3. `cargo build --locked --release` for `rcore`; no `--allow-multiple-definition`; no TEXTREL

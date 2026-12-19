@@ -49,7 +49,7 @@ endif
 # restates it. Gate 6 asserts the mitigation is in the artifact (lfence density), not just requested.
 MITIGATION-CVE-2020-0551 ?= NONE
 ifeq ($(MITIGATION-CVE-2020-0551), LOAD)
-    RCORE_ENV := RUSTFLAGS="-C relocation-model=pic --cfg aes_force_soft --cfg polyval_force_soft -C target-feature=+lvi-cfi,+lvi-load-hardening"
+    RCORE_ENV := RUSTFLAGS='-C relocation-model=pic --cfg aes_force_soft --cfg polyval_force_soft --cfg sha2_backend="soft" -C target-feature=+lvi-cfi,+lvi-load-hardening'
     LFENCE_MIN ?= 2000
 else
     RCORE_ENV :=
