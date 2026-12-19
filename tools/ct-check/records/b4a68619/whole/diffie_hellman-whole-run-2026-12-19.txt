@@ -1,0 +1,14 @@
+diffie_hellman whole, on the laptop, 2026-12-19 (times UTC). Binary enclave-r19-b4a68619.so sha256 6f57e585…, pinned
+BINSEC image, tools/ct-check/ct-check.sh plus --memory 6g --memory-swap 6g on the container, ONLY=diffie_hellman.
+Result: no verdict. Both passes were killed by the container's memory limit (kernel log: "Memory cgroup out of
+memory: Killed process (binsec) anon-rss 6278268kB" at 13:52:07 and 13:53:39).
+Measured afterwards, sampling the container about every 11.5 s (three short runs, each a first pass cut by its
+time limit and then the pass under the overflow assumption, which ran until the kill):
+  plain options          first pass 0.30 -> 2.80 GiB in 46 s; assumption pass 0.95 -> 5.95 GiB in 81 s (3.7 GiB/min)
+  -sse-cse               assumption pass 0.68 -> 5.27 GiB in 69 s (4.0 GiB/min)
+  -sse-cse -sse-qmerge   assumption pass 0.67 -> 5.29 GiB in 69 s (4.0 GiB/min)
+The growth is linear in every run, 3.7 to 4.0 GiB a minute; the first seconds of a run (loading) are slower.
+No leak was reported before the kill in any run.
+So the limit is memory, not time: at this rate 15 GiB lasts about four minutes and the build box's 62 GiB about
+sixteen. (An earlier version of this note gave "0.3 -> 5.9 GiB in 2 min 20 s": that span covered two passes,
+the first one's memory dropping when it was cut; corrected after the co-author's review of pull request 100.)
