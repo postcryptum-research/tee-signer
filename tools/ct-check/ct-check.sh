@@ -39,6 +39,8 @@ IMAGE=binsec/binsec@sha256:2a51e455f055874d71cbf030a778e8be19455876bcd57c1845c16
 SO=$(readlink -f "${1:?usage: ct-check.sh <enclave.so> [seconds per function]}")
 FEATURES=${FEATURES:-control-flow,memory-access}   # add multiplication,dividend,divisor for the experimental operand checks
 T=${2:-600}; T2=${3:-$T}
+# MEMORY=<docker size, e.g. 6g> limits the container's memory (no swap beyond it); unset = no limit
+MEMORY=${MEMORY:-}
 # ONLY=<regex> limits step 2 to the functions whose name matches (to repeat one that ran out of time, with a longer limit)
 ONLY=${ONLY:-.}
 # KEEP=<directory> keeps what the run rests on: the overflow-check sites, and the tool's raw output per function
@@ -165,13 +167,22 @@ explore all
 CFG
   [ "${3:-}" != assume ] || cat "$W/assume"; } > "$W/f.cfg"
   chmod 644 "$W/f.cfg"
-  nice -n 19 docker run --rm --network none --cpus 2 -v "$SO":/w/enclave.so:ro -v "$W/f.cfg":/w/f.cfg:ro --entrypoint sh "$IMAGE" -c \
-    "cd /w && timeout $t binsec -sse -sse-depth 50000000 -smt-timeout 20 -checkct -checkct-features $FEATURES -checkct-leak-info instr -sse-script f.cfg enclave.so 2>&1" > "$W/out" || true
+  local rc=0
+  nice -n 19 docker run --rm --network none --cpus 2 ${MEMORY:+--memory "$MEMORY" --memory-swap "$MEMORY"} -v "$SO":/w/enclave.so:ro -v "$W/f.cfg":/w/f.cfg:ro --entrypoint sh "$IMAGE" -c \
+    "cd /w && timeout $t binsec -sse -sse-depth 50000000 -smt-timeout 20 -checkct -checkct-features $FEATURES -checkct-leak-info instr -sse-script f.cfg enclave.so 2>&1" > "$W/out" || rc=$?
   [ -z "$KEEP" ] || { { echo "### $1 ${2:-} ${3:-}"; grep -v -E '^at 0x|^$' "$W/f.cfg" | sed 's/^/  script: /'; tail -40 "$W/out"; echo; } >> "$KEEP/raw.txt"; }
   # a reported leak is a leak whether or not the exploration finished inside the time limit
   if grep -q -E 'Program status is : insecure|checkct:result\] Instruction .* has .* leak' "$W/out"; then echo insecure; { grep -E 'checkct:result.*(leak|Instruction)' "$W/out" | grep -v 'Program status' | sed 's/^/      /' | head -8; } || true
   elif grep -q 'Program status is : secure' "$W/out"; then echo secure
-  else echo unknown; { grep -E '\[sse:(error|fatal)|rror|denied|No such|^Killed|^Terminated' "$W/out" | sed 's/^/      /;s/Killed/Killed (the run did not end by itself: out of memory, most likely)/;s/Terminated/Terminated (the time limit)/' | head -3; } || true; fi
+  else echo unknown
+    # how the run ended is in the container's exit status, not in its output (the co-author's review of #100)
+    case $rc in
+      124) echo "      the time limit ($t s) ended the run";;
+      137) echo "      the run was killed (exit 137): out of memory, most likely";;
+      0) ;;
+      *) echo "      the run ended with exit status $rc";;
+    esac
+    { grep -E '\[sse:(error|fatal)|rror|denied|No such' "$W/out" | sed 's/^/      /' | head -3; } || true; fi
 }
 
 fail=0
