@@ -133,3 +133,29 @@ off. Both count toward `limits.window.maxOutflow` like every class.
 - The plugin's part (asking NBXplorer for `G`, a "refund to source" action, vouchers in the payout processor): host
   side, untrusted, follows the enclave's rules.
 - Deployment and the migration of the T2 wallet to a version-2 mandate.
+
+## 7. Addendum (2026-12-19): the mandate read against "state the policy, then exhibit the input that satisfies it yet drains funds"
+
+The owner asked the auditor to treat the soundness of the policy itself as the audit target. Read by the dev against
+that test, before the auditor's own read, so the request carries what the dev already sees:
+
+1. **A rule that admits any destination.** `unlisted` (§1, the subject of this request). **A second one of the same
+   kind: the fee.** A fee is value released to whoever mines the block. `docs/POLICY.md` §3 names it: up to about
+   `window.maxOutflow` per window may be burnt in fees, and `limits.maxFeePerWindow` is optional (the deployed signet
+   mandate has none). An attacker who mines, or pays a miner, collects it. **Proposal for version 2:**
+   `limits.maxFeePerWindow` is required, and `policy-diff` prints it as "a compromised server can burn up to this much
+   per window".
+2. **Every path that releases value.** Signing a PSBT is the only one that moves coins. The seed leaves the enclave
+   only inside the recovery blob, to the recovery key pinned at init. Named so the auditor can check there is no third.
+3. **Two rules that together permit what each forbids.** R17 closed one (a trusted entry removed fell into `unlisted`
+   with fresh usage). The new classes add the question of precedence, which this request fixes: own, then trusted, then
+   `return`, then `voucher`, then `unlisted`; an output takes the first class it satisfies and is counted only there,
+   and a mandate change that removes `return` or `voucher` while `unlisted` is non-zero is a loosening (the outputs
+   fall into `unlisted`), so it waits the timelock, by the same reasoning as R17.
+4. **Enforced at the release point over what the enclave holds.** `return` rests on hashes of transactions the enclave
+   recomputes; `voucher` on the owner key pinned at init; neither on a value the host asserts.
+5. **Who can change the policy.** Unchanged: the owner key, loosening under the timelock that the recovery key can
+   cancel.
+
+Question 6 for the auditor: is the required `maxFeePerWindow` of item 1 the right closure for the fee, or do you see a
+tighter one (a fee bound per unit of value moved)?
