@@ -171,7 +171,7 @@ CFG
   # a reported leak is a leak whether or not the exploration finished inside the time limit
   if grep -q -E 'Program status is : insecure|checkct:result\] Instruction .* has .* leak' "$W/out"; then echo insecure; { grep -E 'checkct:result.*(leak|Instruction)' "$W/out" | grep -v 'Program status' | sed 's/^/      /' | head -8; } || true
   elif grep -q 'Program status is : secure' "$W/out"; then echo secure
-  else echo unknown; { grep -E '\[sse:(error|fatal)|rror|denied|No such' "$W/out" | sed 's/^/      /' | head -3; } || true; fi
+  else echo unknown; { grep -E '\[sse:(error|fatal)|rror|denied|No such|^Killed|^Terminated' "$W/out" | sed 's/^/      /;s/Killed/Killed (the run did not end by itself: out of memory, most likely)/;s/Terminated/Terminated (the time limit)/' | head -3; } || true; fi
 }
 
 fail=0
