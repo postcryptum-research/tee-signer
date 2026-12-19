@@ -214,3 +214,31 @@ cannot serve.
 **For the auditor:** Q1's answer (a) and condition 1 need a second read against this section; new vectors: a `T` with
 two foreign scripts (refuse), a `T` with one foreign script on several inputs (accept), a `T` with own inputs plus one
 foreign script (accept), a missing or mismatched `G_j` on any input (refuse), `T` over the input count (refuse).
+
+## 10. Second correction (2026-12-19): a payjoin `T` is not returnable; the rule gets simpler
+
+The auditor's candidate against §9, checked and confirmed. In a payjoin under `inflow-only`, `T` has the payer's
+input(s) from `S` and an own input of the merchant, and the merchant's output of `T` carries both values: the payer
+pays 1, the merchant adds 0.5 of his own, the own output `I` is 1.5. §9 set the own input aside and made `I`
+returnable to `S` up to its value, so root refunds 1.5 to a payer who paid 1: 0.5 of the merchant's own funds.
+
+The auditor's proposed bound, min(value of `I`, sum of `T`'s inputs from `S`), does not close it: the payer's inputs
+include his change. With an input of 1.2 from `S` and 0.2 of change back to the payer, the bound is 1.2 and the
+payment was 1. What the payer paid is the wallet's net inflow in `T`, which needs every own output and own input of
+`T` identified, and with several own outputs a sum across separate spending transactions, which is state.
+
+**The rule, final form, replacing §9's:** a coin `I` (an own output of `T`) is returnable only if **every input of
+`T` spends an output with one and the same script `S`** (each read from its txid-matched `G_j`), `S` is not a script
+of the wallet's own, the `return` output's script equals `S`, the amount is at most the value of `I`, and one `return`
+per coin.
+
+- A `T` with an own input fails "one and the same script" by itself, so a payjoin-received coin is not returnable and
+  goes to `voucher`. §9's bullet that listed payjoin as covered is withdrawn.
+- All value in such a `T` came from `S`, so every own output of `T` is the payer's money, and the sum of all returns
+  from `T` cannot exceed what `S` put in. No net-inflow arithmetic and no state.
+- The enclave no longer decides own-ness of `T`'s inputs (§9's first bullet is withdrawn): it compares scripts for
+  equality, and checks once that `S` is not own (a `return` to an own script is an own output anyway).
+- Vectors, replacing §9's list: one script on every input (accept); two scripts (refuse); an own input beside one
+  foreign script, the payjoin case (refuse, with the amount of the over-refund it would have allowed in the test's
+  name); a missing or mismatched `G_j` on any input (refuse); `T` over the input count (refuse); amount above the
+  coin (refuse); two returns on one coin (refuse).
