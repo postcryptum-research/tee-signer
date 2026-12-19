@@ -1,0 +1,135 @@
+# RESP-r20 — payouts that do not pay unknown addresses — DESIGN review — 2026-12-19
+
+Reviewed against the code at `main` `ba55990` (the ref the REQ cites), firsthand. Verdict: **DESIGN-PASS with
+conditions.** The design removes the vacuous rule from the policy rather than merely capping it, and the `return`
+class is rollback-proof by construction — a genuinely strong result. Conditions below are for the IMPL grade; none
+blocks starting the code.
+
+## Frame — why this REQ matters (owner 2026-12-19, the policy is the attack surface)
+
+The owner's generalization: our products protect funds **by policy**, so the policy's own soundness *is* the attack
+surface. A policy is only as strong as it is (1) non-vacuous, (2) complete over every value path, (3) internally
+consistent, (4) enforceable fail-closed over enclave-held state, and (5) protected in its own authority to change.
+`unlisted` fails (1): "pay anyone up to a cap" bounds the amount but leaves the destination unconstrained, so it is a
+policy that exists and protects nothing. The single test: *state the policy, then exhibit an input that satisfies it
+yet drains funds.* For `unlisted` that input is trivial — any PSBT the root server builds to its own address. This
+REQ is the first concrete remediation of that class, and the right one: it does not make `unlisted` "safer", it
+replaces it with two rules whose destinations are **bound to something the host cannot choose**.
+
+Measured against the five properties, the proposal is sound in shape:
+- `return` binds the destination to a funder of the received coin (non-vacuous, and enforceable off chain data only);
+- `voucher` binds it to the owner's own signature (non-vacuous, authority explicit);
+- dropping `unlisted` to off/!exists addresses non-vacuity structurally;
+- both counting toward `limits.window.maxOutflow` keeps completeness;
+- mandate v2 + the §6 loosening-timelock keep the authority-to-change property intact.
+
+## Answers to §5
+
+### Q1 — is §3.1's binding sound; can the host choose `S` other than by funding `T`?
+
+**Sound as stated, resting on one invariant that must be named in the docs.** The `return` binding is the same
+mechanism the wallet already trusts for every input, extended one level:
+
+- `classify.rs:237-238` already requires each input's full previous transaction and recomputes its txid against the
+  outpoint (`prev.compute_txid() != txin.previous_output.txid` ⇒ refuse). `:257` reads the spent value from *that*
+  txid-verified transaction, and `:329` checks an own output's script against the enclave-derived spk. So "`I` spends
+  an own output of `T`", "the value of that own output", and now "`S` = the script of `G`'s output that `J` spends"
+  are all read from **txid-verified bytes**, never from a host assertion. `G` recomputed and matched to `J`'s outpoint
+  is exactly the `:238` check one level up. The host cannot forge `G` to a chosen `S` without breaking the txid.
+
+- Therefore the only way the host reaches an arbitrary `S` is to forge **`T`** itself (a fake tx with an own-looking
+  output and fake inputs `J` whose fake `G` carries `S`). That signature is **worthless**: `I`'s outpoint is `T`'s
+  txid:index, and a forged `T` was never mined, so the signed transaction spends a coin that does not exist and cannot
+  confirm. This is the load-bearing invariant and it must be written down in POLICY/THREAT-MODEL as such: **`return`'s
+  safety rests on "a signed spend of a coin that was never mined is worthless" — the same property the whole wallet
+  already relies on for `own` inputs.** It is not a new trust assumption, but it must be explicit, because a reader who
+  expects the enclave to *prove `T` is mined* will look for an inclusion proof that is deliberately not there (and does
+  not need to be, for safety; it would only convert a liveness non-event into an explicit refusal).
+
+- The specific doubts, resolved: (a) **jointly/attacker-funded `T` (coinjoin, batch)** — if the attacker owns an input
+  of `T`, a `return` can go to his address, but only for a coin he himself paid into `T`; he recovers his own money,
+  gains nothing. Acceptable, and it is the griefing/own-recovery case §3.4 and the freeze bound. (b) **taproot key-path
+  inputs** — correct that the spk lives in `G`, not in `J`'s witness; requiring `G` for *every* input type (not only
+  non-taproot) is the right call and must be enforced, not optimized away. (c) **unconfirmed / RBF-replaced `T`** —
+  reduces to the same invariant: if `T` is replaced, `I`'s outpoint never confirms and the `return` tx is unmineable;
+  no safety loss, only a failed payout.
+
+**Conditions (Q1):** (i) `G` required and txid-matched for *every* input type including taproot key-path; (ii) `S`,
+the own-output value, and the `a ≤ value` bound all read from the txid-verified `T`/`G`, never a PSBT-asserted value
+(mirror `:257`); (iii) the own-ness of the output `I` spends is decided by the enclave's own derivation (as `:329`),
+not by host labeling; (iv) the "never-mined spend is worthless" invariant is stated in POLICY.md and THREAT-MODEL.md
+as the thing `return` rests on.
+
+### Q2 — is "a coin is spent once" enough to omit a window counter for `return`?
+
+**Keep the §3.4 caps — your proposal is right — but say precisely which property defends which attack:**
+- The **chain's double-spend rule defends replay/theft, and it does so even under a full sealed-state rollback**: a
+  rolled-back enclave re-signing the same `return` produces a second spend of the same coin, and only one confirms.
+  This is why `return` needs no counter for the theft vector and why it is rollback-proof *by construction* — the
+  anti-replay lives on the chain, not in the sealed state. State this as the class's headline property.
+- It does **not** bound **griefing**: refunding many *distinct* coins to their payers is not a replay, so "spent once"
+  says nothing about the total. The per-class caps **and** `limits.window.maxOutflow` are the griefing bound, plus the
+  freeze. Keep them.
+
+So: no counter for replay (and rollback-proof); caps + window outflow for griefing. Do not let the elegance of the
+first tempt anyone into dropping the second.
+
+### Q3 — bounds on parsing `G` in the trusted code
+
+Bound `G` exactly as `T` is bounded today (same max serialized size), and bound the **count**: at most one `G` per
+input that backs a `return`, and cap the number of `return` outputs per transaction explicitly. Total added trusted
+parse work is then `(return_count) × (max-tx-size)`, a closed bound you can state. Requirements: (i) the size/count
+check is **fail-closed and LOUD before allocation** — refuse an oversize or over-count PSBT with a named reason, never
+truncate silently (the scan-window/footgun discipline); (ii) `G` must be fully parsed to recompute its txid, so the
+bound is on the whole tx, not just the referenced output; (iii) the sealed-state growth (voucher nonces, Q4) must be
+shown to fit the existing blob size — the sixty-fifth-entry lesson — with a bounded nonce count that is part of this
+REQ's IMPL, broken-test both directions (at the bound: accept; one past: refuse).
+
+### Q4 — is the owner's mandate key the right key for a `voucher`?
+
+**Domain separation is mandatory now; a separate (delegable) voucher key should be provisioned for in v2 even if not
+yet used.** Two different authorities are in play: the **mandate** authorizes the *policy*; a **voucher** authorizes a
+*payout under* that policy. These are the two threshold layers — do not collapse them.
+- **Required (code, now):** a distinct domain-separation tag in the signed voucher message so a voucher signature can
+  never be reinterpreted as a mandate signature or vice-versa, and bind `enclave_id` (no cross-enclave replay), the
+  nonce (sealed, one-voucher-one-payout), and the `not-after` height **against the enclave's own header chain**, never
+  host time.
+- **Recommended (format now, key later):** pin a voucher-key *slot* in mandate v2 distinct from the mandate key, so a
+  weaker delegated approver (a second device that can approve payouts but cannot change the mandate) can be added
+  **without a later format/protocol change**. First use of a distinct voucher key is otherwise a versioned
+  format change — flag it now and reserve the slot. Least privilege says the per-payout operational key should carry
+  less authority than the root policy key; conflating them raises the root key's exposure to every payout.
+
+### Q5 — keep `unlisted` in v2, or drop it?
+
+**Recommend: v2 drops `unlisted` entirely.** The strongest realization of the owner's direction and of the non-vacuity
+property is a policy *grammar that cannot express "pay anyone"* — not a vacuous rule defaulted to off that one edit (and
+one timelock) re-opens. With `return` serving refunds-to-source and `voucher` serving owner-approved new addresses
+(payroll, a customer's new address), I do not see a **legitimate** payout that needs un-authenticated `unlisted` and
+that neither class covers — `unlisted` would then carry *only* the un-authenticated case, which is exactly what the
+owner wants gone. So: v2 cannot contain `unlisted`; an owner who insists on carrying that risk stays on a v1 mandate,
+which the docs label as the hole. This is a product call in one respect — if the owner knows a real flow that needs an
+unknown-address payout with no owner signature and no source-coin, name it and `voucher` or a third bound should be
+designed for it rather than keeping the open allowance. My recommendation absent such a flow: **drop it from v2.**
+(If kept for transition, then §3.3 as written — 0/0 default + the `policy-diff` sentence + the docs calling it a hole —
+is the acceptable minimum, but it is strictly weaker than dropping.)
+
+## Conditions carried to the IMPL grade (none blocks starting code)
+
+1. Q1 (i)–(iv): `G` for every input type incl. taproot; all of `S`/value/`a`-bound from txid-verified bytes; own-ness
+   enclave-derived; the never-mined-is-worthless invariant written into POLICY.md + THREAT-MODEL.md.
+2. Q2: caps + `maxOutflow` retained; docs state chain-double-spend defends replay (rollback-proof) and caps defend
+   griefing.
+3. Q3: `G` size = `T` size bound; explicit max `return` count; fail-closed LOUD pre-allocation; voucher-nonce count
+   bounded and shown to seal within the existing blob (sixty-fifth-entry lesson), broken-test both directions.
+4. Q4: domain-sep tag + `enclave_id` + sealed nonce + header-chain height now; voucher-key slot reserved in v2 for a
+   future delegated key.
+5. New refusal reasons (§4) each with a vector that goes RED when its guard is removed: grandparent missing / txid
+   mismatch; `return` script mismatch; `return` above the coin; two `return`s on one coin; voucher sig / enclave-id /
+   script / amount / height / nonce-reuse; each class's caps. Precedence vector: a `return` candidate that is also
+   within `unlisted` (if v1) must be judged `return` first — exercise the ordering.
+6. Mandate v2: a v1 mandate's behaviour is byte-for-byte unchanged (cross-version test); the §6 loosening table applies
+   (adding/raising `return`/`voucher` waits the timelock; removing/lowering applies at once) — the classification
+   forcing-question holds (removal → default is loosening, applies at once; it must not silently *raise* any authority).
+
+— Session Auditor review
