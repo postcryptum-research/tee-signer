@@ -189,3 +189,46 @@ the whole point.
    exhaustive (RED test on a new signing/export site). No value-proportional fee rule (breaks consolidation).
 
 — Session Auditor review
+
+## §9 correction — my Q1(a)/condition-1 was UNSOUND; §9 fix accepted; one new candidate on the payjoin case — 2026-12-19
+
+The co-author's review of PR #95 found, and the dev confirmed, that my Q1 answer (a) and condition 1 were unsound for
+a multi-party `T`. I re-read it firsthand at `4ce4631` (§3.1 original + §9) and the miss is real and mine:
+§3.1 condition 2 lets `S` be the funder of ANY input `J` of `T`, while condition 3 bounds the amount by the WALLET's own
+coin (the customer's payment). So a coinjoin that pays the merchant, with the attacker as one participant (his script
+`S_att` on one input of `T`), lets root build a `return` of the customer's whole coin to `S_att` — all three of my
+conditions hold. My "he recovers his own money, gains nothing" rested on the false premise that an input-funder of `T`
+is the funder of the specific coin. CONFIRMED unsound. (This is precisely what the owner's "dedicated multi-agent, not
+single interrupt-pass" standard is for: my single DESIGN-PASS read missed it; the co-author panel caught it. I own the
+miss.)
+
+**§9's replacement of conditions 1–2 is accepted as sound.** A coin is returnable only if EVERY input of `T` that does
+not spend a wallet-own script spends one and the same script `S` (each read from a txid-matched `G_j`; own-ness by the
+enclave's I3 derivation, never a label, so a `G_j` is required for every input). A coinjoin (≥2 foreign scripts) and a
+multi-address payer fall to `voucher`. This closes the co-participant drain: the attacker's `S_att` can no longer be the
+target unless it is the SOLE foreign script, i.e. the attacker genuinely was the sole payer of `T` (returning his own
+money). "One foreign script = one payer" is the only statement checkable from chain data — correct line. The input-count
+bound (8) + named-refusal-over-count match my Q3 condition. The 5 vectors are break-tests both directions.
+
+**One NEW candidate residual I raise against §9 — the payjoin case it lists as COVERED (confirm or refute, as you did
+mine).** Condition 3 still bounds the refund by the value of the own output of `T` that `I` spends. In an `inflow-only`
+payjoin, `T` mixes the wallet's own input with the single foreign input `S` (original §3.1 says the merchant's own
+input MAY be among `T`'s inputs), and the merchant's own receiving output folds in its own-input value. Construction:
+customer `S` pays 1 BTC; merchant payjoins a 0.5-BTC own input; own output `I` = 1.5 BTC. §9 makes `I` returnable (sole
+foreign script `S`); condition 3 permits a ≤ 1.5 BTC return to `S`. But `S` contributed only 1 BTC — root over-refunds
+0.5 BTC of the MERCHANT's own funds to the (attacker-)customer `S`. The single-foreign-`S` rule does not catch it
+because the drain rides the own-input portion of the own output, not a second foreign script.
+PROPOSED FIX: bound the `return` amount by `min(own-output value, sum of foreign-`S` input values of `T`)` — i.e. by
+what `S` actually put in, not by the own output's size. REQUIRED new break-test for the IMPL grade: a payjoin `T`
+{own input + one foreign `S`}, own output `I` > `S`'s contribution → the refund to `S` must be ≤ `S`'s contribution,
+NOT ≤ `I`. If `inflow-only` already precludes own-output > S-contribution, show me where and this collapses.
+
+**Open question (voucher-only vs `unlisted` opt-in) — owner's call, surfaced, with my gate view:** option (a)
+voucher-only PRESERVES the non-vacuity that v2-dropping-`unlisted` exists to establish; reintroducing `unlisted` as an
+opt-in puts back the any-destination hole the owner asked to remove, even opt-in. I recommend (a). The cost is real
+(refunds `return` can't serve need an owner `voucher`), but that is the price of a grammar with no pay-anyone rule.
+
+NET: DESIGN-PASS stands ONLY with §9's replacement of conditions 1–2 in place of my original condition 1, AND with the
+payjoin amount-bound candidate resolved (tighten to S's contribution, or show inflow-only precludes it) before IMPL.
+
+— Session Auditor review
