@@ -255,6 +255,8 @@ case_core "R20 return: the count of coins offered as returnable unbounded" \
   core/src/classify.rs 's/\.count\(\) > crate::ret::RETURN_MAX_COINS \{/.count() > crate::ret::RETURN_MAX_COINS.saturating_mul(1000) {/' 'RETURN_MAX_COINS.saturating_mul(1000) {'
 case_core "R20 voucher: the count of voucher outputs unbounded" \
   core/src/classify.rs 's/if returns_on \&\& vouchers > crate::voucher::MAX_PER_TX \{/if false {/' 'if false {'
+case_core "R20 voucher: a voucher looked up in the sealed list only (one voucher pays two outputs of one transaction)" \
+  core/src/judge.rs 's/if used\.iter\(\)\.any\(\|u\| u\.nonce == v\.nonce\) \{/if s.vouchers_used.iter().any(|u| u.nonce == v.nonce) {/' 'if s.vouchers_used.iter().any(|u| u.nonce == v.nonce) {'
 case_core "R20: an unknown destination no longer refused under version 2" \
   core/src/judge.rs 's/^        if unknown_dest \{$/        if false {/' '        if false {'
 case_core "R20 return: the per-transaction cap dropped" \
