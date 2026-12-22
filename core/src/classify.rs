@@ -281,6 +281,10 @@ fn classify_inner<C: bitcoin::secp256k1::Verification>(
     // REQ-r20: the return class exists under a version 2 mandate only (a version 1 mandate keeps every PSBT rule
     // it had, the refusal of any proprietary field included)
     let returns_on = mandate.version == crate::mandate::MANDATE_VERSION_2 && mandate.destinations.payouts.is_some();
+    // the count of coins offered as returnable is bounded before any funding transaction is decoded
+    if psbt.inputs.iter().filter(|p| !p.proprietary.is_empty()).count() > crate::ret::RETURN_MAX_COINS {
+        return Err(if returns_on { Reason::ReturnTooMany } else { Reason::UnknownField }.into());
+    }
     // per input: the one script that funded its coin, if the host offered the coin as returnable and it is
     let mut returnable: Vec<Option<bitcoin::ScriptBuf>> = alloc::vec![None; tx.input.len()];
 

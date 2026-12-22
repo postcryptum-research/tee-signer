@@ -287,6 +287,36 @@ fn a_paying_transaction_over_the_input_bound_or_with_no_funder_refused() {
 }
 
 #[test]
+fn four_coins_offered_as_returnable_are_the_bound_and_five_are_refused() {
+    let (w, cold) = (wallet(0x01), wallet(0x02));
+    let s = init_state(v2(&w, &cold, ClassCaps { max_per_tx: 1_000_000, max_per_window: 5_000_000 }), &keys(), H);
+    let paid: Vec<(Transaction, Vec<Transaction>)> =
+        (0..5u32).map(|i| paying_tx(&[(payer(), 110_000)], &[(w.spk(0, 20 + i), 100_000)], 30 + i)).collect();
+    let coins = |n: usize| -> Vec<Coin> {
+        paid.iter()
+            .take(n)
+            .enumerate()
+            .map(|(i, (t, gs))| Coin { t, vout: 0, index: 20 + u32::try_from(i).unwrap(), gs: Some(gs) })
+            .collect()
+    };
+    let outs = |n: u32| -> Vec<O> {
+        let mut o: Vec<O> = (0..n).map(|k| ret(payer(), 90_000, k)).collect();
+        o.push(change(&w, u64::from(n) * 10_000 - FEE));
+        o
+    };
+    assert_eq!(verdict(&s, &w, &refund(&w, &coins(4), &outs(4))).err(), None, "four is the bound");
+    assert_eq!(verdict(&s, &w, &refund(&w, &coins(5), &outs(5))).err(), Some(vec!["RETURN_TOO_MANY"]));
+    // refused before anything is decoded: five coins whose funding transactions are garbage give the same reason
+    let mut p = refund(&w, &coins(5), &outs(5));
+    for i in p.inputs.iter_mut() {
+        for v in i.proprietary.values_mut() {
+            *v = vec![0xff; 8];
+        }
+    }
+    assert_eq!(verdict(&s, &w, &p).err(), Some(vec!["RETURN_TOO_MANY"]));
+}
+
+#[test]
 fn above_the_coin_twice_on_one_coin_or_to_another_script_refused() {
     let (w, cold) = (wallet(0x01), wallet(0x02));
     let s = init_state(v2(&w, &cold, caps()), &keys(), H);

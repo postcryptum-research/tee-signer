@@ -52,6 +52,8 @@ pub enum Reason {
     ReturnSeveralPayers,
     /// REQ-r20 §10: the transaction that paid the coin has more inputs than the bound, or none that spends anything.
     ReturnFunding,
+    /// REQ-r20 (the auditor's Q3): more inputs are offered as returnable than `ret::RETURN_MAX_COINS`.
+    ReturnTooMany,
     /// REQ-r20 §10: an output marked as a return names an input that is not a returnable own input, or pays a script
     /// other than the one that funded that coin.
     ReturnScript,
@@ -214,6 +216,7 @@ impl Reason {
             Reason::ReturnGrandparent => "RETURN_GRANDPARENT",
             Reason::ReturnSeveralPayers => "RETURN_SEVERAL_PAYERS",
             Reason::ReturnFunding => "RETURN_FUNDING",
+            Reason::ReturnTooMany => "RETURN_TOO_MANY",
             Reason::ReturnScript => "RETURN_SCRIPT",
             Reason::ReturnAboveCoin => "RETURN_ABOVE_COIN",
             Reason::ReturnTwice => "RETURN_TWICE",

@@ -20,6 +20,11 @@ use bitcoin::{ScriptBuf, Transaction};
 /// parser's work is bounded before it starts). A `T` over the bound is refused by name, never truncated.
 pub const RETURN_MAX_FUNDING_INPUTS: usize = 8;
 
+/// The most coins one transaction may offer as returnable (the auditor's Q3: an explicit count, so the trusted
+/// parser's added work is at most this many coins × `RETURN_MAX_FUNDING_INPUTS` funding transactions, all inside
+/// the PSBT's own size bound). One more is refused by name before any funding transaction is decoded.
+pub const RETURN_MAX_COINS: usize = 4;
+
 /// Why a coin of `T` is not returnable to anyone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotReturnable {
