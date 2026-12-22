@@ -14,16 +14,21 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 [ -z "$(git status --porcelain core/ enclave/rcore/src/)" ] || { echo "core/ or enclave/rcore/src/ is not clean; refusing to edit them"; exit 2; }
 rc=0
+# The gate is the replay of the corpus through the oracles. The test that compares seeds/ with what the code writes
+# is left out of it: an edit that only changes the written bytes would turn the run red with no oracle fired, and
+# the script would call that a catch. And no `echo … | grep -q` under pipefail anywhere below: grep leaves at its
+# first match, echo then fails on the closed pipe, and the pipe's status says "no match" (seen: FAILED printed and
+# NOT CAUGHT under it).
 gate() {
-  (cd fuzz && cargo test -q --no-default-features --test replay 2>&1 \
+  (cd fuzz && cargo test -q --no-default-features --test replay -- --skip the_committed_seeds 2>&1 \
     | grep -E 'test result|fails its oracle|C-R10|C-R9|F10|Dec::|not reflexive|STATE_INVALID|POLICY_TOO_EXPENSIVE|R11|R12|R17|R20|ops|ARM_|P[1-6]: ' | sed 's/^thread.*panicked at //' | sort -u)
 }
 # RED means the gate FAILED: cargo's own failure line, or the replay test naming an input that fails its oracle.
 # A green summary also contains the word "failed" ("8 passed; 0 failed"), so the word alone proves nothing.
-red() { echo "$1" | grep -qE 'test result: FAILED|fails its oracle'; }
+red() { grep -qE 'test result: FAILED|fails its oracle' <<<"$1"; }
 # The gate RAN: cargo printed a result line. An edit that does not build prints none — that is a broken case, not a
 # defect the oracles caught.
-ran() { echo "$1" | grep -q 'test result'; }
+ran() { grep -q 'test result' <<<"$1"; }
 # The core's own tests of the two classes of a version 2 mandate: they assert each refusal BY NAME, so a guard whose
 # removal leaves another refusal in its place is still caught (REQ-r20; `case_core` below).
 gate_core() {
@@ -42,7 +47,7 @@ case_() { # <name> <file> <sed-expr> <text that must be present after the edit>
   ran_cases=$((ran_cases + 1))
   echo "== $name"
   sed -i -E "$expr" "$file"
-  if ! grep -qF -- "$must" "$file"; then echo "   the edit did not apply (expected: $must)"; git checkout -- core/ enclave/rcore/src/; rc=3; return; fi
+  if ! grep -qF -- "$must" "$file"; then echo "   the edit did not apply (expected: $must)"; git checkout -- core/ enclave/rcore/src/; [ "$rc" = 1 ] || rc=3; return; fi
   git --no-pager diff --stat core/ enclave/rcore/src/ | tail -1 | sed 's/^/   /'
   if [ -n "${DRY:-}" ]; then git checkout -- core/ enclave/rcore/src/; return; fi
   local by="the replay gate"; [ -z "${GATE:-}" ] || by="the tests of the core"
@@ -57,10 +62,10 @@ case_() { # <name> <file> <sed-expr> <text that must be present after the edit>
 if [ -z "${SKIP_BASELINE:-}" ]; then
   echo "== baseline: the replay gate on the untouched tree"
   base=$(gate); echo "$base" | head -6 | sed 's/^/   /'
-  if red "$base" || ! echo "$base" | grep -q 'test result: ok'; then echo "   the gate is not green before any edit; no verdict would mean anything"; exit 4; fi
+  if red "$base" || ! grep -q 'test result: ok' <<<"$base"; then echo "   the gate is not green before any edit; no verdict would mean anything"; exit 4; fi
   echo "== baseline: the core's own tests of the version 2 classes on the untouched tree"
   base=$(gate_core); echo "$base" | head -6 | sed 's/^/   /'
-  if red "$base" || ! echo "$base" | grep -q 'test result: ok'; then echo "   the core's tests are not green before any edit; no verdict would mean anything"; exit 4; fi
+  if red "$base" || ! grep -q 'test result: ok' <<<"$base"; then echo "   the core's tests are not green before any edit; no verdict would mean anything"; exit 4; fi
 fi
 
 case_ "C-R10-2: Mandate::decode without finish() (trailing bytes accepted)" \
