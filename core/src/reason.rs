@@ -61,6 +61,9 @@ pub enum Reason {
     ReturnAboveCoin,
     /// REQ-r20 §10: two return outputs on one coin.
     ReturnTwice,
+    /// REQ-r20 addendum of 2026-12-22: an output marked as the return of a coin on the wallet's change branch.
+    /// The change branch is where the owner's own money goes; nothing on it goes back to a payer.
+    ReturnChangeCoin,
     /// REQ-r20 §3.4: returns exceed `destinations.return.maxPerTx`, or the class is off (a zero cap) and a return
     /// output is present, whatever its amount.
     CapReturnTx,
@@ -220,6 +223,7 @@ impl Reason {
             Reason::ReturnScript => "RETURN_SCRIPT",
             Reason::ReturnAboveCoin => "RETURN_ABOVE_COIN",
             Reason::ReturnTwice => "RETURN_TWICE",
+            Reason::ReturnChangeCoin => "RETURN_CHANGE_COIN",
             Reason::CapReturnTx => "CAP_RETURN_TX",
             Reason::CapReturnWindow => "CAP_RETURN_WINDOW",
             Reason::CapTrustedTx(_) => "CAP_TRUSTED_TX",

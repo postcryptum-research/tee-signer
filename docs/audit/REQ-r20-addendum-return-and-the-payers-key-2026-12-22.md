@@ -74,3 +74,19 @@ returns the coin first.
 2. Is the residual of §2 (a server-held key paying a receive address) acceptable as a documented property of the
    class, bounded by its caps, or should `return` default to off in `policy-build` with the owner switching it on?
 3. Does the "`S` is not own" scan remain a condition after this rule?
+
+## 6. The auditor's verdict (2026-12-22, received as a message to the dev's session; his written RESP is to follow)
+
+Recorded here as relayed, until the auditor's own record is in `docs/audit/`:
+
+- **§2, the change-branch rule: approved**, as a fixed rule (question 1). No mandate field.
+- **Question 3: the "`S` is not own" scan is dropped.** A return to an own script moves money to a key of the
+  wallet's and at worst uses up cap; the threat model gets one line on it.
+- **Question 2, whether `return` is off by default in `policy-build`: the auditor recommends off, and has taken the
+  question to the owner.** Not decided here. Nothing in `core/` depends on it: a mandate without positive return
+  caps already refuses every return.
+- **The figure per class in `Summary` and the receipt** is raised from "scheduled" to a mitigation of §2's residual:
+  the owner's monitor has to show money leaving as returns. It stays with the voucher work.
+
+Built after the verdict: `classify` refuses an output marked as the return of a change-branch coin
+(`RETURN_CHANGE_COIN`); vectors in `core/tests/return_r20.rs`, `a_coin_on_the_change_branch_is_not_returnable`.

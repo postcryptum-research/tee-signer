@@ -97,6 +97,7 @@ struct Coin<'a> {
     t: &'a Transaction,
     vout: u32,
     index: u32,
+    branch: u32,
     gs: Option<&'a [Transaction]>,
 }
 
@@ -121,7 +122,7 @@ fn refund(w: &Wallet, coins: &[Coin], outs: &[O]) -> Psbt {
     let mut psbt = Psbt::from_unsigned_tx(tx).unwrap();
     for (i, c) in coins.iter().enumerate() {
         psbt.inputs[i].non_witness_utxo = Some(c.t.clone());
-        psbt.inputs[i].bip32_derivation.insert(w.pubkey(0, c.index), w.origin(0, c.index));
+        psbt.inputs[i].bip32_derivation.insert(w.pubkey(c.branch, c.index), w.origin(c.branch, c.index));
         if let Some(gs) = c.gs {
             for (j, g) in gs.iter().enumerate() {
                 psbt.inputs[i]
@@ -172,7 +173,8 @@ fn a_coin_goes_back_to_the_one_script_that_paid_it() {
     let (w, cold) = (wallet(0x01), wallet(0x02));
     let s = init_state(v2(&w, &cold, caps()), &keys(), H);
     let (t, gs) = plain(&w);
-    let psbt = refund(&w, &[Coin { t: &t, vout: 0, index: 5, gs: Some(&gs) }], &[ret(payer(), 800_000 - FEE, 0)]);
+    let psbt =
+        refund(&w, &[Coin { t: &t, vout: 0, index: 5, branch: 0, gs: Some(&gs) }], &[ret(payer(), 800_000 - FEE, 0)]);
     assert_eq!(classes(&s, &w, &psbt), Ok(vec![OutputClass::Return { input: 0, amount: 800_000 - FEE }]));
     let after = verdict(&s, &w, &psbt).expect("the return is accepted");
     assert_eq!(after.window.ret_sum(), Some(800_000 - FEE), "the return is charged to its own counter");
@@ -181,7 +183,7 @@ fn a_coin_goes_back_to_the_one_script_that_paid_it() {
     // a partial return with change is the same class
     let psbt = refund(
         &w,
-        &[Coin { t: &t, vout: 0, index: 5, gs: Some(&gs) }],
+        &[Coin { t: &t, vout: 0, index: 5, branch: 0, gs: Some(&gs) }],
         &[ret(payer(), 300_000, 0), change(&w, 500_000 - FEE)],
     );
     assert!(verdict(&s, &w, &psbt).is_ok());
@@ -193,10 +195,11 @@ fn the_same_address_without_the_mark_or_the_funders_is_an_unknown_destination() 
     let (w, cold) = (wallet(0x01), wallet(0x02));
     let s = init_state(v2(&w, &cold, caps()), &keys(), H);
     let (t, gs) = plain(&w);
-    let psbt = refund(&w, &[Coin { t: &t, vout: 0, index: 5, gs: Some(&gs) }], &[out(payer(), 800_000 - FEE)]);
+    let psbt =
+        refund(&w, &[Coin { t: &t, vout: 0, index: 5, branch: 0, gs: Some(&gs) }], &[out(payer(), 800_000 - FEE)]);
     assert_eq!(verdict(&s, &w, &psbt).err(), Some(vec!["DEST_UNKNOWN"]));
     // marked, but the coin was not offered with its funders
-    let psbt = refund(&w, &[Coin { t: &t, vout: 0, index: 5, gs: None }], &[ret(payer(), 800_000 - FEE, 0)]);
+    let psbt = refund(&w, &[Coin { t: &t, vout: 0, index: 5, branch: 0, gs: None }], &[ret(payer(), 800_000 - FEE, 0)]);
     assert_eq!(verdict(&s, &w, &psbt).err(), Some(vec!["RETURN_SCRIPT"]));
 }
 
@@ -206,7 +209,7 @@ fn two_payers_refused() {
     let s = init_state(v2(&w, &cold, caps()), &keys(), H);
     let (t, gs) = paying_tx(&[(payer(), 500_000), (other_payer(), 400_000)], &[(w.spk(0, 5), 800_000)], 2);
     for to in [payer(), other_payer()] {
-        let psbt = refund(&w, &[Coin { t: &t, vout: 0, index: 5, gs: Some(&gs) }], &[ret(to, 700_000, 0)]);
+        let psbt = refund(&w, &[Coin { t: &t, vout: 0, index: 5, branch: 0, gs: Some(&gs) }], &[ret(to, 700_000, 0)]);
         assert_eq!(verdict(&s, &w, &psbt).err(), Some(vec!["RETURN_SEVERAL_PAYERS"]));
     }
 }
@@ -218,12 +221,13 @@ fn a_payjoin_coin_is_not_returnable_it_would_have_over_refunded_500_000() {
     let (w, cold) = (wallet(0x01), wallet(0x02));
     let s = init_state(v2(&w, &cold, ClassCaps { max_per_tx: 2_000_000, max_per_window: 5_000_000 }), &keys(), H);
     let (t, gs) = paying_tx(&[(payer(), 1_000_000), (w.spk(0, 9), 500_000)], &[(w.spk(0, 5), 1_500_000)], 3);
-    let psbt = refund(&w, &[Coin { t: &t, vout: 0, index: 5, gs: Some(&gs) }], &[ret(payer(), 1_500_000 - FEE, 0)]);
+    let psbt =
+        refund(&w, &[Coin { t: &t, vout: 0, index: 5, branch: 0, gs: Some(&gs) }], &[ret(payer(), 1_500_000 - FEE, 0)]);
     assert_eq!(verdict(&s, &w, &psbt).err(), Some(vec!["RETURN_SEVERAL_PAYERS"]));
     // nor the honest 1,000,000: the class does no arithmetic on contributions, such a refund needs a voucher
     let psbt = refund(
         &w,
-        &[Coin { t: &t, vout: 0, index: 5, gs: Some(&gs) }],
+        &[Coin { t: &t, vout: 0, index: 5, branch: 0, gs: Some(&gs) }],
         &[ret(payer(), 1_000_000, 0), change(&w, 500_000 - FEE)],
     );
     assert_eq!(verdict(&s, &w, &psbt).err(), Some(vec!["RETURN_SEVERAL_PAYERS"]));
@@ -235,19 +239,22 @@ fn a_missing_or_foreign_funding_transaction_refused() {
     let s = init_state(v2(&w, &cold, caps()), &keys(), H);
     let (t, gs) = plain(&w);
     // one of two missing
-    let psbt = refund(&w, &[Coin { t: &t, vout: 0, index: 5, gs: Some(&gs[..1]) }], &[ret(payer(), 700_000, 0)]);
+    let psbt =
+        refund(&w, &[Coin { t: &t, vout: 0, index: 5, branch: 0, gs: Some(&gs[..1]) }], &[ret(payer(), 700_000, 0)]);
     assert_eq!(verdict(&s, &w, &psbt).err(), Some(vec!["RETURN_GRANDPARENT"]));
     // the second replaced by a transaction that pays the same script but is not the one T spends
     let forged = funding_tx(&[(payer(), 400_000)], 999);
     let lie = [gs[0].clone(), forged];
-    let psbt = refund(&w, &[Coin { t: &t, vout: 0, index: 5, gs: Some(&lie) }], &[ret(payer(), 700_000, 0)]);
+    let psbt = refund(&w, &[Coin { t: &t, vout: 0, index: 5, branch: 0, gs: Some(&lie) }], &[ret(payer(), 700_000, 0)]);
     assert_eq!(verdict(&s, &w, &psbt).err(), Some(vec!["RETURN_GRANDPARENT"]));
     // the two swapped: each is real, neither is at its input
     let swapped = [gs[1].clone(), gs[0].clone()];
-    let psbt = refund(&w, &[Coin { t: &t, vout: 0, index: 5, gs: Some(&swapped) }], &[ret(payer(), 700_000, 0)]);
+    let psbt =
+        refund(&w, &[Coin { t: &t, vout: 0, index: 5, branch: 0, gs: Some(&swapped) }], &[ret(payer(), 700_000, 0)]);
     assert_eq!(verdict(&s, &w, &psbt).err(), Some(vec!["RETURN_GRANDPARENT"]));
     // an index skipped (0, 2), bytes that are not a transaction, a key of two bytes
-    let mut psbt = refund(&w, &[Coin { t: &t, vout: 0, index: 5, gs: Some(&gs) }], &[ret(payer(), 700_000, 0)]);
+    let mut psbt =
+        refund(&w, &[Coin { t: &t, vout: 0, index: 5, branch: 0, gs: Some(&gs) }], &[ret(payer(), 700_000, 0)]);
     let second = psbt.inputs[0].proprietary.remove(&funding_key(1)).unwrap();
     psbt.inputs[0].proprietary.insert(funding_key(2), second.clone());
     assert_eq!(verdict(&s, &w, &psbt).err(), Some(vec!["RETURN_GRANDPARENT"]));
@@ -270,19 +277,19 @@ fn a_paying_transaction_over_the_input_bound_or_with_no_funder_refused() {
     let (t, gs) = paying_tx(&eight, &[(w.spk(0, 5), 790_000)], 4);
     let psbt = refund(
         &w,
-        &[Coin { t: &t, vout: 0, index: 5, gs: Some(&gs) }],
+        &[Coin { t: &t, vout: 0, index: 5, branch: 0, gs: Some(&gs) }],
         &[ret(payer(), 700_000, 0), change(&w, 90_000 - FEE)],
     );
     assert_eq!(verdict(&s, &w, &psbt).err(), None, "eight inputs is within the bound");
     // nine
     let nine: Vec<(ScriptBuf, u64)> = (0..9).map(|_| (payer(), 100_000)).collect();
     let (t, gs) = paying_tx(&nine, &[(w.spk(0, 5), 890_000)], 5);
-    let psbt = refund(&w, &[Coin { t: &t, vout: 0, index: 5, gs: Some(&gs) }], &[ret(payer(), 700_000, 0)]);
+    let psbt = refund(&w, &[Coin { t: &t, vout: 0, index: 5, branch: 0, gs: Some(&gs) }], &[ret(payer(), 700_000, 0)]);
     assert_eq!(verdict(&s, &w, &psbt).err(), Some(vec!["RETURN_FUNDING"]));
     // a coinbase-like T: it spends nothing, so nobody paid it
     let t = funding_tx(&[(w.spk(0, 5), 800_000)], 77);
     let g = funding_tx(&[(payer(), 800_000)], 78);
-    let psbt = refund(&w, &[Coin { t: &t, vout: 0, index: 5, gs: Some(&[g]) }], &[ret(payer(), 700_000, 0)]);
+    let psbt = refund(&w, &[Coin { t: &t, vout: 0, index: 5, branch: 0, gs: Some(&[g]) }], &[ret(payer(), 700_000, 0)]);
     assert_eq!(verdict(&s, &w, &psbt).err(), Some(vec!["RETURN_FUNDING"]));
 }
 
@@ -296,7 +303,7 @@ fn four_coins_offered_as_returnable_are_the_bound_and_five_are_refused() {
         paid.iter()
             .take(n)
             .enumerate()
-            .map(|(i, (t, gs))| Coin { t, vout: 0, index: 20 + u32::try_from(i).unwrap(), gs: Some(gs) })
+            .map(|(i, (t, gs))| Coin { t, vout: 0, index: 20 + u32::try_from(i).unwrap(), branch: 0, gs: Some(gs) })
             .collect()
     };
     let outs = |n: u32| -> Vec<O> {
@@ -323,7 +330,10 @@ fn above_the_coin_twice_on_one_coin_or_to_another_script_refused() {
     let (t, gs) = plain(&w);
     // a second own coin (not returnable) pays for the excess: the return is one satoshi above the coin it names
     let extra = funding_tx(&[(w.spk(0, 6), 300_000)], 50);
-    let coins = [Coin { t: &t, vout: 0, index: 5, gs: Some(&gs) }, Coin { t: &extra, vout: 0, index: 6, gs: None }];
+    let coins = [
+        Coin { t: &t, vout: 0, index: 5, branch: 0, gs: Some(&gs) },
+        Coin { t: &extra, vout: 0, index: 6, branch: 0, gs: None },
+    ];
     let psbt = refund(&w, &coins, &[ret(payer(), 800_001, 0), change(&w, 299_999 - FEE)]);
     assert_eq!(verdict(&s, &w, &psbt).err(), Some(vec!["RETURN_ABOVE_COIN"]));
     // exactly the coin: accepted
@@ -349,16 +359,21 @@ fn two_coins_of_one_payment_each_returned_in_full_in_separate_transactions() {
     let (w, cold) = (wallet(0x01), wallet(0x02));
     let s = init_state(v2(&w, &cold, caps()), &keys(), H);
     let (t, gs) = paying_tx(&[(payer(), 1_000_000)], &[(w.spk(0, 5), 600_000), (w.spk(0, 6), 390_000)], 6);
-    let first = refund(&w, &[Coin { t: &t, vout: 0, index: 5, gs: Some(&gs) }], &[ret(payer(), 600_000 - FEE, 0)]);
+    let first =
+        refund(&w, &[Coin { t: &t, vout: 0, index: 5, branch: 0, gs: Some(&gs) }], &[ret(payer(), 600_000 - FEE, 0)]);
     let s = verdict(&s, &w, &first).expect("the first coin goes back");
-    let second = refund(&w, &[Coin { t: &t, vout: 1, index: 6, gs: Some(&gs) }], &[ret(payer(), 390_000 - FEE, 0)]);
+    let second =
+        refund(&w, &[Coin { t: &t, vout: 1, index: 6, branch: 0, gs: Some(&gs) }], &[ret(payer(), 390_000 - FEE, 0)]);
     let s = verdict(&s, &w, &second).expect("the second coin goes back");
     assert_eq!(s.window.ret_sum(), Some(990_000 - 2 * FEE));
     // and in one transaction: each coin backs its own return
     let s0 = init_state(v2(&w, &cold, caps()), &keys(), H);
     let both = refund(
         &w,
-        &[Coin { t: &t, vout: 0, index: 5, gs: Some(&gs) }, Coin { t: &t, vout: 1, index: 6, gs: Some(&gs) }],
+        &[
+            Coin { t: &t, vout: 0, index: 5, branch: 0, gs: Some(&gs) },
+            Coin { t: &t, vout: 1, index: 6, branch: 0, gs: Some(&gs) },
+        ],
         &[ret(payer(), 600_000 - FEE, 0), ret(payer(), 390_000, 1)],
     );
     assert!(verdict(&s0, &w, &both).is_ok());
@@ -370,14 +385,14 @@ fn the_caps_of_the_class_and_the_class_switched_off() {
     let s = init_state(v2(&w, &cold, caps()), &keys(), H);
     // per transaction: 1,000,000 is the cap, a coin of 1,200,000 does not go back in one piece
     let (t, gs) = paying_tx(&[(payer(), 1_300_000)], &[(w.spk(0, 5), 1_200_000)], 7);
-    let coin = [Coin { t: &t, vout: 0, index: 5, gs: Some(&gs) }];
+    let coin = [Coin { t: &t, vout: 0, index: 5, branch: 0, gs: Some(&gs) }];
     let psbt = refund(&w, &coin, &[ret(payer(), 1_000_001, 0), change(&w, 199_999 - FEE)]);
     assert_eq!(verdict(&s, &w, &psbt).err(), Some(vec!["CAP_RETURN_TX"]));
     let psbt = refund(&w, &coin, &[ret(payer(), 1_000_000, 0), change(&w, 200_000 - FEE)]);
     let s = verdict(&s, &w, &psbt).expect("at the cap");
     // per window: 1,500,000; 1,000,000 is used, 500,001 more is over, 500,000 is at the cap
     let (t2, gs2) = paying_tx(&[(payer(), 700_000)], &[(w.spk(0, 6), 600_000)], 8);
-    let coin2 = [Coin { t: &t2, vout: 0, index: 6, gs: Some(&gs2) }];
+    let coin2 = [Coin { t: &t2, vout: 0, index: 6, branch: 0, gs: Some(&gs2) }];
     let psbt = refund(&w, &coin2, &[ret(payer(), 500_001, 0), change(&w, 99_999 - FEE)]);
     assert_eq!(verdict(&s, &w, &psbt).err(), Some(vec!["CAP_RETURN_WINDOW"]));
     let psbt = refund(&w, &coin2, &[ret(payer(), 500_000, 0), change(&w, 100_000 - FEE)]);
@@ -402,6 +417,29 @@ fn the_caps_of_the_class_and_the_class_switched_off() {
     assert_eq!(verdict(&off, &w, &psbt).err(), Some(vec!["CAP_RETURN_TX"]));
 }
 
+/// The addendum of 2026-12-22: a return pays whoever holds the payer's key, and that can be root (the merchant's old
+/// hot wallet, whose seed is on the server, moving money in). The change branch is where the owner's own money goes:
+/// a coin on it does not go back, whoever paid it. The same coin on the receive branch is the accepting case.
+#[test]
+fn a_coin_on_the_change_branch_is_not_returnable() {
+    let (w, cold) = (wallet(0x01), wallet(0x02));
+    let s = init_state(v2(&w, &cold, caps()), &keys(), H);
+    let (t, gs) = paying_tx(&[(payer(), 700_000)], &[(w.spk(1, 5), 600_000), (w.spk(0, 5), 90_000)], 21);
+    let on_change = [Coin { t: &t, vout: 0, index: 5, branch: 1, gs: Some(&gs) }];
+    let psbt = refund(&w, &on_change, &[ret(payer(), 500_000, 0), change(&w, 100_000 - FEE)]);
+    assert_eq!(verdict(&s, &w, &psbt).err(), Some(vec!["RETURN_CHANGE_COIN"]));
+    // not marked: the coin is spent as any own coin, the funders attached to it change nothing
+    let psbt = refund(&w, &on_change, &[out(cold.spk(0, 3), 500_000), change(&w, 100_000 - FEE)]);
+    assert!(verdict(&s, &w, &psbt).is_ok());
+    // and to the payer's address without the mark it is an unknown destination, as for any coin
+    let psbt = refund(&w, &on_change, &[out(payer(), 500_000), change(&w, 100_000 - FEE)]);
+    assert_eq!(verdict(&s, &w, &psbt).err(), Some(vec!["DEST_UNKNOWN"]));
+    // the receive-branch output of the same payment goes back
+    let on_receive = [Coin { t: &t, vout: 1, index: 5, branch: 0, gs: Some(&gs) }];
+    let psbt = refund(&w, &on_receive, &[ret(payer(), 90_000 - FEE, 0)]);
+    assert!(verdict(&s, &w, &psbt).is_ok());
+}
+
 #[test]
 fn own_and_listed_come_before_return() {
     // REQ-r20 §8, the precedence: an output that is the wallet's own, or a listed destination, is that — whatever
@@ -411,8 +449,11 @@ fn own_and_listed_come_before_return() {
     // the "payer" is the owner's listed cold wallet: the coin came from it and goes back to it
     let cold_spk = cold.spk(0, 3);
     let (t, gs) = paying_tx(&[(cold_spk.clone(), 900_000)], &[(w.spk(0, 5), 800_000)], 9);
-    let psbt =
-        refund(&w, &[Coin { t: &t, vout: 0, index: 5, gs: Some(&gs) }], &[ret(cold_spk.clone(), 800_000 - FEE, 0)]);
+    let psbt = refund(
+        &w,
+        &[Coin { t: &t, vout: 0, index: 5, branch: 0, gs: Some(&gs) }],
+        &[ret(cold_spk.clone(), 800_000 - FEE, 0)],
+    );
     let c = classes(&s, &w, &psbt).unwrap();
     assert!(matches!(c[0], OutputClass::Trusted { .. }), "listed wins over return: {c:?}");
     let after = verdict(&s, &w, &psbt).unwrap();
@@ -420,7 +461,7 @@ fn own_and_listed_come_before_return() {
     // an own output with a verified hint and the mark: own
     let mut o = change(&w, 800_000 - FEE);
     o.return_of = Some(0);
-    let psbt = refund(&w, &[Coin { t: &t, vout: 0, index: 5, gs: Some(&gs) }], &[o]);
+    let psbt = refund(&w, &[Coin { t: &t, vout: 0, index: 5, branch: 0, gs: Some(&gs) }], &[o]);
     let c = classes(&s, &w, &psbt).unwrap();
     assert!(matches!(c[0], OutputClass::Own { .. }), "own wins over return: {c:?}");
 }
@@ -429,19 +470,19 @@ fn own_and_listed_come_before_return() {
 fn version_1_keeps_refusing_every_proprietary_field_and_version_2_every_other_one() {
     let (w, cold) = (wallet(0x01), wallet(0x02));
     let (t, gs) = plain(&w);
-    let psbt = refund(&w, &[Coin { t: &t, vout: 0, index: 5, gs: Some(&gs) }], &[ret(payer(), 100_000, 0)]);
+    let psbt = refund(&w, &[Coin { t: &t, vout: 0, index: 5, branch: 0, gs: Some(&gs) }], &[ret(payer(), 100_000, 0)]);
     // version 1: the fields are unknown fields, as before this request (and not an unlisted payment)
     let s1 = init_state(base_mandate(&w, &cold), &keys(), H);
     assert_eq!(verdict(&s1, &w, &psbt).err(), Some(vec!["UNKNOWN_FIELD"]));
     // the mark alone, on an input without funders, under version 1
-    let psbt1 = refund(&w, &[Coin { t: &t, vout: 0, index: 5, gs: None }], &[ret(payer(), 100_000, 0)]);
+    let psbt1 = refund(&w, &[Coin { t: &t, vout: 0, index: 5, branch: 0, gs: None }], &[ret(payer(), 100_000, 0)]);
     assert_eq!(verdict(&s1, &w, &psbt1).err(), Some(vec!["UNKNOWN_FIELD"]));
     // version 2: another prefix, another subtype, a second field on the output, key data on the mark
     let s2 = init_state(v2(&w, &cold, caps()), &keys(), H);
     let good = || {
         refund(
             &w,
-            &[Coin { t: &t, vout: 0, index: 5, gs: Some(&gs) }],
+            &[Coin { t: &t, vout: 0, index: 5, branch: 0, gs: Some(&gs) }],
             &[ret(payer(), 100_000, 0), change(&w, 700_000 - FEE)],
         )
     };

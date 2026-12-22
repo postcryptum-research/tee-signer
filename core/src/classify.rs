@@ -185,6 +185,8 @@ pub const PSBT_PREFIX: &[u8] = b"tee-signer";
 pub const PSBT_IN_FUNDING_TX: u8 = 0x01;
 /// Per output: "this output returns the coin of input `k`". No key data. Value: `k`, four bytes little-endian.
 pub const PSBT_OUT_RETURN_OF: u8 = 0x02;
+/// The wallet's change branch (`…/1/*`). A coin on it is never returnable (REQ-r20 addendum, 2026-12-22).
+pub const CHANGE_BRANCH: u32 = 1;
 
 type Proprietary = alloc::collections::BTreeMap<bitcoin::psbt::raw::ProprietaryKey, Vec<u8>>;
 
@@ -287,6 +289,8 @@ fn classify_inner<C: bitcoin::secp256k1::Verification>(
     }
     // per input: the one script that funded its coin, if the host offered the coin as returnable and it is
     let mut returnable: Vec<Option<bitcoin::ScriptBuf>> = alloc::vec![None; tx.input.len()];
+    // per input: an own coin on the change branch that the host offered as returnable (never returnable)
+    let mut change_coin: Vec<bool> = alloc::vec![false; tx.input.len()];
 
     // --- inputs ---
     let mut inputs = Vec::with_capacity(tx.input.len());
@@ -349,11 +353,19 @@ fn classify_inner<C: bitcoin::secp256k1::Verification>(
         if !pin.proprietary.is_empty() {
             // a foreign input has no coin of the wallet's to return; without the full previous transaction (the
             // hollow-test build with I2 removed) there is nothing to read the funders from
-            let prev = match (&own, &pin.non_witness_utxo) {
-                (Some(_), Some(prev)) if require_prevtx => prev,
+            let (path, prev) = match (&own, &pin.non_witness_utxo) {
+                (Some(path), Some(prev)) if require_prevtx => (path, prev),
                 _ => return Err(Reason::ReturnScript.into()),
             };
-            returnable[i] = Some(funding_script(prev, &pin.proprietary)?);
+            // REQ-r20 addendum (2026-12-22): a return pays whoever holds the payer's key, and the enclave cannot
+            // tell a customer's key from one that sits on the server. So the change branch is the place where no
+            // return reaches: a coin on it never becomes returnable, whoever paid it. The branch is the verified
+            // derivation's above, not the host's word. Refused by name where an output claims such a coin.
+            if path.branch == CHANGE_BRANCH {
+                change_coin[i] = true;
+            } else {
+                returnable[i] = Some(funding_script(prev, &pin.proprietary)?);
+            }
         }
         match own {
             Some(path) => {
@@ -456,6 +468,9 @@ fn classify_inner<C: bitcoin::secp256k1::Verification>(
     for (i, hint) in return_of.iter().enumerate() {
         let (Some(input), OutputClass::Unlisted { amount }) = (*hint, &outputs[i]) else { continue };
         let amount = *amount;
+        if change_coin.get(input).copied().unwrap_or(false) {
+            return Err(Reason::ReturnChangeCoin.into());
+        }
         let script =
             returnable.get(input).and_then(|s| s.as_ref()).ok_or_else(|| Refusal::one(Reason::ReturnScript))?;
         if script.as_script() != tx.output[i].script_pubkey.as_script() {
