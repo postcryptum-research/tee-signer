@@ -14,7 +14,7 @@ cd "$ROOT"
 rc=0
 gate() {
   (cd fuzz && cargo test -q --no-default-features --test replay 2>&1 \
-    | grep -E 'test result|fails its oracle|C-R10|C-R9|F10|Dec::|not reflexive|STATE_INVALID|POLICY_TOO_EXPENSIVE|R11|R12|R17|ops|ARM_' | sed 's/^thread.*panicked at //' | sort -u | head -6)
+    | grep -E 'test result|fails its oracle|C-R10|C-R9|F10|Dec::|not reflexive|STATE_INVALID|POLICY_TOO_EXPENSIVE|R11|R12|R17|ops|ARM_|P[1-6]: ' | sed 's/^thread.*panicked at //' | sort -u | head -6)
 }
 case_() { # <name> <file> <sed-expr> <text that must be present after the edit>
   local name=$1 file=$2 expr=$3 must=$4 out
@@ -182,6 +182,35 @@ case_ "R17 F4: the frozen check on activation dropped (a pending mandate activat
   core/src/state.rs 's/self\.pending\.as_ref\(\)\.filter\(\|_\| !self\.chain\.frozen\)/self.pending.as_ref().filter(|_| true)/' 'self.pending.as_ref().filter(|_| true)'
 case_ "R17 S1: SIGN no longer compares the judged mandate (a payout judged before a tightening is signed after it)" \
   enclave/rcore/src/ops.rs 's/if lj\.mandate_hash != s\.mandate\.hash\(\) \{/if false \&\& lj.mandate_hash != s.mandate.hash() {/' 'if false && lj.mandate_hash != s.mandate.hash() {'
+# --- REQ-r20: the payouts target (P1–P5) — every guard of the two classes of a version 2 mandate ---
+case_ "R20 return: the funding transaction's txid check dropped (a forged funder names the payer)" \
+  core/src/ret.rs 's/if g\.compute_txid\(\) != txin\.previous_output\.txid \{/if false {/' 'if false {'
+case_ "R20 return: several paying scripts tolerated (the first one is taken as the payer)" \
+  core/src/ret.rs 's/Some\(_\) => return Err\(NotReturnable::SeveralScripts\),/Some(_) => {}/' 'Some(_) => {}'
+case_ "R20 return: the output's script no longer compared with the payer's" \
+  core/src/classify.rs 's/^        if script\.as_script\(\) != tx\.output\[i\]\.script_pubkey\.as_script\(\) \{$/        if false {/' '        if false {'
+case_ "R20 return: a return above the coin accepted" \
+  core/src/classify.rs 's/if amount > \*coin \{/if false {/' 'if false {'
+case_ "R20 voucher: the script on the voucher no longer compared with the output's" \
+  core/src/classify.rs 's/if voucher\.script\.as_slice\(\) != tx\.output\[i\]\.script_pubkey\.as_bytes\(\) \{/if false {/' 'if false {'
+case_ "R20 voucher: a payment above the voucher's amount accepted" \
+  core/src/classify.rs 's/if amount > voucher\.max_amount \{/if false {/' 'if false {'
+case_ "R20 voucher: the signature not verified" \
+  core/src/judge.rs 's/if !v\.verify\(&pk\) \{/if false {/' 'if false {'
+case_ "R20 voucher: a voucher for another enclave accepted" \
+  core/src/judge.rs 's/if v\.enclave_id != s\.enclave_id \{/if false {/' 'if false {'
+case_ "R20 voucher: an expired voucher accepted" \
+  core/src/judge.rs 's/if best\.height > v\.not_after \|\| v\.not_after < floor \{/if v.not_after < floor {/' 'if v.not_after < floor {'
+case_ "R20 voucher: the floor dropped (a voucher below it pays)" \
+  core/src/judge.rs 's/if best\.height > v\.not_after \|\| v\.not_after < floor \{/if best.height > v.not_after {/' 'if best.height > v.not_after {'
+case_ "R20 voucher: the reach dropped (a voucher far ahead of the tip pays)" \
+  core/src/judge.rs 's/if v\.not_after > best\.height\.saturating_add\(crate::voucher::MAX_AHEAD\) \{/if false {/' 'if false {'
+case_ "R20 voucher: a used voucher pays again" \
+  core/src/judge.rs 's/if used\.iter\(\)\.any\(\|u\| u\.nonce == v\.nonce\) \{/if false {/' 'if false {'
+case_ "R20 voucher: the list's bound dropped" \
+  core/src/judge.rs 's/\} else if used\.len\(\) >= crate::voucher::MAX_USED \{/} else if false {/' '} else if false {'
+case_ "R20 voucher: the window cap dropped (a class switched off pays)" \
+  core/src/judge.rs 's/if !vouchers\.is_empty\(\) \&\& !within \{/if false {/' 'if false {'
 
 echo "== core/ and enclave/rcore/src/ restored: $([ -z "$(git status --porcelain core/ enclave/rcore/src/)" ] && echo clean || echo 'DIRTY — check git status')"
 [ "$rc" = 0 ] && echo "== every injected defect was caught" || echo "== rc=$rc (1 = a defect was NOT caught; 3 = an edit did not apply)"
