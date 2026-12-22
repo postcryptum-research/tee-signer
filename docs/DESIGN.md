@@ -271,9 +271,11 @@ Both are P-256 so that TPM_sign's `hw-signer` backends apply unchanged: `yubikey
 
 **This reasoning is for a mandate without the `voucher` class.** With vouchers on (version 2, REQ-r20) the owner
 key signs payments: together with access to the server it pays up to `voucher.maxPerWindow` per window at once,
-with no timelock and no cancel (THREAT-MODEL V5). Whether a file-based owner key is still an acceptable floor for
-such a mandate is a question to the auditor in the R20 implementation request; until it is answered, read the
-floor below as stated for mandates with vouchers off.
+with no timelock and no cancel (THREAT-MODEL V5). The owner's decision of 2026-12-23 (recorded in
+`docs/audit/RESP-r20-impl-2026-12-23.md`): a file-based owner key stays the accepted floor for such a mandate too.
+What a stolen file-based owner key can take at once is then bounded by `voucher.maxPerWindow` per window, and the
+class is off unless the mandate turns it on. `owner-cli` prints this before it signs a mandate with the class on;
+nothing refuses a file-based key. A separate voucher key, or a hardware owner key, takes that power away again.
 
 Why the floor is sound: the owner key is not a theft-capable key on its own — a thief with it can
 only submit a loosening (timelocked, cancellable by the cold recovery key) or a tightening (DoS),
