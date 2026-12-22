@@ -5,6 +5,7 @@
 # core/ is clean at the end. Nothing is committed; nothing here ever reaches main.
 #   fuzz/injected-defects.sh            run every case
 #   ONLY='R17' fuzz/injected-defects.sh run the cases whose name matches the regex (a round's own cases)
+#   DRY=1 SKIP_BASELINE=1 fuzz/injected-defects.sh   apply and restore every edit without running the gate (no build)
 #   SHARD=2/8 fuzz/injected-defects.sh  run every eighth case from the third (CI: .github/workflows/injected-defects.yml)
 # The auditor re-runs this in a decorrelated clone (RESP-r10 C7). Cases are phase 1 (decoders); phase 2
 # adds the Σ-overflow guard (F7) and the C-R9-C freshness gate (F10); R12 adds the override bindings.
@@ -36,6 +37,7 @@ case_() { # <name> <file> <sed-expr> <text that must be present after the edit>
   sed -i -E "$expr" "$file"
   if ! grep -qF -- "$must" "$file"; then echo "   the edit did not apply (expected: $must)"; git checkout -- core/ enclave/rcore/src/; rc=3; return; fi
   git --no-pager diff --stat core/ enclave/rcore/src/ | tail -1 | sed 's/^/   /'
+  if [ -n "${DRY:-}" ]; then git checkout -- core/ enclave/rcore/src/; return; fi
   out=$(gate)
   echo "$out" | head -6 | sed 's/^/   /'
   if ! ran "$out"; then echo "   → the gate did not run after the edit (it does not build?) — a broken case"; [ "$rc" = 1 ] || rc=3
@@ -167,7 +169,7 @@ case_ "R13 F-2026-12-02-04: the status attestation signs a subset again (the fro
 case_ "R14: INIT takes the genesis counter without verifying the proof" \
   enclave/rcore/src/ops.rs 's/    let born = verify_deposited\(deposited, &g\.ak_pk, &g\.nv_name, None, None\)\?;/    let _ = deposited; let born = 0;/' 'let _ = deposited; let born = 0;'
 case_ "R14: INSTALL of a born-bound blob ignores the expectation (the retained INIT blob installs after the lineage wrote)" \
-  enclave/rcore/src/ops.rs 's/verify_deposited\(deposited, &g\.ak_pk, &g\.nv_name, Some\(want\)\)/verify_deposited(deposited, \&g.ak_pk, \&g.nv_name, None)/' 'verify_deposited(deposited, &g.ak_pk, &g.nv_name, None)'
+  enclave/rcore/src/ops.rs 's/verify_deposited\(deposited, &g\.ak_pk, &g\.nv_name, Some\(want\), chain\)/verify_deposited(deposited, \&g.ak_pk, \&g.nv_name, None, chain)/' 'verify_deposited(deposited, &g.ak_pk, &g.nv_name, None, chain)'
 case_ "R14: the state is not born bound (INSTALL drops the genesis anchor)" \
   enclave/rcore/src/ops.rs 's/^        state\.tpm = Some\(signer_core::tpm_attest::TpmAnchor \{ expected: want, \.\.g\.clone\(\) \}\);/        let _ = want;/' '        let _ = want;'
 case_ "R14: the card does not name the genesis anchor" \
@@ -207,5 +209,6 @@ case_ "R17 S1: SIGN no longer compares the judged mandate (a payout judged befor
 echo "== core/ and enclave/rcore/src/ restored: $([ -z "$(git status --porcelain core/ enclave/rcore/src/)" ] && echo clean || echo 'DIRTY — check git status')"
 echo "== $ran_cases of $idx cases run${SHARD:+ (shard $SHARD)}${ONLY:+ (ONLY=$ONLY)}"
 [ "$ran_cases" -gt 0 ] || { echo "== no case ran: nothing was proven"; exit 5; }
+if [ -n "${DRY:-}" ]; then [ "$rc" = 0 ] && echo "== dry run: every edit applies; no gate was run, so no defect was judged" || echo "== dry run: rc=$rc (an edit did not apply)"; exit $rc; fi
 [ "$rc" = 0 ] && echo "== every injected defect was caught" || echo "== rc=$rc (1 = a defect was NOT caught; 3 = an edit did not apply, or the gate did not run after it)"
 exit "$rc"
