@@ -14,8 +14,14 @@ cd "$ROOT"
 rc=0
 gate() {
   (cd fuzz && cargo test -q --no-default-features --test replay 2>&1 \
-    | grep -E 'test result|fails its oracle|C-R10|C-R9|F10|Dec::|not reflexive|STATE_INVALID|POLICY_TOO_EXPENSIVE|R11|R12|R17|ops|ARM_' | sed 's/^thread.*panicked at //' | sort -u | head -6)
+    | grep -E 'test result|fails its oracle|C-R10|C-R9|F10|Dec::|not reflexive|STATE_INVALID|POLICY_TOO_EXPENSIVE|R11|R12|R17|ops|ARM_' | sed 's/^thread.*panicked at //' | sort -u)
 }
+# RED means the gate FAILED: cargo's own failure line, or the replay test naming an input that fails its oracle.
+# A green summary also contains the word "failed" ("8 passed; 0 failed"), so the word alone proves nothing.
+red() { echo "$1" | grep -qE 'test result: FAILED|fails its oracle'; }
+# The gate RAN: cargo printed a result line. An edit that does not build prints none — that is a broken case, not a
+# defect the oracles caught.
+ran() { echo "$1" | grep -q 'test result'; }
 case_() { # <name> <file> <sed-expr> <text that must be present after the edit>
   local name=$1 file=$2 expr=$3 must=$4 out
   if [ -n "${ONLY:-}" ] && ! [[ $name =~ $ONLY ]]; then return; fi
@@ -24,10 +30,18 @@ case_() { # <name> <file> <sed-expr> <text that must be present after the edit>
   if ! grep -qF -- "$must" "$file"; then echo "   the edit did not apply (expected: $must)"; git checkout -- core/ enclave/rcore/src/; rc=3; return; fi
   git --no-pager diff --stat core/ enclave/rcore/src/ | tail -1 | sed 's/^/   /'
   out=$(gate)
-  echo "$out" | sed 's/^/   /'
-  if echo "$out" | grep -q 'failed'; then echo "   → CAUGHT by the replay gate"; else echo "   → NOT CAUGHT — a hollow oracle"; rc=1; fi
+  echo "$out" | head -6 | sed 's/^/   /'
+  if ! ran "$out"; then echo "   → the gate did not run after the edit (it does not build?) — a broken case"; [ "$rc" = 1 ] || rc=3
+  elif red "$out"; then echo "   → CAUGHT by the replay gate"
+  else echo "   → NOT CAUGHT — a hollow oracle"; rc=1; fi
   git checkout -- core/ enclave/rcore/src/
 }
+
+if [ -z "${SKIP_BASELINE:-}" ]; then
+  echo "== baseline: the replay gate on the untouched tree"
+  base=$(gate); echo "$base" | head -6 | sed 's/^/   /'
+  if red "$base" || ! echo "$base" | grep -q 'test result: ok'; then echo "   the gate is not green before any edit; no verdict would mean anything"; exit 4; fi
+fi
 
 case_ "C-R10-2: Mandate::decode without finish() (trailing bytes accepted)" \
   core/src/mandate.rs 's/^(\s+)d\.finish\(\)\?;$/\1let _ = d.remaining();/' 'let _ = d.remaining();'
