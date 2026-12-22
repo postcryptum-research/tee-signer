@@ -94,26 +94,37 @@ struct Verified {
     voucher: u64,
 }
 
-/// REQ-r20: one line per class, for the report, of what the verified receipts say left as returns and by voucher.
-/// A return pays whoever holds the payer's key, so returns the owner did not expect are what to look for here.
-fn class_notes(receipts: &[Verified]) -> Vec<String> {
+/// REQ-r20: what the verified receipts say left as returns and by voucher. A return pays whoever holds the payer's
+/// key, so a return the owner did not expect is what to look for: each one that is new in this pass gets a line of
+/// its own with its txid (a `seq` cannot be looked up on the chain) and its amount, and one line per class gives the
+/// total over the log. A transaction signed twice has two receipts and is counted once.
+fn class_notes(receipts: &[Verified], new: &std::collections::HashSet<String>) -> Vec<String> {
     let mut out = Vec::new();
-    let sum = |f: fn(&Verified) -> u64| -> (usize, u64) {
-        let paid: Vec<u64> = receipts.iter().map(f).filter(|v| *v > 0).collect();
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let once: Vec<&Verified> = receipts.iter().filter(|r| seen.insert(r.txid.as_str())).collect();
+    for r in once.iter().filter(|r| new.contains(&r.txid)) {
+        if r.ret > 0 {
+            out.push(format!(
+                "NEW return: {} sat went back to the address that paid, in {} (seq {}) — if you did not expect this \
+                 refund, look at it: a return pays whoever holds the payer's key",
+                r.ret, r.txid, r.seq
+            ));
+        }
+        if r.voucher > 0 {
+            out.push(format!("NEW voucher payment: {} sat paid by voucher in {} (seq {})", r.voucher, r.txid, r.seq));
+        }
+    }
+    let total = |f: fn(&Verified) -> u64| -> (usize, u64) {
+        let paid: Vec<u64> = once.iter().map(|r| f(r)).filter(|v| *v > 0).collect();
         (paid.len(), paid.iter().fold(0u64, |a, v| a.saturating_add(*v)))
     };
-    let (n, total) = sum(|r| r.ret);
+    let (n, sum) = total(|r| r.ret);
     if n > 0 {
-        let seqs: Vec<String> = receipts.iter().filter(|r| r.ret > 0).map(|r| r.seq.to_string()).collect();
-        out.push(format!(
-            "returns: {total} sat in {n} signing(s) (seq {}) went back to the addresses that paid — if you did not \
-             expect refunds, look at these: a return pays whoever holds the payer's key",
-            seqs.join(", ")
-        ));
+        out.push(format!("returns in this log: {sum} sat in {n} transaction(s)"));
     }
-    let (n, total) = sum(|r| r.voucher);
+    let (n, sum) = total(|r| r.voucher);
     if n > 0 {
-        out.push(format!("vouchers: {total} sat in {n} signing(s) paid to addresses you signed vouchers for"));
+        out.push(format!("paid by voucher in this log: {sum} sat in {n} transaction(s)"));
     }
     out
 }
@@ -866,9 +877,11 @@ pub fn pass(sd: &Signerd, cfg: &Cfg) -> Result<i32> {
     }
     // issue #23: a set beside the list for membership (the list keeps its display order and its JSON shape)
     let mut known: std::collections::HashSet<String> = hwm.txids.iter().cloned().collect();
+    let mut new_txids: std::collections::HashSet<String> = std::collections::HashSet::new();
     for r in &receipts {
         if known.insert(r.txid.clone()) {
             hwm.txids.push(r.txid.clone());
+            new_txids.insert(r.txid.clone());
         }
     }
     hwm.passes = hwm.passes.saturating_add(1);
@@ -970,7 +983,7 @@ pub fn pass(sd: &Signerd, cfg: &Cfg) -> Result<i32> {
         }
     }
     save_state(&ack_path, &acked, &mut warn, &mut codes, &mut notes);
-    notes.extend(class_notes(&receipts));
+    notes.extend(class_notes(&receipts, &new_txids));
     let receipted: HashMap<&str, &Verified> = receipts.iter().map(|r| (r.txid.as_str(), r)).collect();
     for (txid, confirmed, height, net) in &chain.spends {
         match receipted.get(txid.as_str()) {
@@ -1307,23 +1320,33 @@ mod tests {
         assert_eq!(codes, vec!["RECEIPT_SIG".to_string()]);
     }
 
-    /// REQ-r20: the report says what left as returns and by voucher, and says nothing when nothing did.
+    /// REQ-r20: the report names each new return and voucher payment with its txid, gives the totals, counts a
+    /// transaction signed twice once, and says nothing when nothing left by these classes.
     #[test]
-    fn the_report_names_returns_and_vouchers() {
-        let v = |seq: u64, ret: u64, voucher: u64| Verified {
+    fn the_report_names_new_returns_and_vouchers_and_counts_a_transaction_once() {
+        let v = |seq: u64, tx: u8, ret: u64, voucher: u64| Verified {
             session_id: "s".into(),
             seq,
-            txid: format!("{seq:064x}"),
+            txid: format!("{tx:064x}"),
             net_outflow: 1,
             ops: seq,
             ret,
             voucher,
         };
-        assert!(class_notes(&[v(1, 0, 0), v(2, 0, 0)]).is_empty());
-        let notes = class_notes(&[v(1, 0, 0), v(2, 700, 0), v(3, 300, 0), v(4, 0, 5_000)]);
-        assert_eq!(notes.len(), 2);
-        assert!(notes[0].starts_with("returns: 1000 sat in 2 signing(s) (seq 2, 3)"), "{}", notes[0]);
-        assert!(notes[1].starts_with("vouchers: 5000 sat in 1 signing(s)"), "{}", notes[1]);
+        let none = std::collections::HashSet::new();
+        assert!(class_notes(&[v(1, 1, 0, 0), v(2, 2, 0, 0)], &none).is_empty());
+        // seq 2 and 3 are one transaction signed twice; seq 4 is the new return; seq 5 a new voucher payment
+        let log = [v(1, 1, 0, 0), v(2, 2, 700, 0), v(3, 2, 700, 0), v(4, 4, 300, 0), v(5, 5, 0, 5_000)];
+        let new: std::collections::HashSet<String> = [format!("{:064x}", 4), format!("{:064x}", 5)].into();
+        let notes = class_notes(&log, &new);
+        assert_eq!(notes.len(), 4, "{notes:?}");
+        assert!(notes[0]
+            .starts_with(&format!("NEW return: 300 sat went back to the address that paid, in {:064x} (seq 4)", 4)));
+        assert!(notes[1].starts_with(&format!("NEW voucher payment: 5000 sat paid by voucher in {:064x} (seq 5)", 5)));
+        assert_eq!(notes[2], "returns in this log: 1000 sat in 2 transaction(s)");
+        assert_eq!(notes[3], "paid by voucher in this log: 5000 sat in 1 transaction(s)");
+        // nothing new: the totals only
+        assert_eq!(class_notes(&log, &none).len(), 2);
     }
 
     #[test]

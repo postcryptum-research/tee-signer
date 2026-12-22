@@ -324,14 +324,21 @@ fn judge_checks(
     // one the mandate names for vouchers, else the owner key; the height is the enclave's own best header; the
     // nonce is looked up in the sealed list, and two outputs of one transaction cannot share a voucher.
     //
-    // The floor is the highest height a payment was ever accepted at. A voucher below it is expired for good: the
-    // chain view can go back (a reorg, the owner's re-pin of a frozen chain), the floor cannot. So an entry below
-    // the floor leaves the list, and a voucher that was dropped can never be in time again. The list is bounded
-    // where it grows: the payment that would overfill it is refused and not charged, and `MAX_AHEAD` bounds how
-    // long an entry can stay.
-    let floor = s.voucher_floor.max(best.height);
-    let mut used: Vec<crate::voucher::Used> =
-        s.vouchers_used.iter().filter(|u| u.not_after >= floor).copied().collect();
+    // An entry leaves the list when the chain view has passed its height, in any accepted payment, with a voucher
+    // or without. The floor is one above the highest height that ever left the list, and a voucher below the floor
+    // is expired for good: the chain view can go back (a reorg, the owner's re-pin of a frozen chain), the floor
+    // cannot, so a voucher that paid and was dropped is never in time again. Only a voucher the owner signed can
+    // raise the floor; a host that pushes the chain view up cannot. The list is bounded where it grows: the payment
+    // that would overfill it is refused and not charged, and `MAX_AHEAD` bounds how long an entry can stay.
+    let mut floor = s.voucher_floor;
+    let mut used: Vec<crate::voucher::Used> = Vec::with_capacity(s.vouchers_used.len());
+    for u in &s.vouchers_used {
+        if u.not_after < best.height {
+            floor = floor.max(u.not_after.saturating_add(1));
+        } else {
+            used.push(*u);
+        }
+    }
     if !vouchers.is_empty() {
         let pk = m.destinations.payouts.as_ref().and_then(|p| p.voucher_pk).unwrap_or(s.owner_pk);
         for v in &vouchers {
@@ -341,7 +348,7 @@ fn judge_checks(
             if !v.verify(&pk) {
                 reasons.push(Reason::VoucherSig);
             }
-            if v.not_after < floor {
+            if best.height > v.not_after || v.not_after < floor {
                 reasons.push(Reason::VoucherExpired);
             }
             if v.not_after > best.height.saturating_add(crate::voucher::MAX_AHEAD) {

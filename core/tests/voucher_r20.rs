@@ -287,13 +287,39 @@ fn a_voucher_dropped_from_the_list_does_not_pay_again_when_the_chain_view_goes_b
     let other = sign(&k.owner, Voucher { not_after: H + 60, ..signed(&k.owner, 2) });
     let after = verdict(&ahead, &w, &one(&w, 6, 100_000, &other)).unwrap();
     assert_eq!(after.vouchers_used, vec![Used { nonce: [2; 16], not_after: H + 60 }]);
-    assert_eq!(after.voucher_floor, H + 50);
+    assert_eq!(after.voucher_floor, H + 11, "one above the height that left the list, not the chain view's");
     // the chain view goes back below the first voucher's height
     let mut back = after.clone();
     set_best(&mut back, H + 5);
     assert_eq!(verdict(&back, &w, &one(&w, 7, 100_000, &v)).err(), Some(vec!["VOUCHER_EXPIRED"]));
     // and the floor survives the seal
-    assert_eq!(State::decode(&after.encode()).unwrap().voucher_floor, H + 50);
+    assert_eq!(State::decode(&after.encode()).unwrap().voucher_floor, H + 11);
+    // a voucher that never paid and is still in time above the floor is not caught by it
+    let unused = sign(&k.owner, Voucher { not_after: H + 12, ..signed(&k.owner, 3) });
+    assert!(verdict(&back, &w, &one(&w, 7, 100_000, &unused)).is_ok());
+}
+
+/// The same when the payment that drops the entry carries no voucher: every accepted payment that shortens the
+/// list saves the floor with it. A version that saved the floor only with a voucher payment would let the dropped
+/// voucher pay a second time here.
+#[test]
+fn an_ordinary_payment_that_drops_a_used_voucher_saves_the_floor() {
+    let (w, cold, k, s) = setup();
+    let v = signed(&k.owner, 1); // until H + 10
+    let paid = verdict(&s, &w, &one(&w, 5, 100_000, &v)).unwrap();
+    let mut ahead = paid.clone();
+    set_best(&mut ahead, H + 50);
+    let listed = spend(
+        &w,
+        6,
+        &[O { spk: cold.spk(0, 3), amount: 100_000, voucher: None, own: None }, change(&w, COIN - 100_000 - FEE)],
+    );
+    let after = verdict(&ahead, &w, &listed).expect("a listed payment");
+    assert!(after.vouchers_used.is_empty());
+    assert_eq!(after.voucher_floor, H + 11);
+    let mut back = after.clone();
+    set_best(&mut back, H + 5);
+    assert_eq!(verdict(&back, &w, &one(&w, 7, 100_000, &v)).err(), Some(vec!["VOUCHER_EXPIRED"]));
 }
 
 #[test]

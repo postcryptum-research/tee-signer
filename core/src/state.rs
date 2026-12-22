@@ -317,12 +317,12 @@ pub struct State {
     /// owner's `ops_seen`; an enclave that remembers fewer operations than the owner saw has been rolled
     /// back (`ARM_OPS_BEHIND`), whether or not a signing happened in between.
     pub ops: u64,
-    /// REQ-r20 §3.2: the vouchers that have paid and whose `not_after` is not below `voucher_floor`, in the order
-    /// they paid; at most `voucher::MAX_USED`.
+    /// REQ-r20 §3.2: the vouchers that have paid and whose height the chain view had not passed at the last
+    /// accepted payment, in the order they paid; at most `voucher::MAX_USED`.
     pub vouchers_used: Vec<crate::voucher::Used>,
-    /// REQ-r20 §3.2: the highest best height at which a payment was judged and accepted. A voucher whose
-    /// `not_after` is below it is expired for good, so its entry can leave the list: the floor never goes down,
-    /// whatever happens to the chain view (a reorg, the owner's re-pin of a frozen chain to a lower checkpoint).
+    /// REQ-r20 §3.2: one above the highest `not_after` that has left `vouchers_used`. A voucher whose `not_after`
+    /// is below it is expired for good: the floor never goes down, whatever happens to the chain view (a reorg,
+    /// the owner's re-pin of a frozen chain to a lower checkpoint), and only a voucher the owner signed raises it.
     pub voucher_floor: u32,
 }
 

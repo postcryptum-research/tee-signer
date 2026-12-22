@@ -82,9 +82,9 @@ pub enum Reason {
     /// REQ-r20 §3.2: the voucher's signature does not verify under the mandate's voucher key (the owner key when
     /// the mandate names none).
     VoucherSig,
-    /// REQ-r20 §3.2: the enclave's header chain is past the voucher's `not_after`, or was at an earlier signing
-    /// (the sealed floor): a height the chain has passed once does not come back for a voucher, whatever the
-    /// chain view is re-pinned to.
+    /// REQ-r20 §3.2: the enclave's header chain is past the voucher's `not_after`, or the voucher is below the
+    /// sealed floor (a used voucher of that height or a later one has already left the list): such a height does
+    /// not come back for a voucher, whatever the chain view is re-pinned to.
     VoucherExpired,
     /// REQ-r20 §3.2: the voucher's `not_after` is more than `voucher::MAX_AHEAD` blocks past the enclave's best
     /// height.
