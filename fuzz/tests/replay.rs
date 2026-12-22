@@ -1230,6 +1230,10 @@ fn write_seeds() {
     for (i, s) in judge_seeds().into_iter().enumerate() {
         put("judge", &format!("seed-{i:02}"), &s);
     }
+    // REQ-r20: the two classes of a version 2 mandate
+    for (i, s) in tee_signer_fuzz::payouts::seeds().into_iter().enumerate() {
+        put("payouts", &format!("seed-{i:02}"), &s);
+    }
     // phase 2, pass (iii)
     for (i, s) in dispatch_seeds().into_iter().enumerate() {
         put("dispatch", &format!("seed-{i:02}"), &s);
