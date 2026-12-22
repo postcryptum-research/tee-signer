@@ -1232,10 +1232,28 @@ mod tests {
         let secp = Secp256k1::new();
         let current = receipt_line(&sk, &eid, "s1", 1, 1, 5000, false);
         let bytes = hex::decode(current["receipt_hex"].as_str().unwrap()).unwrap();
-        // the same receipt as its version-1 bytes: the version number, and no trailing `ops`
+        // the same receipt as its version-1 bytes: the version number, and none of what came later (`ops`, then the
+        // sums of returns and of voucher payments: three trailing u64)
         let mut v1 = signer_core::receipt::RECEIPT_VERSION_1.to_le_bytes().to_vec();
-        v1.extend_from_slice(&bytes[2..bytes.len().checked_sub(8).unwrap()]);
+        v1.extend_from_slice(&bytes[2..bytes.len().checked_sub(24).unwrap()]);
         assert!(signer_core::receipt::Receipt::decode(&v1).is_ok());
+        // and as its version-2 bytes (what the enclave deployed on 2026-12-15 and the R19 build write): with `ops`,
+        // without the two sums. This is the case the fix is for: a new owner-cli beside an older enclave.
+        let mut v2 = signer_core::receipt::RECEIPT_VERSION_2.to_le_bytes().to_vec();
+        v2.extend_from_slice(&bytes[2..bytes.len().checked_sub(16).unwrap()]);
+        assert!(signer_core::receipt::Receipt::decode(&v2).is_ok());
+        let sig2 = signer_core::sign::sign_digest_secp(
+            &secp,
+            &sk,
+            &signer_core::domain_digest(signer_core::receipt::DOMAIN, &v2),
+        );
+        let mut line = current.clone();
+        line["receipt_hex"] = serde_json::json!(hex::encode(&v2));
+        line["sig_hex"] = serde_json::json!(hex::encode(sig2));
+        let (mut codes, mut notes) = (Vec::new(), Vec::new());
+        let v = verify_receipt_lines(&serde_json::json!([line]), &pk, &eid, &mut codes, &mut notes).unwrap();
+        assert!(codes.is_empty(), "version 2: {codes:?} {notes:?}");
+        assert_eq!(v.len(), 1);
         let sig = signer_core::sign::sign_digest_secp(
             &secp,
             &sk,
