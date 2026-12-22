@@ -2542,7 +2542,8 @@ enum Cmd {
         /// txid:vout of the wallet's coin
         #[arg(long)]
         utxo: String,
-        /// branch/index of the coin's address
+        /// branch/index of the coin's address. The default is the receive branch (0); a coin sent to an address
+        /// that `owner-cli address` printed without `--branch` is on the change branch: pass `--branch 1`.
         #[arg(long, default_value_t = 0)]
         branch: u32,
         #[arg(long, default_value_t = 0)]

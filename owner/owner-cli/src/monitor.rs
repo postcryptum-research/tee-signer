@@ -61,6 +61,11 @@ struct Hwm {
     /// the host's log is itself visible as a regression.
     #[serde(default)]
     txids: Vec<String>,
+    /// REQ-r20: the transactions whose return or voucher payment has been named in a report ("NEW return…").
+    /// Written after the report is printed, so a pass that is stopped half-way repeats the line next time and
+    /// never loses it.
+    #[serde(default)]
+    class_reported: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -877,11 +882,9 @@ pub fn pass(sd: &Signerd, cfg: &Cfg) -> Result<i32> {
     }
     // issue #23: a set beside the list for membership (the list keeps its display order and its JSON shape)
     let mut known: std::collections::HashSet<String> = hwm.txids.iter().cloned().collect();
-    let mut new_txids: std::collections::HashSet<String> = std::collections::HashSet::new();
     for r in &receipts {
         if known.insert(r.txid.clone()) {
             hwm.txids.push(r.txid.clone());
-            new_txids.insert(r.txid.clone());
         }
     }
     hwm.passes = hwm.passes.saturating_add(1);
@@ -983,6 +986,13 @@ pub fn pass(sd: &Signerd, cfg: &Cfg) -> Result<i32> {
         }
     }
     save_state(&ack_path, &acked, &mut warn, &mut codes, &mut notes);
+    // REQ-r20: returns and voucher payments not yet named in a report (recorded as named only after the report
+    // is printed, at the end of the pass)
+    let new_txids: std::collections::HashSet<String> = receipts
+        .iter()
+        .filter(|r| (r.ret > 0 || r.voucher > 0) && !hwm.class_reported.contains(&r.txid))
+        .map(|r| r.txid.clone())
+        .collect();
     notes.extend(class_notes(&receipts, &new_txids));
     let receipted: HashMap<&str, &Verified> = receipts.iter().map(|r| (r.txid.as_str(), r)).collect();
     for (txid, confirmed, height, net) in &chain.spends {
@@ -1176,6 +1186,13 @@ pub fn pass(sd: &Signerd, cfg: &Cfg) -> Result<i32> {
     // the heartbeat; when it cannot be written the verdict above has still been printed and returned
     if let Err(e) = journal(&cfg.journal, &line) {
         eprintln!("journal line not written: {e:#}");
+    }
+    // the "NEW return / NEW voucher payment" lines are out: only now are their transactions recorded as named
+    if !new_txids.is_empty() {
+        let mut named: Vec<String> = new_txids.into_iter().collect();
+        named.sort();
+        hwm.class_reported.extend(named);
+        save_state(&hwm_path(cfg), &hwm, &mut warn, &mut codes, &mut notes);
     }
     Ok(if alarm {
         2
