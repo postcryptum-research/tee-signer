@@ -1364,8 +1364,8 @@ fn seeds_into(out: &std::path::Path) {
 fn validate_on_open_refuses_a_mangled_state_and_keeps_the_proof() {
     use signer_core::proto::{op, InitRequest, InitResponse, TestInitRequest};
     use signer_core::tpm_attest::TpmAnchor;
-    use tee_signer_fuzz::dispatch::raw;
     let h = honest();
+    let raw = tee_signer_fuzz::dispatch::raw_session();
     assert!(raw(op::TEST_RESET_SESSION, &[]).ok);
     let mut bad = h.state.clone();
     bad.mandate.limits.own_index_gap = signer_core::mandate::bounds::MAX_OWN_INDEX_GAP + 1;
