@@ -41,6 +41,9 @@ pub enum Reason {
     CapUnlistedTx,
     /// Unlisted outputs would exceed `destinations.unlisted.maxPerWindow`.
     CapUnlistedWindow,
+    /// REQ-r20: a version 2 mandate has no `unlisted` class, and the transaction pays a script that is neither the
+    /// wallet's own, nor listed, nor a `return`, nor covered by a `voucher`. Any amount, zero included.
+    DestUnknown,
     /// A trusted destination's `maxPerTx` exceeded (label).
     CapTrustedTx(String),
     /// A trusted destination's `maxPerWindow` would be exceeded (label).
@@ -187,6 +190,7 @@ impl Reason {
             Reason::CapWindow => "CAP_WINDOW",
             Reason::CapUnlistedTx => "CAP_UNLISTED_TX",
             Reason::CapUnlistedWindow => "CAP_UNLISTED_WINDOW",
+            Reason::DestUnknown => "DEST_UNKNOWN",
             Reason::CapTrustedTx(_) => "CAP_TRUSTED_TX",
             Reason::CapTrustedWindow(_) => "CAP_TRUSTED_WINDOW",
             Reason::TrustedUsageFull => "TRUSTED_USAGE_FULL",

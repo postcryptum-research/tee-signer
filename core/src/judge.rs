@@ -220,6 +220,7 @@ fn judge_checks(
     let mut own_out = 0u64;
     let mut all_out = 0u64;
     let mut unlisted = 0u64;
+    let mut unknown_dest = false;
     let mut trusted: Vec<(String, u64)> = Vec::new();
     let mut new_bound = s.own_index_bound;
     for o in &c.outputs {
@@ -252,6 +253,7 @@ fn judge_checks(
             OutputClass::Unlisted { amount } => {
                 all_out = add(all_out, *amount).map_err(|r| (r, false))?;
                 unlisted = add(unlisted, *amount).map_err(|r| (r, false))?;
+                unknown_dest = true;
             }
             OutputClass::OpReturn => {}
         }
@@ -281,7 +283,13 @@ fn judge_checks(
     if net_outflow > l.max_per_tx {
         reasons.push(Reason::CapTx);
     }
-    if unlisted > m.destinations.unlisted.max_per_tx {
+    if m.version == crate::mandate::MANDATE_VERSION_2 {
+        // REQ-r20: version 2 has no class for a script nobody vouched for. The refusal is by the output's
+        // presence, not by its amount: zero caps alone would let a zero-value output through.
+        if unknown_dest {
+            reasons.push(Reason::DestUnknown);
+        }
+    } else if unlisted > m.destinations.unlisted.max_per_tx {
         reasons.push(Reason::CapUnlistedTx);
     }
     for (label, v) in &trusted {
@@ -317,7 +325,10 @@ fn judge_checks(
         if w_outflow > l.window_max_outflow {
             reasons.push(Reason::CapWindow);
         }
-        if w_unlisted > m.destinations.unlisted.max_per_window {
+        // Version 2 has no unlisted class (an output of that kind is refused above as DEST_UNKNOWN). Its zero caps
+        // are not a window cap: usage that a version 1 mandate left in the window must not refuse every later
+        // payment until the window rolls.
+        if m.version != crate::mandate::MANDATE_VERSION_2 && w_unlisted > m.destinations.unlisted.max_per_window {
             reasons.push(Reason::CapUnlistedWindow);
         }
         if let Some(cap) = l.max_fee_per_window {
