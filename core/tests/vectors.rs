@@ -5,19 +5,23 @@
 
 mod common;
 
+use bitcoin::absolute::LockTime;
 use bitcoin::hashes::Hash;
+use bitcoin::psbt::raw::ProprietaryKey;
 use bitcoin::psbt::PsbtSighashType;
 use bitcoin::secp256k1::SecretKey;
 use bitcoin::sighash::{EcdsaSighashType, SighashCache};
-use bitcoin::{Amount, Psbt, ScriptBuf, TxOut};
+use bitcoin::transaction::Version;
+use bitcoin::{Amount, OutPoint, Psbt, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Witness};
 use common::*;
-use signer_core::classify::classify;
+use signer_core::classify::{classify, PSBT_IN_FUNDING_TX, PSBT_OUT_RETURN_OF, PSBT_OUT_VOUCHER, PSBT_PREFIX};
 use signer_core::judge::{judge, Verdict};
 use signer_core::mandate::*;
 use signer_core::receipt::Receipt;
 use signer_core::sign::{finalize_own_inputs, sign_digest_secp, sign_own_inputs, verify_digest_secp};
 use signer_core::state::State;
 use signer_core::update::Message;
+use signer_core::voucher::{Used, Voucher};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Expect {
@@ -79,6 +83,105 @@ fn witness_token(_f: &Fx, tip_height: u32, last_seen_seq: u64, signer: &P256Key)
     };
     signer.sign(&mut m);
     m
+}
+
+// ---------------- REQ-r20: version 2 mandates ----------------
+
+/// The base mandate as version 2, both classes on.
+fn v2_mandate(f: &Fx) -> Mandate {
+    let mut m = base_mandate(&f.w, &f.cold);
+    m.version = MANDATE_VERSION_2;
+    m.destinations.unlisted = ClassCaps { max_per_tx: 0, max_per_window: 0 };
+    m.destinations.payouts = Some(Payouts {
+        ret: ClassCaps { max_per_tx: 1_000_000, max_per_window: 2_000_000 },
+        voucher_max_per_window: 1_000_000,
+        voucher_pk: None,
+    });
+    m.limits.max_fee_per_window = Some(500_000);
+    m
+}
+
+fn r20_field(subtype: u8, key: Vec<u8>) -> ProprietaryKey {
+    ProprietaryKey { prefix: PSBT_PREFIX.to_vec(), subtype, key }
+}
+
+fn spend_of(prev: &Transaction) -> TxIn {
+    TxIn {
+        previous_output: OutPoint { txid: prev.compute_txid(), vout: 0 },
+        script_sig: ScriptBuf::new(),
+        sequence: Sequence::MAX,
+        witness: Witness::new(),
+    }
+}
+
+/// A coin of 800,000 at the wallet's (`branch`, 5), paid by one input per script of `funders`; the refund pays
+/// 700,000 to `to` (marked as the return of the coin when `mark`), the change goes to own (1, 0), the fee is 2,000.
+fn return_psbt(f: &Fx, funders: &[ScriptBuf], branch: u32, to: ScriptBuf, mark: bool) -> Psbt {
+    let gs: Vec<Transaction> = funders
+        .iter()
+        .enumerate()
+        .map(|(j, s)| funding_tx(&[(s.clone(), 500_000)], 9_000u32.checked_add(u32::try_from(j).unwrap()).unwrap()))
+        .collect();
+    let t = Transaction {
+        version: Version::TWO,
+        lock_time: LockTime::ZERO,
+        input: gs.iter().map(spend_of).collect(),
+        output: vec![TxOut { value: Amount::from_sat(800_000), script_pubkey: f.w.spk(branch, 5) }],
+    };
+    let tx = Transaction {
+        version: Version::TWO,
+        lock_time: LockTime::ZERO,
+        input: vec![spend_of(&t)],
+        output: vec![
+            TxOut { value: Amount::from_sat(700_000), script_pubkey: to },
+            TxOut { value: Amount::from_sat(98_000), script_pubkey: f.w.spk(1, 0) },
+        ],
+    };
+    let mut psbt = Psbt::from_unsigned_tx(tx).unwrap();
+    psbt.inputs[0].non_witness_utxo = Some(t);
+    psbt.inputs[0].bip32_derivation.insert(f.w.pubkey(branch, 5), f.w.origin(branch, 5));
+    if mark {
+        for (j, g) in gs.iter().enumerate() {
+            psbt.inputs[0].proprietary.insert(
+                r20_field(PSBT_IN_FUNDING_TX, vec![u8::try_from(j).unwrap()]),
+                bitcoin::consensus::serialize(g),
+            );
+        }
+        psbt.outputs[0].proprietary.insert(r20_field(PSBT_OUT_RETURN_OF, vec![]), 0u32.to_le_bytes().to_vec());
+    }
+    psbt.outputs[1].bip32_derivation.insert(f.w.pubkey(1, 0), f.w.origin(1, 0));
+    psbt
+}
+
+/// A voucher for `foreign_spk(31)`, up to 400,000, signed by `signer`.
+fn voucher_of(signer: &P256Key, not_after: u32, nonce: u8) -> Voucher {
+    let mut v = Voucher {
+        enclave_id: ENCLAVE_ID,
+        script: foreign_spk(31).to_bytes(),
+        max_amount: 400_000,
+        not_after,
+        nonce: [nonce; 16],
+        sig: [0; 64],
+    };
+    v.sig = signer.sign_digest(&v.digest());
+    v
+}
+
+/// The simple payout with its payment output carrying `v`: 300,000 to the voucher's script.
+fn voucher_psbt(f: &Fx, v: &Voucher) -> Psbt {
+    let mut psbt = build_psbt(
+        &f.w,
+        &[In::Own { branch: 0, index: 5, amount: 2_000_000, hint: true }],
+        &[
+            Out { spk: foreign_spk(31), amount: 300_000, hint: None },
+            Out { spk: f.w.spk(1, 0), amount: 1_698_000, hint: Some((1, 0)) },
+        ],
+        2,
+        false,
+    )
+    .psbt;
+    psbt.outputs[0].proprietary.insert(r20_field(PSBT_OUT_VOUCHER, vec![]), v.encode());
+    psbt
 }
 
 fn vectors() -> Vec<Vector> {
@@ -790,6 +893,89 @@ fn vectors() -> Vec<Vector> {
             simple_payout(&f, 900_000, 2_000),
             Some(tok),
             refuse(&["FRESHNESS_SEQ_BEHIND"]),
+            false,
+        );
+    }
+    // ---------------- REQ-r20: version 2 — return, voucher, and nothing else off the list ----------------
+    {
+        let v2 = v2_mandate(&f);
+        let payer = foreign_spk(11);
+        push(
+            "accept-v2-return-to-the-script-that-paid",
+            state_with(&f, v2.clone()),
+            return_psbt(&f, &[payer.clone(), payer.clone()], 0, payer.clone(), true),
+            None,
+            Expect::Accept,
+            false,
+        );
+        push(
+            "refuse-v2-unknown-destination",
+            state_with(&f, v2.clone()),
+            return_psbt(&f, &[payer.clone(), payer.clone()], 0, payer.clone(), false),
+            None,
+            refuse(&["DEST_UNKNOWN"]),
+            false,
+        );
+        push(
+            "refuse-v2-return-several-payers",
+            state_with(&f, v2.clone()),
+            return_psbt(&f, &[payer.clone(), foreign_spk(12)], 0, payer.clone(), true),
+            None,
+            refuse(&["RETURN_SEVERAL_PAYERS"]),
+            false,
+        );
+        push(
+            "refuse-v2-return-to-another-script",
+            state_with(&f, v2.clone()),
+            return_psbt(&f, &[payer.clone(), payer.clone()], 0, foreign_spk(12), true),
+            None,
+            refuse(&["RETURN_SCRIPT"]),
+            false,
+        );
+        push(
+            "refuse-v2-return-of-a-change-branch-coin",
+            state_with(&f, v2.clone()),
+            return_psbt(&f, std::slice::from_ref(&payer), 1, payer.clone(), true),
+            None,
+            refuse(&["RETURN_CHANGE_COIN"]),
+            false,
+        );
+        let voucher = voucher_of(&f.keys.owner, H + 100, 7);
+        push(
+            "accept-v2-voucher-of-the-owner",
+            state_with(&f, v2.clone()),
+            voucher_psbt(&f, &voucher),
+            None,
+            Expect::Accept,
+            false,
+        );
+        {
+            let mut s = state_with(&f, v2.clone());
+            s.vouchers_used.push(Used { nonce: voucher.nonce, not_after: voucher.not_after });
+            push("refuse-v2-voucher-used", s, voucher_psbt(&f, &voucher), None, refuse(&["VOUCHER_USED"]), false);
+        }
+        push(
+            "refuse-v2-voucher-signed-by-another-key",
+            state_with(&f, v2.clone()),
+            voucher_psbt(&f, &voucher_of(&f.keys.recovery, H + 100, 7)),
+            None,
+            refuse(&["VOUCHER_SIG"]),
+            false,
+        );
+        push(
+            "refuse-v2-voucher-expired",
+            state_with(&f, v2.clone()),
+            voucher_psbt(&f, &voucher_of(&f.keys.owner, H - 1, 7)),
+            None,
+            refuse(&["VOUCHER_EXPIRED"]),
+            false,
+        );
+        push(
+            "refuse-v2-voucher-too-far-ahead",
+            state_with(&f, v2),
+            voucher_psbt(&f, &voucher_of(&f.keys.owner, H + signer_core::voucher::MAX_AHEAD + 1, 7)),
+            None,
+            refuse(&["VOUCHER_TOO_FAR"]),
             false,
         );
     }
