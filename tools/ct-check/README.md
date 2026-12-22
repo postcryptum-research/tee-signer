@@ -102,8 +102,14 @@ consequence of a stub; none depends on the key beyond that one bit, and none on 
 - A public input is left unconstrained and public (`nondet`): the session nonce and `cpHash` in `sign`, the
   recovery key, fingerprint and xpub in `encrypt`. The SHA-256 of the public message in `sign` comes out of the
   stub as secret, which only checks more.
-- `diffie_hellman` got no verdict as one piece (no leak reported; the solver did not finish in 900 s, 6000 s and
-  then six hours), so its line in the full run stays `unknown` and the two-part check above is what there is.
+- `diffie_hellman` got no verdict as one piece (no leak reported), so its line in the full run stays `unknown` and
+  the two-part check above is what there is. **Why, measured on 2026-12-19: memory, not time.** Run whole, the
+  tool's memory grows linearly at about 4 GiB a minute, with and without the overflow assumption, and its
+  `-sse-cse` and `-sse-qmerge` options do not change that; under a 6 GiB limit both passes were killed by the
+  kernel within minutes (`records/b4a68619/whole/diffie_hellman-whole-run-2026-12-19.txt`). Earlier text here and
+  in `REQ-r19-impl` said "the solver did not finish in 900 s, 6000 s and then six hours": those runs printed
+  `unknown` and I took that for a timeout without checking how they ended; the script prints `unknown` for a killed
+  run too. A longer time limit cannot give this verdict on a machine we have.
 - These are hand-written scripts tied to this binary's addresses, not a mode of `ct-check.sh`. Rerun one with:
   `binsec -sse -sse-depth 50000000 -smt-timeout 20 -checkct -checkct-features control-flow,memory-access
   -checkct-leak-info instr -sse-script <name>.cfg enclave.so` in the pinned image. The `.log` beside each script
