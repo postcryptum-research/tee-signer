@@ -749,8 +749,8 @@ an earlier build the repeat is the procedure.)
 ### After a restart with the TPM the status shows `boot_armed: false`. Is the auto-arm broken?
 
 Not decided yet — nothing has asked. The enclave arms a new load at its **first** call after the restart that
-comes with a counter proof, when that proof checks out. Three calls do: a payout sent for judgement, a block fed
-to the enclave, an owner operation. A status read is not such a call; it only reports. So on a quiet node with no
+comes with a counter proof, when that proof checks out. Four calls do: a payout sent for judgement, a block fed
+to the enclave, an owner operation, and a freeze (which needs no signature). A status read is not such a call; it only reports. So on a quiet node with no
 payout waiting, `boot_armed` stays `false` until the next block (minutes): read the status again after it
 (`best_height` moved) and `boot_armed` is `true` with nobody touching a key. Count only a block fed **after** the
 restart: a header the feed accepted seconds before it moves `best_height` too and proves nothing about the new load
