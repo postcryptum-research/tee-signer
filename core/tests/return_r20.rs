@@ -329,6 +329,21 @@ fn a_paying_transaction_over_the_input_bound_or_with_no_funder_refused() {
     assert_eq!(verdict(&s, &w, &psbt).err(), Some(vec!["RETURN_FUNDING"]));
 }
 
+/// The bound on what is decoded (RESP-r20 condition 3) is on the ATTACHED funding transactions too, not only on
+/// the paying transaction's inputs: one input and nine attachments is refused by their count, before any of the nine
+/// is decoded. (Without the count the refusal was another one, `RETURN_GRANDPARENT`, and no test noticed — the
+/// co-author's review of pull request #99.)
+#[test]
+fn nine_funding_transactions_refused_whatever_the_paying_transaction_has() {
+    let (w, cold) = (wallet(0x01), wallet(0x02));
+    let s = init_state(v2(&w, &cold, caps()), &keys(), H);
+    let (t, gs) = paying_tx(&[(payer(), 900_000)], &[(w.spk(0, 5), 800_000)], 6);
+    let nine = vec![gs[0].clone(); 9];
+    let psbt =
+        refund(&w, &[Coin { t: &t, vout: 0, index: 5, branch: 0, gs: Some(&nine) }], &[ret(payer(), 700_000, 0)]);
+    assert_eq!(verdict(&s, &w, &psbt).err(), Some(vec!["RETURN_FUNDING"]));
+}
+
 #[test]
 fn four_coins_offered_as_returnable_are_the_bound_and_five_are_refused() {
     let (w, cold) = (wallet(0x01), wallet(0x02));

@@ -264,6 +264,8 @@ case_ "R20 voucher: a payment is not charged to its window" \
 case_ "R20 voucher: Voucher::decode without finish()" \
   core/src/voucher.rs 's/^(\s+)d\.finish\(\)\?;$/\1let _ = d.remaining();/' 'let _ = d.remaining();'
 # --- REQ-r20, by the core's own tests: the refusals the scripted fuzz model does not reach, and the one with a second guard behind it ---
+case_core "R20 return: the count of attached funding transactions unbounded" \
+  core/src/classify.rs 's/if fields\.len\(\) > crate::ret::RETURN_MAX_FUNDING_INPUTS \|\| prev/if prev/' 'if prev.input.len() > crate::ret::RETURN_MAX_FUNDING_INPUTS'
 case_core "R20 return: two returns on one coin accepted" \
   core/src/classify.rs 's/^        if \*used \{$/        if false {/' '        if false {'
 case_core "R20 return: a coin on the change branch reaches the next check (another refusal, or none)" \

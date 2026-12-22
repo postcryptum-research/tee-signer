@@ -1374,4 +1374,25 @@ mod tests {
             assert!(FRESHNESS.iter().any(|(f, _)| f == c), "op {c} is sealing but not in FRESHNESS");
         }
     }
+
+    /// RESP-r20 condition 8: value leaves the enclave at two places, the wallet key's signature in `sign_op` and the
+    /// seed, encrypted to the recovery key, in `build_init`. Any other use of the seed derives keys. A third place
+    /// fails this test before it can ship. (Written by the co-author in the review of pull request #99.)
+    #[test]
+    fn value_leaves_at_two_places() {
+        let src = include_str!("ops.rs");
+        let code = &src[..src.find("\n#[cfg(test)]\nmod tests {").unwrap()];
+        for (what, place) in [
+            ("sign_own_inputs(", "\nfn sign_op("),
+            ("keys.account_xpriv", "\nfn sign_op("),
+            ("recovery::encrypt(", "\nfn build_init("),
+        ] {
+            assert_eq!(code.matches(what).count(), 1, "exactly one {what}");
+            let before = &code[..code.find(what).unwrap()];
+            assert!(before[before.rfind("\nfn ").unwrap()..].starts_with(place), "{what} is in {place}");
+        }
+        let derives = ["derive_keys(&secp, network, &env.seed)", "ChainKey::derive(&env.seed)"];
+        let known: usize = derives.iter().map(|d| code.matches(d).count()).sum();
+        assert_eq!(code.matches("env.seed").count(), known, "a use of the seed that derives no key");
+    }
 }

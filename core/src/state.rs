@@ -15,8 +15,8 @@ use crate::update::{parse_p256_pubkey, Message};
 /// The state encoding version of this build (REQ-r15: the window as a ring of buckets). REQ-r16 §2: a build decodes
 /// its own version only — sealing is bound to the measurement, so no other build's state can reach `decode`, and a
 /// migration path would be unreachable trusted code. The number still increments with every change of the encoding.
-/// Spent numbers: 1 (before REQ-r9), 2 (REQ-r9, the TPM anchor), 3 (REQ-r12, the operation count), 5 (REQ-r15, the
-/// ring of buckets). 6 is REQ-r20: the window counts returns and voucher payments, and the state remembers the
+/// Spent numbers: 1 (before REQ-r9), 2 (REQ-r9, the TPM anchor), 3 (REQ-r12, the operation count), 4 (REQ-r15, the
+/// ring of buckets), 5 (REQ-r18, the TPM chain). 6 is REQ-r20: the window counts returns and voucher payments, and the state remembers the
 /// vouchers that have paid.
 pub const STATE_VERSION_WINDOW: u16 = 6;
 /// REQ-r12 §2.8: the domain of the policy digest the attended override is bound to.
