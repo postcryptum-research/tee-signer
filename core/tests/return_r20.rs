@@ -393,6 +393,12 @@ fn the_caps_of_the_class_and_the_class_switched_off() {
     let psbt = refund(&w, &coin2, &[ret(payer(), 100_000, 0), change(&w, 500_000 - FEE)]);
     assert_eq!(verdict(&off, &w, &psbt).err(), Some(vec!["CAP_RETURN_TX", "CAP_RETURN_WINDOW"]));
     let psbt = refund(&w, &coin2, &[ret(payer(), 0, 0), change(&w, 600_000 - FEE)]);
+    assert_eq!(verdict(&off, &w, &psbt).err(), Some(vec!["CAP_RETURN_TX", "CAP_RETURN_WINDOW"]));
+    // either cap at zero is the class off: a zero window cap alone refuses the zero-value return as well, on an
+    // empty counter (the co-author's review of 7a89539: the window cap was compared by amount only)
+    let off = init_state(v2(&w, &cold, ClassCaps { max_per_tx: 1_000_000, max_per_window: 0 }), &keys(), H);
+    assert_eq!(verdict(&off, &w, &psbt).err(), Some(vec!["CAP_RETURN_WINDOW"]));
+    let off = init_state(v2(&w, &cold, ClassCaps { max_per_tx: 0, max_per_window: 1_500_000 }), &keys(), H);
     assert_eq!(verdict(&off, &w, &psbt).err(), Some(vec!["CAP_RETURN_TX"]));
 }
 

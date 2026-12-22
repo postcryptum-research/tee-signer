@@ -349,7 +349,9 @@ fn judge_checks(
         if m.version != crate::mandate::MANDATE_VERSION_2 && w_unlisted > m.destinations.unlisted.max_per_window {
             reasons.push(Reason::CapUnlistedWindow);
         }
-        if ret_present && w_ret > ret_caps.map(|c| c.max_per_window).unwrap_or(0) {
+        // By presence, as the per-transaction cap above: a zero window cap is "class off" too, and a zero-value
+        // return against an empty counter must not slip under it.
+        if ret_present && !matches!(ret_caps, Some(c) if c.max_per_window > 0 && w_ret <= c.max_per_window) {
             reasons.push(Reason::CapReturnWindow);
         }
         if let Some(cap) = l.max_fee_per_window {
