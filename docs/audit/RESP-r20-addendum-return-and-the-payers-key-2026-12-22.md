@@ -50,9 +50,11 @@ reaches it.
    paying a *receive* address stays returnable within the caps — is a host-exploitable mandate-bypass. My audit
    recommendation is that `return` default to **off** in `policy-build` (owner opts in), because a new feature must
    not, by default, let a compromised host move value without the mandate, even capped. (There is no standing `{0,0}`
-   default to lean on: `MANDATE_VERSION` is 1, `policy-build` writes v1 only, and the `ret` `ClassCaps` are a v2 concept
-   a validated mandate does not carry yet — so the owner's answer *sets* the first default, it does not change one. The
-   clean way to express default-off is a zero `return` cap, which §4 shows now refuses by its presence.)
+   default to lean on: at the review ref `ef64c72` a v2 mandate with `ret` caps does decode and validate
+   (`mandate.rs:449,548`), but `policy-build` always sets `payouts: None` and so writes version 1 only
+   (`owner-cli/src/main.rs`) — our tools produce no mandate with `ret` caps yet, so the owner's answer *sets* the first
+   default, it does not change one. The clean way to express default-off is a zero `return` cap, which §4 shows now
+   refuses by its presence.)
    This is the same posture class as the voucher-only-vs-`unlisted` opt-in; the return residual is effectively an
    unlisted allowance for server-sourced coins. **Escalated to the owner; the `policy-build` default is correctly left
    untouched until his word.** This RESP does not assert a Q2 resolution.
