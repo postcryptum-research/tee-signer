@@ -841,6 +841,18 @@ fn payout_lines(m: &Mandate) -> Vec<String> {
             u.max_per_window, u.max_per_tx
         ));
     }
+    // the fee is the other payment to nobody the owner named (RESP-r20, the addendum on §7): say what it can burn
+    match m.limits.max_fee_per_window {
+        Some(cap) => v.push(format!(
+            "fees: a compromised server can burn up to {cap} sat per window in fees (to whoever mines, not to an \
+             address it names)."
+        )),
+        None => v.push(format!(
+            "!! fees: no cap per window (limits.maxFeePerWindow is not set) — a compromised server can burn up to \
+             the whole window budget, {} sat per window, in fees.",
+            m.limits.window_max_outflow
+        )),
+    }
     if let Some(p) = &m.destinations.payouts {
         if p.ret.max_per_window > 0 && p.ret.max_per_tx > 0 {
             v.push(format!(
@@ -5262,7 +5274,22 @@ mod payouts_r20_tests {
             "{lines:?}"
         );
         let off = mandate(1, r#"{ "trusted": [], "unlisted": { "maxPerTx": 0, "maxPerWindow": 0 } }"#).unwrap();
-        assert!(payout_lines(&off).is_empty());
+        let lines = payout_lines(&off);
+        assert!(!lines.iter().any(|l| l.contains("unlisted")), "an allowance of zero is not announced: {lines:?}");
+        // the fee sentence (RESP-r20 condition 7) is there for every mandate
+        assert!(
+            lines.iter().any(|l| l.starts_with("fees: a compromised server can burn up to 20000 sat per window")),
+            "{lines:?}"
+        );
+        let mut uncapped = off.clone();
+        uncapped.limits.max_fee_per_window = None;
+        assert!(
+            payout_lines(&uncapped)
+                .iter()
+                .any(|l| l.starts_with("!! fees: no cap per window") && l.contains("2000000 sat")),
+            "{:?}",
+            payout_lines(&uncapped)
+        );
     }
 
     #[test]

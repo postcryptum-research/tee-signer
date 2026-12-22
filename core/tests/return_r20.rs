@@ -189,6 +189,42 @@ fn a_coin_goes_back_to_the_one_script_that_paid_it() {
     assert!(verdict(&s, &w, &psbt).is_ok());
 }
 
+/// RESP-r20 condition 1: the payer's script is read from the funding transactions whatever its type — the rule
+/// compares scripts and never interprets them. Taproot, the two segwit v0 forms, the two legacy forms and a script
+/// no standard describes: each is returned to, and none is confused with another.
+#[test]
+fn a_payer_of_any_script_type_is_returned_to() {
+    let (w, cold) = (wallet(0x01), wallet(0x02));
+    let s = init_state(v2(&w, &cold, caps()), &keys(), H);
+    let h20 = [0x11u8; 20];
+    let h32 = [0x22u8; 32];
+    let payers: Vec<(&str, ScriptBuf)> = vec![
+        ("p2tr", ScriptBuf::from_bytes([&[0x51u8, 0x20][..], &h32[..]].concat())),
+        ("p2wsh", ScriptBuf::from_bytes([&[0x00u8, 0x20][..], &h32[..]].concat())),
+        ("p2wpkh", ScriptBuf::from_bytes([&[0x00u8, 0x14][..], &h20[..]].concat())),
+        ("p2sh", ScriptBuf::from_bytes([&[0xa9u8, 0x14][..], &h20[..], &[0x87u8][..]].concat())),
+        ("p2pkh", ScriptBuf::from_bytes([&[0x76u8, 0xa9, 0x14][..], &h20[..], &[0x88u8, 0xac][..]].concat())),
+        ("a future witness version", ScriptBuf::from_bytes([&[0x52u8, 0x20][..], &h32[..]].concat())),
+    ];
+    for (salt, (name, payer)) in payers.iter().enumerate() {
+        let salt = 40 + u32::try_from(salt).unwrap();
+        let (t, gs) = paying_tx(&[(payer.clone(), 500_000), (payer.clone(), 400_000)], &[(w.spk(0, 5), 800_000)], salt);
+        let coin = [Coin { t: &t, vout: 0, index: 5, branch: 0, gs: Some(&gs) }];
+        let psbt = refund(&w, &coin, &[ret(payer.clone(), 800_000 - FEE, 0)]);
+        assert_eq!(
+            classes(&s, &w, &psbt),
+            Ok(vec![OutputClass::Return { input: 0, amount: 800_000 - FEE }]),
+            "{name}: the coin goes back to its payer"
+        );
+        assert!(verdict(&s, &w, &psbt).is_ok(), "{name}");
+        // and to no other script, of the same type or another
+        for (other_name, other) in payers.iter().filter(|(n, _)| n != name) {
+            let psbt = refund(&w, &coin, &[ret(other.clone(), 800_000 - FEE, 0)]);
+            assert_eq!(classes(&s, &w, &psbt), Err(vec!["RETURN_SCRIPT"]), "{name} paid, {other_name} asked");
+        }
+    }
+}
+
 #[test]
 fn the_same_address_without_the_mark_or_the_funders_is_an_unknown_destination() {
     // nothing is implicit: the host names the coin, the enclave checks it; an unmarked output is not searched for
