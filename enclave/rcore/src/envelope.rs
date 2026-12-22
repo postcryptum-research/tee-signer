@@ -169,6 +169,18 @@ impl Envelope {
 
 #[cfg(test)]
 mod tests {
+    /// An envelope is read to its end: one more byte is not an envelope (no test held this until 2026-12-22; found by
+    /// removing each decoder's end check in turn, the co-author's review of pull request #110).
+    #[test]
+    fn an_envelope_with_a_byte_after_its_end_does_not_decode() {
+        let env = super::Envelope::born(3, [1; 32], [2; 32], [4; 65], [5; 65], None, None);
+        let bytes = env.encode();
+        assert!(super::Envelope::decode(&bytes).is_ok(), "the envelope itself decodes");
+        let mut longer = bytes.clone();
+        longer.push(0);
+        assert!(super::Envelope::decode(&longer).is_err(), "an envelope with a byte after its end decodes");
+    }
+
     /// REQ-r19 B: the envelope's birth anchor is written when an envelope comes into being (`born`, `decode`) and
     /// never after. Outside this module the compiler holds it (the field is private; `genesis()` lends `&`). Inside,
     /// this test does: the field stays private, the only method that has the envelope mutably is `Drop` (which

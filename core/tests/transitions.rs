@@ -413,6 +413,25 @@ fn cancel_unfreeze_rearm_rotate_recover() {
     assert!(s12.pending.is_none());
     // state round trip through sealing encoding
     assert_eq!(State::decode(&s12.encode()).unwrap(), s12);
+    // and it is read to its end: one more byte is not a state. (Until 2026-12-22 only a fuzz seed held this, and
+    // from R18 on that seed was of an older version and held nothing — issue #109.)
+    let mut longer = s12.encode();
+    longer.push(0);
+    assert!(State::decode(&longer).is_err(), "a state with a byte after its end decodes");
+}
+
+/// The chain authorisation is read to its end as well (the same gap, found by removing each decoder's end check in
+/// turn: the co-author's review of pull request #110).
+#[test]
+fn a_chain_authorisation_with_a_byte_after_its_end_does_not_decode() {
+    use signer_core::proto::ChainAuth;
+    let a = ChainAuth { r: [7; 32], sig: [8; 64], k_pk: [4; 65] };
+    let bytes = a.encode();
+    assert_eq!(ChainAuth::decode(&bytes).as_ref(), Ok(&a));
+    let mut longer = bytes.clone();
+    longer.push(0);
+    assert!(ChainAuth::decode(&longer).is_err());
+    assert!(ChainAuth::decode(&bytes[..bytes.len() - 1]).is_err());
 }
 
 #[test]
