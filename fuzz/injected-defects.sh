@@ -5,6 +5,8 @@
 # core/ is clean at the end. Nothing is committed; nothing here ever reaches main.
 #   fuzz/injected-defects.sh            run every case
 #   ONLY='R17' fuzz/injected-defects.sh run the cases whose name matches the regex (a round's own cases)
+#   DRY=1 SKIP_BASELINE=1 fuzz/injected-defects.sh   apply and restore every edit without running the gate (no build)
+#   SHARD=2/8 fuzz/injected-defects.sh  run every eighth case from the third (CI: .github/workflows/injected-defects.yml)
 # The auditor re-runs this in a decorrelated clone (RESP-r10 C7). Cases are phase 1 (decoders); phase 2
 # adds the Σ-overflow guard (F7) and the C-R9-C freshness gate (F10); R12 adds the override bindings.
 set -uo pipefail
@@ -12,22 +14,48 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 [ -z "$(git status --porcelain core/ enclave/rcore/src/)" ] || { echo "core/ or enclave/rcore/src/ is not clean; refusing to edit them"; exit 2; }
 rc=0
+# The gate is the replay of the corpus through the oracles. The test that compares seeds/ with what the code writes
+# is left out of it: an edit that only changes the written bytes would turn the run red with no oracle fired, and
+# the script would call that a catch. And no `echo … | grep -q` under pipefail anywhere below: grep leaves at its
+# first match, echo then fails on the closed pipe, and the pipe's status says "no match" (seen: FAILED printed and
+# NOT CAUGHT under it).
 gate() {
-  (cd fuzz && cargo test -q --no-default-features --test replay 2>&1 \
-    | grep -E 'test result|fails its oracle|C-R10|C-R9|F10|Dec::|not reflexive|STATE_INVALID|POLICY_TOO_EXPENSIVE|R11|R12|R17|ops|ARM_' | sed 's/^thread.*panicked at //' | sort -u | head -6)
+  (cd fuzz && cargo test -q --no-default-features --test replay -- --skip the_committed_seeds 2>&1 \
+    | grep -E 'test result|fails its oracle|C-R10|C-R9|F10|Dec::|not reflexive|STATE_INVALID|POLICY_TOO_EXPENSIVE|R11|R12|R17|ops|ARM_' | sed 's/^thread.*panicked at //' | sort -u)
 }
+# RED means the gate FAILED: cargo's own failure line, or the replay test naming an input that fails its oracle.
+# A green summary also contains the word "failed" ("8 passed; 0 failed"), so the word alone proves nothing.
+red() { grep -qE 'test result: FAILED|fails its oracle' <<<"$1"; }
+# The gate RAN: cargo printed a result line. An edit that does not build prints none — that is a broken case, not a
+# defect the oracles caught.
+ran() { grep -q 'test result' <<<"$1"; }
+# SHARD=i/n runs every n-th case starting at the i-th (0-based), counted over ALL cases in file order — for the CI
+# workflow, which runs the shards side by side; every case is in exactly one shard whatever its name.
+idx=0; ran_cases=0
 case_() { # <name> <file> <sed-expr> <text that must be present after the edit>
   local name=$1 file=$2 expr=$3 must=$4 out
+  local mine=$idx; idx=$((idx + 1))
+  if [ -n "${SHARD:-}" ] && [ $((mine % ${SHARD#*/})) != "${SHARD%/*}" ]; then return; fi
   if [ -n "${ONLY:-}" ] && ! [[ $name =~ $ONLY ]]; then return; fi
+  ran_cases=$((ran_cases + 1))
   echo "== $name"
   sed -i -E "$expr" "$file"
-  if ! grep -qF -- "$must" "$file"; then echo "   the edit did not apply (expected: $must)"; git checkout -- core/ enclave/rcore/src/; rc=3; return; fi
+  if ! grep -qF -- "$must" "$file"; then echo "   the edit did not apply (expected: $must)"; git checkout -- core/ enclave/rcore/src/; [ "$rc" = 1 ] || rc=3; return; fi
   git --no-pager diff --stat core/ enclave/rcore/src/ | tail -1 | sed 's/^/   /'
+  if [ -n "${DRY:-}" ]; then git checkout -- core/ enclave/rcore/src/; return; fi
   out=$(gate)
-  echo "$out" | sed 's/^/   /'
-  if echo "$out" | grep -q 'failed'; then echo "   → CAUGHT by the replay gate"; else echo "   → NOT CAUGHT — a hollow oracle"; rc=1; fi
+  echo "$out" | head -6 | sed 's/^/   /'
+  if ! ran "$out"; then echo "   → the gate did not run after the edit (it does not build?) — a broken case"; [ "$rc" = 1 ] || rc=3
+  elif red "$out"; then echo "   → CAUGHT by the replay gate"
+  else echo "   → NOT CAUGHT — a hollow oracle"; rc=1; fi
   git checkout -- core/ enclave/rcore/src/
 }
+
+if [ -z "${SKIP_BASELINE:-}" ]; then
+  echo "== baseline: the replay gate on the untouched tree"
+  base=$(gate); echo "$base" | head -6 | sed 's/^/   /'
+  if red "$base" || ! grep -q 'test result: ok' <<<"$base"; then echo "   the gate is not green before any edit; no verdict would mean anything"; exit 4; fi
+fi
 
 case_ "C-R10-2: Mandate::decode without finish() (trailing bytes accepted)" \
   core/src/mandate.rs 's/^(\s+)d\.finish\(\)\?;$/\1let _ = d.remaining();/' 'let _ = d.remaining();'
@@ -100,7 +128,7 @@ case_ "C-R9-C: a Fresh op without a deposited proof proceeds (TPM_REQUIRED dropp
 case_ "C-R9-C: the counter equality dropped (any certified value is fresh)" \
   core/src/tpm_attest.rs 's/if counter != anchor\.expected \{/if false {/' 'if false {'
 case_ "REQ-r9a: the Anchor pins a value other than the live certified counter" \
-  enclave/rcore/src/ops.rs 's/s\.apply_anchor\(&msg, &session::challenge\(\), live\)/s.apply_anchor(\&msg, \&session::challenge(), live.saturating_add(1))/' 'live.saturating_add(1))'
+  enclave/rcore/src/ops.rs 's/s\.apply_anchor\(&msg, &session::challenge\(\), live, chain\)/s.apply_anchor(\&msg, \&session::challenge(), live.saturating_add(1), chain)/' 'live.saturating_add(1), chain)'
 case_ "C-R7-3: the mark no longer ratchets on an accepted owner message" \
   enclave/rcore/src/ops.rs 's/^(\s+)session::raise\(ns\.seq\);$/\1let _ = ns.seq;/' 'let _ = ns.seq;'
 case_ "F10: INSTALL skips the wallet check (a mandate for another wallet installs)" \
@@ -144,13 +172,13 @@ case_ "R13 F-2026-12-02-04: the status attestation signs a subset again (the fro
 # state is born bound, the card names the genesis, and the envelope/state identity is re-checked on every open and seal
 # (C-R14-1). The dispatch seeds S23–S25 reach each ---
 case_ "R14: INIT takes the genesis counter without verifying the proof" \
-  enclave/rcore/src/ops.rs 's/    let born = verify_deposited\(deposited, &g\.ak_pk, &g\.nv_name, None\)\?;/    let _ = deposited; let born = 0;/' 'let _ = deposited; let born = 0;'
+  enclave/rcore/src/ops.rs 's/    let born = verify_deposited\(deposited, &g\.ak_pk, &g\.nv_name, None, None\)\?;/    let _ = deposited; let born = 0;/' 'let _ = deposited; let born = 0;'
 case_ "R14: INSTALL of a born-bound blob ignores the expectation (the retained INIT blob installs after the lineage wrote)" \
-  enclave/rcore/src/ops.rs 's/verify_deposited\(deposited, &g\.ak_pk, &g\.nv_name, Some\(want\)\)/verify_deposited(deposited, \&g.ak_pk, \&g.nv_name, None)/' 'verify_deposited(deposited, &g.ak_pk, &g.nv_name, None)'
+  enclave/rcore/src/ops.rs 's/verify_deposited\(deposited, &g\.ak_pk, &g\.nv_name, Some\(want\), chain\)/verify_deposited(deposited, \&g.ak_pk, \&g.nv_name, None, chain)/' 'verify_deposited(deposited, &g.ak_pk, &g.nv_name, None, chain)'
 case_ "R14: the state is not born bound (INSTALL drops the genesis anchor)" \
   enclave/rcore/src/ops.rs 's/^        state\.tpm = Some\(signer_core::tpm_attest::TpmAnchor \{ expected: want, \.\.g\.clone\(\) \}\);/        let _ = want;/' '        let _ = want;'
 case_ "R14: the card does not name the genesis anchor" \
-  enclave/rcore/src/ops.rs 's/^        genesis: genesis\.as_ref\(\)\.map\(card_genesis\),/        genesis: None,/' '        genesis: None,'
+  enclave/rcore/src/ops.rs 's/^        genesis: env\.genesis\(\)\.map\(card_genesis\),/        genesis: None,/' '        genesis: None,'
 case_ "R14 C-R14-1: the envelope/state identity re-check dropped" \
   enclave/rcore/src/ops.rs 's/^        Some\(t\) if t\.identity_digest\(\) == g\.identity_digest\(\) => Ok\(\(\)\),/        Some(_) | None => Ok(()),/' 'Some(_) | None => Ok(()),'
 case_ "R15: the ring holds N buckets, not N + 1 (REQ-r14 part C's mistake: 2 x cap within W blocks)" \
@@ -184,5 +212,8 @@ case_ "R17 S1: SIGN no longer compares the judged mandate (a payout judged befor
   enclave/rcore/src/ops.rs 's/if lj\.mandate_hash != s\.mandate\.hash\(\) \{/if false \&\& lj.mandate_hash != s.mandate.hash() {/' 'if false && lj.mandate_hash != s.mandate.hash() {'
 
 echo "== core/ and enclave/rcore/src/ restored: $([ -z "$(git status --porcelain core/ enclave/rcore/src/)" ] && echo clean || echo 'DIRTY — check git status')"
-[ "$rc" = 0 ] && echo "== every injected defect was caught" || echo "== rc=$rc (1 = a defect was NOT caught; 3 = an edit did not apply)"
+echo "== $ran_cases of $idx cases run${SHARD:+ (shard $SHARD)}${ONLY:+ (ONLY=$ONLY)}"
+[ "$ran_cases" -gt 0 ] || { echo "== no case ran: nothing was proven"; exit 5; }
+if [ -n "${DRY:-}" ]; then [ "$rc" = 0 ] && echo "== dry run: every edit applies; no gate was run, so no defect was judged" || echo "== dry run: rc=$rc (an edit did not apply)"; exit $rc; fi
+[ "$rc" = 0 ] && echo "== every injected defect was caught" || echo "== rc=$rc (1 = a defect was NOT caught; 3 = an edit did not apply, or the gate did not run after it)"
 exit "$rc"
