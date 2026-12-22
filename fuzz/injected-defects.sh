@@ -132,7 +132,7 @@ case_ "C-R9-C: a Fresh op without a deposited proof proceeds (TPM_REQUIRED dropp
 case_ "C-R9-C: the counter equality dropped (any certified value is fresh)" \
   core/src/tpm_attest.rs 's/if counter != anchor\.expected \{/if false {/' 'if false {'
 case_ "REQ-r9a: the Anchor pins a value other than the live certified counter" \
-  enclave/rcore/src/ops.rs 's/s\.apply_anchor\(&msg, &session::challenge\(\), live\)/s.apply_anchor(\&msg, \&session::challenge(), live.saturating_add(1))/' 'live.saturating_add(1))'
+  enclave/rcore/src/ops.rs 's/s\.apply_anchor\(&msg, &session::challenge\(\), live, chain\)/s.apply_anchor(\&msg, \&session::challenge(), live.saturating_add(1), chain)/' 'live.saturating_add(1), chain)'
 case_ "C-R7-3: the mark no longer ratchets on an accepted owner message" \
   enclave/rcore/src/ops.rs 's/^(\s+)session::raise\(ns\.seq\);$/\1let _ = ns.seq;/' 'let _ = ns.seq;'
 case_ "F10: INSTALL skips the wallet check (a mandate for another wallet installs)" \
@@ -176,13 +176,13 @@ case_ "R13 F-2026-12-02-04: the status attestation signs a subset again (the fro
 # state is born bound, the card names the genesis, and the envelope/state identity is re-checked on every open and seal
 # (C-R14-1). The dispatch seeds S23–S25 reach each ---
 case_ "R14: INIT takes the genesis counter without verifying the proof" \
-  enclave/rcore/src/ops.rs 's/    let born = verify_deposited\(deposited, &g\.ak_pk, &g\.nv_name, None\)\?;/    let _ = deposited; let born = 0;/' 'let _ = deposited; let born = 0;'
+  enclave/rcore/src/ops.rs 's/    let born = verify_deposited\(deposited, &g\.ak_pk, &g\.nv_name, None, None\)\?;/    let _ = deposited; let born = 0;/' 'let _ = deposited; let born = 0;'
 case_ "R14: INSTALL of a born-bound blob ignores the expectation (the retained INIT blob installs after the lineage wrote)" \
   enclave/rcore/src/ops.rs 's/verify_deposited\(deposited, &g\.ak_pk, &g\.nv_name, Some\(want\)\)/verify_deposited(deposited, \&g.ak_pk, \&g.nv_name, None)/' 'verify_deposited(deposited, &g.ak_pk, &g.nv_name, None)'
 case_ "R14: the state is not born bound (INSTALL drops the genesis anchor)" \
   enclave/rcore/src/ops.rs 's/^        state\.tpm = Some\(signer_core::tpm_attest::TpmAnchor \{ expected: want, \.\.g\.clone\(\) \}\);/        let _ = want;/' '        let _ = want;'
 case_ "R14: the card does not name the genesis anchor" \
-  enclave/rcore/src/ops.rs 's/^        genesis: genesis\.as_ref\(\)\.map\(card_genesis\),/        genesis: None,/' '        genesis: None,'
+  enclave/rcore/src/ops.rs 's/^        genesis: env\.genesis\(\)\.map\(card_genesis\),/        genesis: None,/' '        genesis: None,'
 case_ "R14 C-R14-1: the envelope/state identity re-check dropped" \
   enclave/rcore/src/ops.rs 's/^        Some\(t\) if t\.identity_digest\(\) == g\.identity_digest\(\) => Ok\(\(\)\),/        Some(_) | None => Ok(()),/' 'Some(_) | None => Ok(()),'
 case_ "R15: the ring holds N buckets, not N + 1 (REQ-r14 part C's mistake: 2 x cap within W blocks)" \
