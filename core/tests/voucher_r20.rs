@@ -225,34 +225,75 @@ fn four_vouchers_in_one_transaction_are_the_bound_and_one_voucher_pays_one_outpu
     assert_eq!(verdict(&s, &w, &twice).err(), Some(vec!["VOUCHER_USED"]));
 }
 
-/// The sealed list of used vouchers is bounded where it grows (the sixty-fifth-entry lesson): 64 entries is a state
-/// that seals and opens; the payment that would add the 65th is refused, charges nothing, and the list heals as
-/// heights pass.
+/// The sealed list of used vouchers is bounded where it grows (the sixty-fifth-entry lesson): a full list is a
+/// state that seals and opens; the payment that would add one more is refused, charges nothing, and the list heals
+/// as heights pass.
 #[test]
 fn the_used_list_at_its_bound_and_one_past_it() {
     let (w, _, k, mut s) = setup();
     for i in 0..(voucher::MAX_USED - 1) {
-        s.vouchers_used.push(Used { nonce: [200 - u8::try_from(i).unwrap(); 16], not_after: H + 10 });
+        let mut nonce = [0xf0; 16];
+        nonce[..2].copy_from_slice(&u16::try_from(i).unwrap().to_le_bytes());
+        s.vouchers_used.push(Used { nonce, not_after: H + 10 });
     }
-    // the 64th fits, and the state with a full list encodes and decodes
-    let full = verdict(&s, &w, &one(&w, 5, 100_000, &signed(&k.owner, 1))).expect("the 64th");
+    // the last place is taken, and the state with a full list encodes and decodes
+    let full = verdict(&s, &w, &one(&w, 5, 100_000, &signed(&k.owner, 1))).expect("the last place");
     assert_eq!(full.vouchers_used.len(), voucher::MAX_USED);
     assert_eq!(State::decode(&full.encode()).unwrap(), full);
     assert_eq!(full.encode().len() - s.encode().len(), 20, "an entry is 20 bytes");
-    // the 65th is refused by name and nothing is charged
+    assert!(full.encode().len() < signer_core::proto::limits::MAX_SEALED / 8, "far inside the blob bound");
+    // one more is refused by name and nothing is charged
     assert_eq!(verdict(&full, &w, &one(&w, 6, 100_000, &signed(&k.owner, 2))).err(), Some(vec!["VOUCHER_LIST_FULL"]));
-    // a list of 65 does not decode
+    // a list one entry longer does not decode
     let mut over = full.clone();
-    over.vouchers_used.push(Used { nonce: [0; 16], not_after: H });
+    over.vouchers_used.push(Used { nonce: [0; 16], not_after: H + 10 });
     assert!(State::decode(&over.encode()).is_err());
-    // entries are kept while the chain could still come back to their heights, and dropped after
-    let mut later = full.clone();
-    set_best(&mut later, H + 10 + voucher::FORGET_AFTER);
-    let fresh = |n: u8| sign(&k.owner, Voucher { not_after: H + 20_000, ..signed(&k.owner, n) });
-    assert_eq!(verdict(&later, &w, &one(&w, 6, 100_000, &fresh(2))).err(), Some(vec!["VOUCHER_LIST_FULL"]));
-    set_best(&mut later, H + 11 + voucher::FORGET_AFTER);
-    let healed = verdict(&later, &w, &one(&w, 6, 100_000, &fresh(2))).expect("healed");
+    // an entry stays while its height can still be reached, and leaves when the chain has passed it
+    let later = |h: u32| sign(&k.owner, Voucher { not_after: h + 100, ..signed(&k.owner, 2) });
+    let mut at = full.clone();
+    set_best(&mut at, H + 10);
+    assert_eq!(verdict(&at, &w, &one(&w, 6, 100_000, &later(H + 10))).err(), Some(vec!["VOUCHER_LIST_FULL"]));
+    set_best(&mut at, H + 11);
+    let healed = verdict(&at, &w, &one(&w, 6, 100_000, &later(H + 11))).expect("healed");
     assert_eq!(healed.vouchers_used.len(), 1);
+    assert_eq!(healed.voucher_floor, H + 11);
+}
+
+/// A voucher may not reach further ahead than `MAX_AHEAD` blocks: one signed "without expiry" would hold its place
+/// in the list for good.
+#[test]
+fn a_voucher_reaches_two_weeks_ahead_and_no_further() {
+    let (w, _, k, s) = setup();
+    let until = |h: u32| sign(&k.owner, Voucher { not_after: h, ..signed(&k.owner, 1) });
+    assert!(verdict(&s, &w, &one(&w, 5, 100_000, &until(H + voucher::MAX_AHEAD))).is_ok());
+    assert_eq!(
+        verdict(&s, &w, &one(&w, 5, 100_000, &until(H + voucher::MAX_AHEAD + 1))).err(),
+        Some(vec!["VOUCHER_TOO_FAR"])
+    );
+    assert_eq!(verdict(&s, &w, &one(&w, 5, 100_000, &until(u32::MAX))).err(), Some(vec!["VOUCHER_TOO_FAR"]));
+}
+
+/// A height the chain has passed does not come back for a voucher. The chain view can go down (the owner's re-pin
+/// of a frozen chain to a lower checkpoint applies at once); a voucher that paid and left the list would then be in
+/// time again. The sealed floor refuses it.
+#[test]
+fn a_voucher_dropped_from_the_list_does_not_pay_again_when_the_chain_view_goes_back() {
+    let (w, _, k, s) = setup();
+    let v = signed(&k.owner, 1); // until H + 10
+    let paid = verdict(&s, &w, &one(&w, 5, 100_000, &v)).unwrap();
+    // the chain passes the voucher's height and another payment is judged: the entry leaves the list
+    let mut ahead = paid.clone();
+    set_best(&mut ahead, H + 50);
+    let other = sign(&k.owner, Voucher { not_after: H + 60, ..signed(&k.owner, 2) });
+    let after = verdict(&ahead, &w, &one(&w, 6, 100_000, &other)).unwrap();
+    assert_eq!(after.vouchers_used, vec![Used { nonce: [2; 16], not_after: H + 60 }]);
+    assert_eq!(after.voucher_floor, H + 50);
+    // the chain view goes back below the first voucher's height
+    let mut back = after.clone();
+    set_best(&mut back, H + 5);
+    assert_eq!(verdict(&back, &w, &one(&w, 7, 100_000, &v)).err(), Some(vec!["VOUCHER_EXPIRED"]));
+    // and the floor survives the seal
+    assert_eq!(State::decode(&after.encode()).unwrap().voucher_floor, H + 50);
 }
 
 #[test]
@@ -296,6 +337,13 @@ fn own_and_listed_come_first_and_a_version_1_mandate_knows_no_voucher() {
     let v = sign(&k.owner, Voucher { script: cold.spk(0, 3).to_bytes(), ..signed(&k.owner, 1) });
     let listed = O { spk: cold.spk(0, 3), amount: 100_000, voucher: Some(v.encode()), own: None };
     let after = verdict(&s, &w, &spend(&w, 5, &[listed, change(&w, 2_898_000)])).expect("listed");
+    assert!(after.vouchers_used.is_empty());
+    assert_eq!(after.window.voucher_sum(), Some(0));
+    // the same on the wallet's own output: it is change, the voucher is not looked at
+    let v = sign(&k.owner, Voucher { script: w.spk(1, 2).to_bytes(), ..signed(&k.owner, 3) });
+    let mut own = change(&w, COIN - FEE);
+    own.voucher = Some(v.encode());
+    let after = verdict(&s, &w, &spend(&w, 6, &[own])).expect("own");
     assert!(after.vouchers_used.is_empty());
     assert_eq!(after.window.voucher_sum(), Some(0));
     // version 1: every proprietary field is refused, as before

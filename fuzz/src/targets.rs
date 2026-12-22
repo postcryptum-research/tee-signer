@@ -700,8 +700,9 @@ pub fn tpm_attest(data: &[u8]) {
 /// Raw bytes → `Receipt`.
 pub fn receipt_decode(data: &[u8]) {
     let Ok(r) = Receipt::decode(data) else { return };
-    // REQ-r12: a version-1 receipt (before `ops`) decodes with `ops = 0` and re-encodes as version 2 by design — the
-    // one non-canonical acceptance; the re-encoding must be the canonical v2 of the same receipt. A v2 input is canonical.
+    // A receipt of an earlier version (1: before `ops`, REQ-r12; 2: before the sums of returns and vouchers, REQ-r20)
+    // decodes with zero for what it lacks and re-encodes as the current version by design — the one non-canonical
+    // acceptance; the re-encoding must be the canonical current form of the same receipt. A current input is canonical.
     let version = u16::from_le_bytes([data[0], data[1]]);
     if version == signer_core::receipt::RECEIPT_VERSION {
         assert_eq!(r.encode(), data, "C-R10-2: Receipt accepted non-canonical bytes");

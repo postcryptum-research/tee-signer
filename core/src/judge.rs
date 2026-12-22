@@ -322,11 +322,16 @@ fn judge_checks(
     }
     // REQ-r20 §3.2: each voucher is the owner's word for this enclave, in time and not yet used. The key is the
     // one the mandate names for vouchers, else the owner key; the height is the enclave's own best header; the
-    // nonce is looked up in the sealed list, and two outputs of one transaction cannot share a voucher. The list is
-    // bounded where it grows: what is expired for good is dropped first, and the payment that would overfill it is
-    // refused and not charged.
+    // nonce is looked up in the sealed list, and two outputs of one transaction cannot share a voucher.
+    //
+    // The floor is the highest height a payment was ever accepted at. A voucher below it is expired for good: the
+    // chain view can go back (a reorg, the owner's re-pin of a frozen chain), the floor cannot. So an entry below
+    // the floor leaves the list, and a voucher that was dropped can never be in time again. The list is bounded
+    // where it grows: the payment that would overfill it is refused and not charged, and `MAX_AHEAD` bounds how
+    // long an entry can stay.
+    let floor = s.voucher_floor.max(best.height);
     let mut used: Vec<crate::voucher::Used> =
-        s.vouchers_used.iter().filter(|u| !crate::voucher::forgotten(u, best.height)).copied().collect();
+        s.vouchers_used.iter().filter(|u| u.not_after >= floor).copied().collect();
     if !vouchers.is_empty() {
         let pk = m.destinations.payouts.as_ref().and_then(|p| p.voucher_pk).unwrap_or(s.owner_pk);
         for v in &vouchers {
@@ -336,8 +341,11 @@ fn judge_checks(
             if !v.verify(&pk) {
                 reasons.push(Reason::VoucherSig);
             }
-            if best.height > v.not_after {
+            if v.not_after < floor {
                 reasons.push(Reason::VoucherExpired);
+            }
+            if v.not_after > best.height.saturating_add(crate::voucher::MAX_AHEAD) {
+                reasons.push(Reason::VoucherTooFar);
             }
             if used.iter().any(|u| u.nonce == v.nonce) {
                 reasons.push(Reason::VoucherUsed);
@@ -454,6 +462,7 @@ fn judge_checks(
         s.window.ret[h] = add(s.window.ret[h], ret).map_err(|r| (r, false))?;
         s.window.voucher[h] = add(s.window.voucher[h], voucher).map_err(|r| (r, false))?;
         s.vouchers_used = used;
+        s.voucher_floor = floor;
         s.window.trusted = w_trusted;
         s.own_index_bound = new_bound;
         s.seq = seq;

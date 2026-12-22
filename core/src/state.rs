@@ -317,9 +317,13 @@ pub struct State {
     /// owner's `ops_seen`; an enclave that remembers fewer operations than the owner saw has been rolled
     /// back (`ARM_OPS_BEHIND`), whether or not a signing happened in between.
     pub ops: u64,
-    /// REQ-r20 §3.2: the vouchers that have paid, in the order they paid; at most `voucher::MAX_USED`. One that
-    /// is expired for good (`voucher::forgotten`) is dropped at the next judged payment.
+    /// REQ-r20 §3.2: the vouchers that have paid and whose `not_after` is not below `voucher_floor`, in the order
+    /// they paid; at most `voucher::MAX_USED`.
     pub vouchers_used: Vec<crate::voucher::Used>,
+    /// REQ-r20 §3.2: the highest best height at which a payment was judged and accepted. A voucher whose
+    /// `not_after` is below it is expired for good, so its entry can leave the list: the floor never goes down,
+    /// whatever happens to the chain view (a reorg, the owner's re-pin of a frozen chain to a lower checkpoint).
+    pub voucher_floor: u32,
 }
 
 /// REQ-r12 §2.8: the policy digest from its parts — the one function both the enclave (`State::policy_digest`)
@@ -384,6 +388,7 @@ impl State {
             // 0 here: the shell's INSTALL seal advances it to 1 — the installed blob is operation 1 (REQ-r12 §2.1)
             ops: 0,
             vouchers_used: Vec::new(),
+            voucher_floor: 0,
         })
     }
 
@@ -502,6 +507,7 @@ impl State {
         e.list(&self.vouchers_used, |e, u| {
             e.fixed(&u.nonce).u32(u.not_after);
         });
+        e.u32(self.voucher_floor);
         e.finish()
     }
 
@@ -587,6 +593,7 @@ impl State {
         let (tpm, ops) = (d.option(anchor)?, d.u64()?);
         let vouchers_used =
             d.list(crate::voucher::MAX_USED, |d| Ok(crate::voucher::Used { nonce: d.fixed()?, not_after: d.u32()? }))?;
+        let voucher_floor = d.u32()?;
         d.finish()?;
         Ok(State {
             enclave_id,
@@ -615,6 +622,7 @@ impl State {
             tpm,
             ops,
             vouchers_used,
+            voucher_floor,
         })
     }
 

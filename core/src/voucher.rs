@@ -14,19 +14,23 @@ use crate::encoding::{Dec, DecodeError, Enc};
 pub const DOMAIN: &str = "tee-signer/voucher/v1";
 /// Length of a voucher's nonce.
 pub const NONCE_LEN: usize = 16;
-/// Longest script a voucher may name (P2WSH and P2TR are 34 bytes, P2PKH 25; nothing standard is longer than 42).
+/// Longest script a voucher may name. No address stands for a longer one (P2WSH and P2TR are 34 bytes, P2PKH 25,
+/// the longest witness program 42); a bare script is not something an owner signs a voucher for.
 pub const MAX_SCRIPT: usize = 42;
 /// Longest encoded voucher: a bound checked before anything is decoded.
 pub const MAX_VOUCHER_BYTES: usize = 192;
 /// Most outputs of one transaction that may carry a voucher. Checked before any voucher is decoded.
 pub const MAX_PER_TX: usize = 4;
-/// Most used vouchers the sealed state remembers. The payment that would add one more is refused by name
-/// (`VOUCHER_LIST_FULL`) and nothing is charged: a state the judge returns always decodes. Each entry is 20 bytes,
-/// so the list adds at most 1,280 bytes to the blob.
-pub const MAX_USED: usize = 64;
-/// A used voucher is forgotten once the chain is this far past its `not_after`: no chain the enclave follows goes
-/// back that far (the header store keeps this many headers, `state::MAX_RECENT`), so the voucher is expired for good.
-pub const FORGET_AFTER: u32 = 2048;
+/// How far past the enclave's best height a voucher's `not_after` may reach: two weeks of blocks. Without the bound
+/// a voucher signed "without expiry" would hold its place in the used list for good, and 256 of them would close
+/// the class until the wallet moved to a new enclave.
+pub const MAX_AHEAD: u32 = 2_016;
+/// Most used vouchers the sealed state remembers: those whose `not_after` has not passed yet. The payment that
+/// would add one more is refused by name (`VOUCHER_LIST_FULL`) and nothing is charged: a state the judge returns
+/// always decodes. An entry is 20 bytes, so the list adds at most 5,120 bytes to a blob bounded at 512 KiB. With
+/// `MAX_AHEAD` this is the class's throughput: at most 256 voucher payments outstanding at a time, each place free
+/// again when its voucher's height has passed.
+pub const MAX_USED: usize = 256;
 
 /// A voucher, as carried next to the output it pays.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,9 +103,4 @@ impl Voucher {
     pub fn verify(&self, pk: &[u8; 65]) -> bool {
         crate::update::verify_p256(pk, &self.digest(), &self.sig)
     }
-}
-
-/// Is a used voucher expired for good at `best`?
-pub fn forgotten(u: &Used, best: u32) -> bool {
-    u.not_after.saturating_add(FORGET_AFTER) < best
 }

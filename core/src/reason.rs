@@ -82,12 +82,18 @@ pub enum Reason {
     /// REQ-r20 §3.2: the voucher's signature does not verify under the mandate's voucher key (the owner key when
     /// the mandate names none).
     VoucherSig,
-    /// REQ-r20 §3.2: the enclave's header chain is past the voucher's `not_after`.
+    /// REQ-r20 §3.2: the enclave's header chain is past the voucher's `not_after`, or was at an earlier signing
+    /// (the sealed floor): a height the chain has passed once does not come back for a voucher, whatever the
+    /// chain view is re-pinned to.
     VoucherExpired,
+    /// REQ-r20 §3.2: the voucher's `not_after` is more than `voucher::MAX_AHEAD` blocks past the enclave's best
+    /// height.
+    VoucherTooFar,
     /// REQ-r20 §3.2: the voucher has paid already (its nonce is in the sealed state), or two outputs of this
     /// transaction carry the same voucher.
     VoucherUsed,
-    /// REQ-r20 §3.2: the sealed list of used vouchers is full (`voucher::MAX_USED`). Heals as their heights pass.
+    /// REQ-r20 §3.2: the sealed list of used vouchers is full (`voucher::MAX_USED`). Heals as their heights pass,
+    /// within `voucher::MAX_AHEAD` blocks at most.
     VoucherListFull,
     /// REQ-r20 §3.4: voucher payments would exceed `destinations.voucher.maxPerWindow`, or the class is off (a
     /// zero cap) and a voucher output is present, whatever its amount.
@@ -256,6 +262,7 @@ impl Reason {
             Reason::VoucherEnclave => "VOUCHER_ENCLAVE",
             Reason::VoucherSig => "VOUCHER_SIG",
             Reason::VoucherExpired => "VOUCHER_EXPIRED",
+            Reason::VoucherTooFar => "VOUCHER_TOO_FAR",
             Reason::VoucherUsed => "VOUCHER_USED",
             Reason::VoucherListFull => "VOUCHER_LIST_FULL",
             Reason::CapVoucherWindow => "CAP_VOUCHER_WINDOW",
