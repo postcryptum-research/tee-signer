@@ -1989,10 +1989,16 @@ fn invalid_state(env: &Env) -> bool {
     env.state.as_ref().is_some_and(|s| s.mandate.validate().is_err())
 }
 
-/// One raw ecall through `rcore_call`, for the replay gate's own vectors (the R11 guards are break-tested there).
-pub fn raw(op_code: u32, input: &[u8]) -> Response {
-    let _g = LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    call(op_code, input)
+/// Raw ecalls through `rcore_call`, for the replay gate's own vectors (the R11 guards are break-tested there). The
+/// lock is held for as long as the returned function lives, so no other test gets between two calls: a nonce and
+/// the proof deposited against it must reach the same session (a test that took the lock per call lost its nonce
+/// to another test's reset — seen in CI on 2026-12-22, diagnosed in the co-author's review of pull request #110).
+pub fn raw_session() -> impl Fn(u32, &[u8]) -> Response {
+    let held = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    move |op_code, input| {
+        let _held = &held;
+        call(op_code, input)
+    }
 }
 
 fn carried_state(op_code: u32, input: &[u8]) -> Option<State> {
