@@ -36,10 +36,11 @@ case_() { # <name> <file> <sed-expr> <text that must be present after the edit>
   sed -i -E "$expr" "$file"
   if ! grep -qF -- "$must" "$file"; then echo "   the edit did not apply (expected: $must)"; git checkout -- core/ enclave/rcore/src/; rc=3; return; fi
   git --no-pager diff --stat core/ enclave/rcore/src/ | tail -1 | sed 's/^/   /'
+  local by="the replay gate"; [ -z "${GATE:-}" ] || by="the tests of the core"
   out=$(${GATE:-gate})
   echo "$out" | head -6 | sed 's/^/   /'
   if ! ran "$out"; then echo "   → the gate did not run after the edit (it does not build?) — a broken case"; [ "$rc" = 1 ] || rc=3
-  elif red "$out"; then echo "   → CAUGHT by ${GATE:+the core's own tests}${GATE:-the replay gate}"
+  elif red "$out"; then echo "   → CAUGHT by $by"
   else echo "   → NOT CAUGHT — a hollow oracle"; rc=1; fi
   git checkout -- core/ enclave/rcore/src/
 }
@@ -238,7 +239,7 @@ case_core "R20 return: two returns on one coin accepted" \
 case_core "R20 return: a coin on the change branch reaches the next check (another refusal, or none)" \
   core/src/classify.rs 's/if change_coin\.get\(input\)\.copied\(\)\.unwrap_or\(false\) \{/if false {/' 'if false {'
 case_core "R20 return: the count of coins offered as returnable unbounded" \
-  core/src/classify.rs 's/\.count\(\) > crate::ret::RETURN_MAX_COINS \{/.count() > usize::MAX {/' '.count() > usize::MAX {'
+  core/src/classify.rs 's/\.count\(\) > crate::ret::RETURN_MAX_COINS \{/.count() > crate::ret::RETURN_MAX_COINS.saturating_mul(1000) {/' 'RETURN_MAX_COINS.saturating_mul(1000) {'
 case_core "R20 voucher: the count of voucher outputs unbounded" \
   core/src/classify.rs 's/if returns_on \&\& vouchers > crate::voucher::MAX_PER_TX \{/if false {/' 'if false {'
 case_core "R20: an unknown destination no longer refused under version 2" \
