@@ -9,9 +9,12 @@ question held for the owner. Verified firsthand at `r20-impl` `ef64c72` (`classi
 
 §10 binds a `return` to the script `S` that funded the coin but says nothing about who holds `S`'s key. The enclave
 cannot tell a customer's key from a key that sits on the server (BTCPay's stock hot wallet, whose seed is in
-NBXplorer's database; a second hot wallet; a Lightning swap-out) — both are a foreign script. So the untrusted host
-can move a server-sourced coin in, mark it a `return`, and route it back out to the server-held address **within the
-`return` caps, bypassing the mandate**: the old `unlisted` allowance re-emerging for server-sourced coins. This is the
+NBXplorer's database; a second hot wallet; a Lightning swap-out) — both are a foreign script. The loss is not a coin
+the host moves in and out that was its own all along — that is no loss — but the **merchant's own money that entered
+the signer wallet from a wallet whose key sits on the server** (step 2 of the addendum). `S` is then a server-held
+script, so the untrusted host can mark that coin a `return` and route it back out to the server-held address **within
+the `return` caps, bypassing the mandate**: the old `unlisted` allowance re-emerging for coins whose paying key is on
+the server. This is the
 "policy is the attack surface" completeness class — an input that satisfies the policy yet moves value out. It is
 bounded (`return.maxPerTx` per coin, `return.maxPerWindow` per window, one return per coin), so a **capped
 mandate-bypass** against the host-adversary model, not an unbounded drain. The code at the review ref did what §10
@@ -33,7 +36,9 @@ said; the defect was in the design, and it was found and surfaced, not deferred.
   payer without the return field → `DEST_UNKNOWN`.
 
 This is a correct, enforceable mitigation: it gives the owner one place (change-branch addresses, which `owner-cli
-address` derives) to hold his own money where no return reaches it.
+address` derives with `--branch 1` — now the default on `r20-impl` per `74389b4`, where it was previously branch 0, so
+an owner who ran the bare command before this change got a receive address) to hold his own money where no return
+reaches it.
 
 ## 3. The three questions
 
@@ -44,8 +49,10 @@ address` derives) to hold his own money where no return reaches it.
 2. **The default posture is the owner's call — HELD.** The residual the amendment does not close — a server-held key
    paying a *receive* address stays returnable within the caps — is a host-exploitable mandate-bypass. My audit
    recommendation is that `return` default to **off** in `policy-build` (owner opts in), because a new feature must
-   not, by default, let a compromised host move value without the mandate, even capped; and the mechanism already
-   leans this way (the mandate's `ret` `ClassCaps` default is `{0,0}` and a zero cap now refuses by presence — §4).
+   not, by default, let a compromised host move value without the mandate, even capped. (There is no standing `{0,0}`
+   default to lean on: `MANDATE_VERSION` is 1, `policy-build` writes v1 only, and the `ret` `ClassCaps` are a v2 concept
+   a validated mandate does not carry yet — so the owner's answer *sets* the first default, it does not change one. The
+   clean way to express default-off is a zero `return` cap, which §4 shows now refuses by its presence.)
    This is the same posture class as the voucher-only-vs-`unlisted` opt-in; the return residual is effectively an
    unlisted allowance for server-sourced coins. **Escalated to the owner; the `policy-build` default is correctly left
    untouched until his word.** This RESP does not assert a Q2 resolution.
