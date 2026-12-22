@@ -5,6 +5,7 @@
 # core/ is clean at the end. Nothing is committed; nothing here ever reaches main.
 #   fuzz/injected-defects.sh            run every case
 #   ONLY='R17' fuzz/injected-defects.sh run the cases whose name matches the regex (a round's own cases)
+#   SHARD=2/8 fuzz/injected-defects.sh  run every eighth case from the third (CI: .github/workflows/injected-defects.yml)
 # The auditor re-runs this in a decorrelated clone (RESP-r10 C7). Cases are phase 1 (decoders); phase 2
 # adds the Σ-overflow guard (F7) and the C-R9-C freshness gate (F10); R12 adds the override bindings.
 set -uo pipefail
@@ -29,9 +30,15 @@ gate_core() {
     | grep -E 'test result|panicked|left:|right:' | sed 's/^thread.*panicked at //' | sort -u)
 }
 case_core() { GATE=gate_core case_ "$@"; }
+# SHARD=i/n runs every n-th case starting at the i-th (0-based), counted over ALL cases in file order — for the CI
+# workflow, which runs the shards side by side; every case is in exactly one shard whatever its name.
+idx=0; ran_cases=0
 case_() { # <name> <file> <sed-expr> <text that must be present after the edit>
   local name=$1 file=$2 expr=$3 must=$4 out
+  local mine=$idx; idx=$((idx + 1))
+  if [ -n "${SHARD:-}" ] && [ $((mine % ${SHARD#*/})) != "${SHARD%/*}" ]; then return; fi
   if [ -n "${ONLY:-}" ] && ! [[ $name =~ $ONLY ]]; then return; fi
+  ran_cases=$((ran_cases + 1))
   echo "== $name"
   sed -i -E "$expr" "$file"
   if ! grep -qF -- "$must" "$file"; then echo "   the edit did not apply (expected: $must)"; git checkout -- core/ enclave/rcore/src/; rc=3; return; fi
@@ -49,6 +56,9 @@ if [ -z "${SKIP_BASELINE:-}" ]; then
   echo "== baseline: the replay gate on the untouched tree"
   base=$(gate); echo "$base" | head -6 | sed 's/^/   /'
   if red "$base" || ! echo "$base" | grep -q 'test result: ok'; then echo "   the gate is not green before any edit; no verdict would mean anything"; exit 4; fi
+  echo "== baseline: the core's own tests of the version 2 classes on the untouched tree"
+  base=$(gate_core); echo "$base" | head -6 | sed 's/^/   /'
+  if red "$base" || ! echo "$base" | grep -q 'test result: ok'; then echo "   the core's tests are not green before any edit; no verdict would mean anything"; exit 4; fi
 fi
 
 case_ "C-R10-2: Mandate::decode without finish() (trailing bytes accepted)" \
@@ -250,5 +260,7 @@ case_core "R20 return: the window cap dropped" \
   core/src/judge.rs 's/if ret_present \&\& !matches!\(ret_caps, Some\(c\) if c\.max_per_window > 0 \&\& w_ret <= c\.max_per_window\) \{/if false {/' 'if false {'
 
 echo "== core/ and enclave/rcore/src/ restored: $([ -z "$(git status --porcelain core/ enclave/rcore/src/)" ] && echo clean || echo 'DIRTY — check git status')"
-[ "$rc" = 0 ] && echo "== every injected defect was caught" || echo "== rc=$rc (1 = a defect was NOT caught; 3 = an edit did not apply)"
+echo "== $ran_cases of $idx cases run${SHARD:+ (shard $SHARD)}${ONLY:+ (ONLY=$ONLY)}"
+[ "$ran_cases" -gt 0 ] || { echo "== no case ran: nothing was proven"; exit 5; }
+[ "$rc" = 0 ] && echo "== every injected defect was caught" || echo "== rc=$rc (1 = a defect was NOT caught; 3 = an edit did not apply, or the gate did not run after it)"
 exit "$rc"
