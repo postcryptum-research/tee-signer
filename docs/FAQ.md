@@ -467,6 +467,71 @@ touch the enclave (the sidecar keeps running, no `arm` is needed); restarting th
 A payout is never signed twice: when the node refuses the broadcast, the signed transaction is
 kept and rebroadcast; the enclave is not asked again.
 
+### How do I pay an address that is not on my list — a refund, a new supplier — without an "any address" budget?
+
+*Version 2 mandates (REQ-r20). In the source from the R20 change; the deployed build of 2026-12-15 knows version 1
+only, so nothing here applies to it yet.*
+
+A version 2 mandate has no `unlisted` budget. An address you did not list is paid in one of two ways
+([`POLICY.md`](POLICY.md), "`destinations`, version 2"):
+
+- **A return.** A coin a customer paid goes back to the address it was paid from. Turn it on with
+  `"return": { "maxPerTx": …, "maxPerWindow": … }` in the mandate. No signature of yours per refund; the caps are what
+  a compromised server could send back in a window.
+- **A voucher.** Your signature on one payment: one address, a maximum amount, a last block height. The class is on
+  with `"voucher": { "maxPerWindow": … }`.
+
+Neither is on unless you write it; `owner-cli policy-build`, `policy-show` and `policy-sign` print what each class
+gives away before you sign the mandate.
+
+**Signing a voucher** (on your machine; no connection to the server is made):
+
+```bash
+owner-cli voucher --wallet wallet.json --key piv:9a \
+    --to tb1q… --max-amount 250000 --not-after 340000
+```
+
+`wallet.json` is your wallet record (it names the enclave the voucher is for). `--not-after` is a block height: the
+enclave refuses the voucher after it, and refuses one that reaches more than 2 016 blocks (about two weeks) above its
+chain tip. You enter the PIN and touch the key as for any owner signature. The command prints `voucher hex: …`; that
+line is what pays. It is not a secret — it pays only the address in it — and the enclave pays it once.
+
+**Paying with it, and returning a coin, from your machine:**
+
+```bash
+owner-cli psbt-build --wallet wallet.json --utxo <txid>:<vout> --index <n> \
+    --to tb1q… --amount 200000 --fee 500 --voucher <the hex>
+owner-cli psbt-build --wallet wallet.json --utxo <txid>:<vout> --index <n> \
+    --to <the address that paid> --amount 200000 --fee 500 --return-to-payer
+```
+
+then `owner-cli sign`, `finalize` and `broadcast` as for any payment. With `--return-to-payer` the tool fetches the
+transactions that funded the customer's payment from the block explorer and attaches them; the enclave hashes them
+itself and trusts none of it. The tool refuses here, in words, what the enclave would refuse: a payment that came
+from several addresses (that refund needs a voucher), a coin on the change branch, an amount above the voucher.
+
+**What the BTCPay plugin does today:** it does not yet attach return marks or vouchers to the payouts it builds.
+Under a version 2 mandate its automated payouts to an address off your list are refused with `DEST_UNKNOWN`; sweeps to
+trusted destinations work as before.
+
+**Three things to know.**
+
+1. *Keep your own money on the change branch.* A return goes to whoever can spend the paying address. If you top the
+   wallet up from another wallet whose key is on the server, and send to a **receive** address, root on the server
+   can "return" that coin to the other wallet, within the return caps. `owner-cli address --wallet wallet.json`
+   prints a change address by default; a coin there is never returned. BTCPay's own *Receive* page hands out
+   receive-branch addresses, like invoices.
+2. *"Used" means the enclave signed, not that the payment confirmed.* If the server reports a failure after a
+   voucher payment was signed, look for the transaction (the receipt and `owner-cli monitor` name its txid) before
+   you sign a second voucher for the same payment: both would pay.
+3. *At most 256 vouchers can be paid and unexpired at once* (`VOUCHER_LIST_FULL` after that). Short lifetimes keep
+   the list short.
+
+`owner-cli monitor` reports every new return and every new voucher payment with its txid, and the totals of both.
+
+**Upgrade order:** move to an `owner-cli` of the R20 change before the enclave is upgraded — the newer tool reads
+the receipts of both builds, the older one does not read the newer receipts.
+
 ### Why does a mandate change wait a day? Which changes apply at once?
 
 A **tightening** — every field moving in the restrictive direction (lower caps, a shorter

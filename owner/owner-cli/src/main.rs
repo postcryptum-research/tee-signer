@@ -5435,7 +5435,7 @@ mod payouts_r20_tests {
         assert!(e.contains("needs a voucher"), "{e}");
         let e = psbt::mark_return(&mut q, &paying, &[g1.clone(), g0.clone()], &payer).unwrap_err().to_string();
         assert!(e.contains("does not have the txid"), "{e}");
-        let e = psbt::mark_return(&mut q, &paying, &[g0.clone()], &payer).unwrap_err().to_string();
+        let e = psbt::mark_return(&mut q, &paying, std::slice::from_ref(&g0), &payer).unwrap_err().to_string();
         assert!(e.contains("1 funding transactions for 2 inputs"), "{e}");
         assert!(q.inputs[0].proprietary.is_empty() && q.outputs[0].proprietary.is_empty(), "a refusal marks nothing");
 

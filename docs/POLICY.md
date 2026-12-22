@@ -11,7 +11,9 @@ heights are block heights; there are no wall-clock fields.
 > the policy, then look for the input that satisfies it and still drains funds) and says where this format stands on
 > it. The plain consequence for version 1: `destinations.unlisted` above zero means a compromised server can take that
 > much per window, to any address, with no fault in the signer. Set it to `0` unless you accept exactly that
-> (issue #94; the replacement is designed in REQ-r20 and not yet written).
+> (issue #94). A **version 2** mandate has no such class: it pays an address you did not list only as a `return` of a
+> received coin to the address that paid it, or by a `voucher` you signed (REQ-r20, "`destinations`, version 2" below).
+> Version 2 is in the source from the R20 change; **the deployed build (2026-12-15) knows version 1 only.**
 
 ## 1. The one rule: the file is intent, the sealed state is law
 
@@ -107,6 +109,69 @@ caps **and** toward `limits.window.maxOutflow`.
 outputs in one transaction; `maxPerWindow` their sum over the window. Set both to `0` to refuse
 unlisted destinations entirely (a sweep-only wallet).
 
+#### `destinations`, version 2: `return` and `voucher` (REQ-r20; in the source, not in the deployed build)
+
+```json
+"version": 2,
+"destinations": {
+  "trusted": [ … ],
+  "return":  { "maxPerTx": 300000, "maxPerWindow": 600000 },
+  "voucher": { "maxPerWindow": 900000 }
+}
+```
+
+A version 2 mandate has no `unlisted` (writing a non-zero one is an error). An output is judged in a fixed order: own,
+trusted, `return`, `voucher`; anything else is refused with `DEST_UNKNOWN`. Both objects are optional and **absent
+means off**: nothing pays an unknown address unless you wrote the class in. `limits.maxFeePerWindow` is required.
+
+**`return`: a received coin may go back to the address that paid it.** The server marks an output as the return of one
+of the transaction's inputs and attaches the transactions that funded the payment. The enclave checks, by hashing
+every transaction down from the coin it is asked to spend, that:
+
+- the coin is the wallet's, on the **receive branch** (`0`). A coin on the change branch (`1`) is never returned
+  (`RETURN_CHANGE_COIN`);
+- the transaction that paid it has 1 to 8 inputs, and **every** one of them was spent from the same script — the
+  payer (`RETURN_SEVERAL_PAYERS`, `RETURN_FUNDING`, `RETURN_GRANDPARENT`);
+- the output pays that script (`RETURN_SCRIPT`) and no more than the coin (`RETURN_ABOVE_COIN`); one return per coin
+  (`RETURN_TWICE`), at most 4 returned coins in a transaction (`RETURN_TOO_MANY`).
+
+`maxPerTx` and `maxPerWindow` bound what a compromised server can send back (`CAP_RETURN_TX`, `CAP_RETURN_WINDOW`);
+zero or absent turns the class off. What the rule gives and what it does not:
+
+- A return goes to **whoever can spend the paying address**, not to a person. A customer who paid from an exchange
+  gets the coin back at the exchange's address. That is why `return` is a setting you turn on, and why refunds to a
+  new address need a voucher.
+- The rule cannot tell your own money from a customer's. If you move coins in from a wallet whose key is on the
+  server, to a **receive** address, root can "return" them to that key, within the caps. Keep your own money on the
+  change branch: `owner-cli address` prints a change address by default, and BTCPay's own *Receive* page hands out
+  receive-branch addresses (as do invoices; `BTCPayWallet.ReserveAddressAsync`, `DerivationFeature.Deposit`).
+- A coin is spent once, so a rolled-back state cannot return it twice; `return` needs no counter.
+- The enclave does not know whether the paying transaction is mined. A spend of a coin that never confirms is
+  worthless — the property every own input already rests on.
+
+**`voucher`: your signature on one payment.** A voucher names the enclave, one script, a maximum amount and a last
+block height, carries a random number, and is signed by the owner key under its own domain tag
+(`tee-signer/voucher/v1`; it can never pass as a mandate or any other owner message). `owner-cli voucher` writes one;
+the server attaches it to the output it pays. The enclave refuses a voucher for another enclave
+(`VOUCHER_ENCLAVE`), another script (`VOUCHER_SCRIPT`), a larger amount (`VOUCHER_AMOUNT`), a bad signature
+(`VOUCHER_SIG`), past its height (`VOUCHER_EXPIRED`), reaching more than 2 016 blocks above the enclave's chain tip
+(`VOUCHER_TOO_FAR`), or already paid (`VOUCHER_USED`); at most 4 voucher outputs in a transaction
+(`VOUCHER_TOO_MANY`). `voucher.maxPerWindow` bounds the sum vouchers release in a window (`CAP_VOUCHER_WINDOW`); zero
+or absent turns the class off.
+
+- **Once.** The enclave seals the number of every voucher it paid until the voucher expires, at most 256 at a time
+  (`VOUCHER_LIST_FULL` beyond that: wait for some to expire, or sign shorter-lived ones). An expired number leaves
+  the list and a floor rises past its height, so a voucher that left the list cannot pay again whatever the server
+  shows the enclave as the chain.
+- **"Used" means signed, not confirmed.** The enclave records a voucher when it signs the payment. A server can hold
+  the transaction back and report a failure. Look for the transaction (the receipt names its txid) before you sign a
+  second voucher for the same payment: both would pay. A signed payment that is stuck is moved by spending its
+  change output with a higher fee, not by a new voucher.
+- A voucher replayed under a state rollback pays the same address you approved again; the designs that keep the
+  state fresh (the owner's arming, the TPM counter and chain) cover the list like every other counter in the state.
+
+Every class counts toward `limits.maxPerTx` and `limits.window.maxOutflow`.
+
 **The fee is inside the net outflow (auditor R5, load-bearing).** Net outflow = Σ own inputs −
 Σ own outputs = Σ non-own outputs **+ fee**. Every class — trusted included — counts toward
 `limits.window.maxOutflow`. So the amount an attacker can burn in fees per window is bounded by
@@ -197,6 +262,9 @@ to be provably in the restrictive direction.
 |---|---|
 | `destinations.trusted` | an entry's `maxPerTx` / `maxPerWindow` lowered; **the set of entries unchanged: none added, none removed, every label with the identical address/descriptor** (R17: a removal or a narrower descriptor moves addresses into `unlisted`, under other caps and with their usage counted from zero, so it waits the timelock; to stop a destination at once, lower its two caps) |
 | `destinations.unlisted.*` | lowered |
+| `version` | unchanged. A move between version 1 and version 2, in either direction, changes which classes exist and waits the timelock |
+| `destinations.return.*`, `destinations.voucher.maxPerWindow` (version 2) | lowered (to zero: the class is off at once) |
+| the voucher key (version 2; `owner-cli` writes none, the owner key signs) | unchanged, or removed; a key added or replaced is a loosening |
 | `limits.maxPerTx`, `window.maxOutflow`, `maxFeeAbs`, `maxFeeRate`, `maxInputs`, `maxOutputs`, `ownIndexGap`, `maxReorg` | lowered |
 | `limits.maxFeePerWindow` | lowered, or absent → present |
 | `limits.window.blocks` | raised (a longer window with the same budget is tighter) |
@@ -219,7 +287,12 @@ Nonce, owner rotation and recovery: `DESIGN.md §6–7`.
 `INPUT_FOREIGN_FORBIDDEN`, `INPUT_SCRIPT_TYPE`, `OUTPUT_SCRIPT_TYPE`, `CHANGE_INDEX_BEYOND_GAP`,
 `SIGHASH`, `TX_VERSION`, `RBF_FORBIDDEN`, `OPRETURN_FORBIDDEN`, `CAP_TX`, `CAP_WINDOW`,
 `CAP_UNLISTED_TX`, `CAP_UNLISTED_WINDOW`, `CAP_TRUSTED_TX(label)`, `CAP_TRUSTED_WINDOW(label)`,
-`TRUSTED_USAGE_FULL`,
+`TRUSTED_USAGE_FULL`, and from R20 (version 2 mandates) `DEST_UNKNOWN` (an output that is not own, not trusted, not a
+return and not a voucher payment), `RETURN_GRANDPARENT`, `RETURN_SEVERAL_PAYERS`, `RETURN_FUNDING`, `RETURN_TOO_MANY`,
+`RETURN_SCRIPT`, `RETURN_ABOVE_COIN`, `RETURN_TWICE`, `RETURN_CHANGE_COIN`, `CAP_RETURN_TX`, `CAP_RETURN_WINDOW`,
+`VOUCHER_TOO_MANY`, `VOUCHER_PARSE`, `VOUCHER_SCRIPT`, `VOUCHER_AMOUNT`, `VOUCHER_ENCLAVE`, `VOUCHER_SIG`,
+`VOUCHER_EXPIRED`, `VOUCHER_TOO_FAR`, `VOUCHER_USED`, `VOUCHER_LIST_FULL`, `CAP_VOUCHER_WINDOW` (each explained under
+"`destinations`, version 2" above),
 `FEE_ABS`, `FEE_RATE`, `TOO_MANY_INPUTS`, `TOO_MANY_OUTPUTS`, `OVERFLOW`, `MANDATE_EXPIRED`,
 `FROZEN`, `CHAIN_STALE`, `CHAIN_REORG`, `FRESHNESS_MISSING`, `FRESHNESS_SIG`, `FRESHNESS_TIP`,
 `FRESHNESS_SEQ_BEHIND` (rollback suspected — needs owner re-arm), `POLICY_SIG`, `POLICY_NONCE`, `POLICY_NETWORK`,
