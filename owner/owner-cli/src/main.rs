@@ -746,6 +746,22 @@ fn hash_of(s: &str) -> Result<[u8; 32]> {
     Ok(<[u8; 32]>::try_from(v.as_slice()).unwrap())
 }
 
+/// What `address` says on stderr about the branch asked for: nothing for the change branch, a warning for the
+/// receive branch (a coin there can be returned to the script that paid it, within the mandate's return caps).
+fn address_branch_note(branch: u32) -> Option<&'static str> {
+    match branch {
+        1 => None,
+        0 => Some(
+            "!! receive branch: a coin paid to this address can go back to the address that paid it, within the \
+             mandate's return caps. For your own money use the change branch (--branch 1, the default): if the wallet \
+             you pay from has its key on the server, root could take such a coin back as a \"return\".",
+        ),
+        _ => Some(
+            "!! the signer treats only branches 0 and 1 as the wallet's own: it will not spend a coin on this branch.",
+        ),
+    }
+}
+
 /// `wpkh([fp/84h/1h/0h]tpub.../<0;1>/*)` or `wpkh(tpub.../0/*)` → (xpub bytes, branches)
 fn parse_descriptor(d: &str) -> Result<([u8; 78], Vec<u32>)> {
     let inner = d
@@ -2502,11 +2518,14 @@ enum Cmd {
         #[arg(long)]
         print_mnemonic: bool,
     },
-    /// Derive a receive or change address of the wallet (for funding and for trusted lists).
+    /// Derive an address of the wallet. The default is the change branch (1): the place for your own money. A coin
+    /// there never goes back to its payer, so money you move in from a wallet whose key is on the server cannot be
+    /// "returned" to that key (REQ-r20). Branch 0 is the receive branch, where customers pay and refunds work.
     Address {
         #[arg(long)]
         wallet: PathBuf,
-        #[arg(long, default_value_t = 0)]
+        /// 1 = change branch (your own money; the default), 0 = receive branch (customers' payments)
+        #[arg(long, default_value_t = 1)]
         branch: u32,
         #[arg(long, default_value_t = 0)]
         index: u32,
@@ -3525,6 +3544,9 @@ fn main() -> Result<()> {
         Cmd::Address { wallet, branch, index } => {
             let w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(wallet)?)?;
             println!("{}", psbt::address(&w.xpub, network_of(&w.network)?, *branch, *index)?);
+            if let Some(note) = address_branch_note(*branch) {
+                eprintln!("{note}");
+            }
         }
         Cmd::PsbtBuild { wallet, esplora, prev_tx_hex, utxo, branch, index, to, amount, fee, change_index } => {
             let w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(wallet)?)?;
@@ -4911,5 +4933,25 @@ mod reaudit_r13 {
         let diffs = reconcile_policy(&mut w, &v);
         assert!(diffs.iter().any(|d| d.contains("SUBSTITUTED recovery key")), "{diffs:?}");
         assert!(w.policy.is_none(), "not adopted as a first observation");
+    }
+}
+
+#[cfg(test)]
+mod address_branch_tests {
+    //! REQ-r20 addendum (2026-12-22): the address command hands out the change branch unless asked otherwise, and
+    //! says what the receive branch means for the owner's own money.
+    use super::*;
+
+    #[test]
+    fn the_default_is_the_change_branch_and_the_receive_branch_is_warned_about() {
+        let cli = Cli::try_parse_from(["owner-cli", "address", "--wallet", "w.json"]).unwrap();
+        let Cmd::Address { branch, index, .. } = cli.cmd else { panic!("not the address command") };
+        assert_eq!((branch, index), (1, 0));
+        let cli = Cli::try_parse_from(["owner-cli", "address", "--wallet", "w.json", "--branch", "0"]).unwrap();
+        let Cmd::Address { branch, .. } = cli.cmd else { panic!("not the address command") };
+        assert_eq!(branch, 0);
+        assert_eq!(address_branch_note(1), None);
+        assert!(address_branch_note(0).unwrap().contains("--branch 1"));
+        assert!(address_branch_note(2).unwrap().contains("will not spend"));
     }
 }
