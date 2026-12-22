@@ -89,6 +89,33 @@ struct Verified {
     net_outflow: u64,
     /// REQ-r12: the operation count the signing was judged from (the receipt is the signed channel for it).
     ops: u64,
+    /// REQ-r20: what this signing paid as returns and by voucher (zero in a receipt from before version 3).
+    ret: u64,
+    voucher: u64,
+}
+
+/// REQ-r20: one line per class, for the report, of what the verified receipts say left as returns and by voucher.
+/// A return pays whoever holds the payer's key, so returns the owner did not expect are what to look for here.
+fn class_notes(receipts: &[Verified]) -> Vec<String> {
+    let mut out = Vec::new();
+    let sum = |f: fn(&Verified) -> u64| -> (usize, u64) {
+        let paid: Vec<u64> = receipts.iter().map(f).filter(|v| *v > 0).collect();
+        (paid.len(), paid.iter().fold(0u64, |a, v| a.saturating_add(*v)))
+    };
+    let (n, total) = sum(|r| r.ret);
+    if n > 0 {
+        let seqs: Vec<String> = receipts.iter().filter(|r| r.ret > 0).map(|r| r.seq.to_string()).collect();
+        out.push(format!(
+            "returns: {total} sat in {n} signing(s) (seq {}) went back to the addresses that paid — if you did not \
+             expect refunds, look at these: a return pays whoever holds the payer's key",
+            seqs.join(", ")
+        ));
+    }
+    let (n, total) = sum(|r| r.voucher);
+    if n > 0 {
+        out.push(format!("vouchers: {total} sat in {n} signing(s) paid to addresses you signed vouchers for"));
+    }
+    out
 }
 
 fn now() -> u64 {
@@ -237,6 +264,8 @@ fn verify_receipt_lines(
             txid,
             net_outflow: r.net_outflow,
             ops: r.ops,
+            ret: r.ret,
+            voucher: r.voucher,
         });
     }
     Ok(out)
@@ -941,6 +970,7 @@ pub fn pass(sd: &Signerd, cfg: &Cfg) -> Result<i32> {
         }
     }
     save_state(&ack_path, &acked, &mut warn, &mut codes, &mut notes);
+    notes.extend(class_notes(&receipts));
     let receipted: HashMap<&str, &Verified> = receipts.iter().map(|r| (r.txid.as_str(), r)).collect();
     for (txid, confirmed, height, net) in &chain.spends {
         match receipted.get(txid.as_str()) {
@@ -1275,6 +1305,25 @@ mod tests {
         let (mut codes, mut notes) = (Vec::new(), Vec::new());
         verify_receipt_lines(&serde_json::json!([line]), &pk, &eid, &mut codes, &mut notes).unwrap();
         assert_eq!(codes, vec!["RECEIPT_SIG".to_string()]);
+    }
+
+    /// REQ-r20: the report says what left as returns and by voucher, and says nothing when nothing did.
+    #[test]
+    fn the_report_names_returns_and_vouchers() {
+        let v = |seq: u64, ret: u64, voucher: u64| Verified {
+            session_id: "s".into(),
+            seq,
+            txid: format!("{seq:064x}"),
+            net_outflow: 1,
+            ops: seq,
+            ret,
+            voucher,
+        };
+        assert!(class_notes(&[v(1, 0, 0), v(2, 0, 0)]).is_empty());
+        let notes = class_notes(&[v(1, 0, 0), v(2, 700, 0), v(3, 300, 0), v(4, 0, 5_000)]);
+        assert_eq!(notes.len(), 2);
+        assert!(notes[0].starts_with("returns: 1000 sat in 2 signing(s) (seq 2, 3)"), "{}", notes[0]);
+        assert!(notes[1].starts_with("vouchers: 5000 sat in 1 signing(s)"), "{}", notes[1]);
     }
 
     #[test]
