@@ -16,7 +16,8 @@ use crate::update::{parse_p256_pubkey, Message};
 /// its own version only — sealing is bound to the measurement, so no other build's state can reach `decode`, and a
 /// migration path would be unreachable trusted code. The number still increments with every change of the encoding.
 /// Spent numbers: 1 (before REQ-r9), 2 (REQ-r9, the TPM anchor), 3 (REQ-r12, the operation count), 5 (REQ-r15, the
-/// ring of buckets). 6 is REQ-r20: the window counts returns and voucher payments.
+/// ring of buckets). 6 is REQ-r20: the window counts returns and voucher payments, and the state remembers the
+/// vouchers that have paid.
 pub const STATE_VERSION_WINDOW: u16 = 6;
 /// REQ-r12 §2.8: the domain of the policy digest the attended override is bound to.
 pub const POLICY_DIGEST_DOMAIN: &str = "tee-signer/policy-digest/v1";
@@ -316,6 +317,9 @@ pub struct State {
     /// owner's `ops_seen`; an enclave that remembers fewer operations than the owner saw has been rolled
     /// back (`ARM_OPS_BEHIND`), whether or not a signing happened in between.
     pub ops: u64,
+    /// REQ-r20 §3.2: the vouchers that have paid, in the order they paid; at most `voucher::MAX_USED`. One that
+    /// is expired for good (`voucher::forgotten`) is dropped at the next judged payment.
+    pub vouchers_used: Vec<crate::voucher::Used>,
 }
 
 /// REQ-r12 §2.8: the policy digest from its parts — the one function both the enclave (`State::policy_digest`)
@@ -379,6 +383,7 @@ impl State {
             tpm: None,
             // 0 here: the shell's INSTALL seal advances it to 1 — the installed blob is operation 1 (REQ-r12 §2.1)
             ops: 0,
+            vouchers_used: Vec::new(),
         })
     }
 
@@ -494,6 +499,9 @@ impl State {
             });
         });
         e.u64(self.ops);
+        e.list(&self.vouchers_used, |e, u| {
+            e.fixed(&u.nonce).u32(u.not_after);
+        });
         e.finish()
     }
 
@@ -577,6 +585,8 @@ impl State {
             })
         };
         let (tpm, ops) = (d.option(anchor)?, d.u64()?);
+        let vouchers_used =
+            d.list(crate::voucher::MAX_USED, |d| Ok(crate::voucher::Used { nonce: d.fixed()?, not_after: d.u32()? }))?;
         d.finish()?;
         Ok(State {
             enclave_id,
@@ -604,6 +614,7 @@ impl State {
             seq,
             tpm,
             ops,
+            vouchers_used,
         })
     }
 

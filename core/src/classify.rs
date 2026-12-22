@@ -71,6 +71,14 @@ pub enum OutputClass {
         /// Amount.
         amount: u64,
     },
+    /// REQ-r20 §3.2: an output that carries a voucher naming its script and covering its amount. Whether the
+    /// voucher is the owner's, for this enclave, in time and unused is the judge's to decide: it holds the state.
+    Voucher {
+        /// Amount.
+        amount: u64,
+        /// The voucher, decoded.
+        voucher: alloc::boxed::Box<crate::voucher::Voucher>,
+    },
     /// A zero-value OP_RETURN tolerated by the mandate.
     OpReturn,
 }
@@ -185,6 +193,8 @@ pub const PSBT_PREFIX: &[u8] = b"tee-signer";
 pub const PSBT_IN_FUNDING_TX: u8 = 0x01;
 /// Per output: "this output returns the coin of input `k`". No key data. Value: `k`, four bytes little-endian.
 pub const PSBT_OUT_RETURN_OF: u8 = 0x02;
+/// Per output: "this output is paid by this voucher". No key data. Value: the voucher, `voucher::Voucher::encode`.
+pub const PSBT_OUT_VOUCHER: u8 = 0x03;
 /// The wallet's change branch (`…/1/*`). A coin on it is never returnable (REQ-r20 addendum, 2026-12-22).
 pub const CHANGE_BRANCH: u32 = 1;
 
@@ -221,15 +231,33 @@ fn funding_script(prev: &Transaction, fields: &Proprietary) -> Result<bitcoin::S
     })
 }
 
-/// The input an output marked as a return names.
-fn return_hint(fields: &Proprietary) -> Result<usize, Refusal> {
+/// What the one proprietary field of an output says.
+enum OutputMark {
+    /// "Returns the coin of this input."
+    ReturnOf(usize),
+    /// "Paid by this voucher."
+    Voucher(alloc::boxed::Box<crate::voucher::Voucher>),
+}
+
+/// The one proprietary field an output may carry: exactly one, of a known kind, with no key data.
+fn output_mark(fields: &Proprietary) -> Result<OutputMark, Refusal> {
     let mut it = fields.iter();
     let (Some((key, value)), None) = (it.next(), it.next()) else { return Err(Reason::UnknownField.into()) };
-    if key.prefix != PSBT_PREFIX || key.subtype != PSBT_OUT_RETURN_OF || !key.key.is_empty() {
+    if key.prefix != PSBT_PREFIX || !key.key.is_empty() {
         return Err(Reason::UnknownField.into());
     }
-    let bytes: [u8; 4] = value.as_slice().try_into().map_err(|_| Refusal::one(Reason::ReturnScript))?;
-    usize::try_from(u32::from_le_bytes(bytes)).map_err(|_| Refusal::one(Reason::ReturnScript))
+    match key.subtype {
+        PSBT_OUT_RETURN_OF => {
+            let bytes: [u8; 4] = value.as_slice().try_into().map_err(|_| Refusal::one(Reason::ReturnScript))?;
+            let k = usize::try_from(u32::from_le_bytes(bytes)).map_err(|_| Refusal::one(Reason::ReturnScript))?;
+            Ok(OutputMark::ReturnOf(k))
+        }
+        PSBT_OUT_VOUCHER => {
+            let v = crate::voucher::Voucher::decode(value).map_err(|_| Refusal::one(Reason::VoucherParse))?;
+            Ok(OutputMark::Voucher(alloc::boxed::Box::new(v)))
+        }
+        _ => Err(Reason::UnknownField.into()),
+    }
 }
 
 fn classify_inner<C: bitcoin::secp256k1::Verification>(
@@ -286,6 +314,15 @@ fn classify_inner<C: bitcoin::secp256k1::Verification>(
     // the count of coins offered as returnable is bounded before any funding transaction is decoded
     if psbt.inputs.iter().filter(|p| !p.proprietary.is_empty()).count() > crate::ret::RETURN_MAX_COINS {
         return Err(if returns_on { Reason::ReturnTooMany } else { Reason::UnknownField }.into());
+    }
+    // the count of outputs that carry a voucher is bounded before any voucher is decoded
+    let vouchers = psbt
+        .outputs
+        .iter()
+        .filter(|p| p.proprietary.keys().any(|k| k.prefix == PSBT_PREFIX && k.subtype == PSBT_OUT_VOUCHER))
+        .count();
+    if returns_on && vouchers > crate::voucher::MAX_PER_TX {
+        return Err(Reason::VoucherTooMany.into());
     }
     // per input: the one script that funded its coin, if the host offered the coin as returnable and it is
     let mut returnable: Vec<Option<bitcoin::ScriptBuf>> = alloc::vec![None; tx.input.len()];
@@ -392,6 +429,7 @@ fn classify_inner<C: bitcoin::secp256k1::Verification>(
     // such output), so the loop leaves them `Unlisted` and remembers which they are
     let mut pending: Vec<usize> = Vec::new();
     let mut return_of: Vec<Option<usize>> = alloc::vec![None; tx.output.len()];
+    let mut voucher_of: Vec<Option<alloc::boxed::Box<crate::voucher::Voucher>>> = alloc::vec![None; tx.output.len()];
     for (i, txout) in tx.output.iter().enumerate() {
         let pout = &psbt.outputs[i];
         if !pout.unknown.is_empty() {
@@ -402,7 +440,10 @@ fn classify_inner<C: bitcoin::secp256k1::Verification>(
             if !returns_on {
                 return Err(Reason::UnknownField.into());
             }
-            return_of[i] = Some(return_hint(&pout.proprietary)?);
+            match output_mark(&pout.proprietary)? {
+                OutputMark::ReturnOf(k) => return_of[i] = Some(k),
+                OutputMark::Voucher(v) => voucher_of[i] = Some(v),
+            }
         }
         let spk = &txout.script_pubkey;
         let amount = txout.value.to_sat();
@@ -488,6 +529,20 @@ fn classify_inner<C: bitcoin::secp256k1::Verification>(
         }
         *used = true;
         outputs[i] = OutputClass::Return { input, amount };
+    }
+    // REQ-r20 §3.2: `voucher`, after own, trusted and return. Here only what the transaction itself shows: the
+    // voucher names this output's script and covers its amount. A voucher on an output that is the wallet's own or
+    // a listed destination is not looked at and not used up (the precedence of §8).
+    for (i, v) in voucher_of.into_iter().enumerate() {
+        let (Some(voucher), OutputClass::Unlisted { amount }) = (v, &outputs[i]) else { continue };
+        let amount = *amount;
+        if voucher.script.as_slice() != tx.output[i].script_pubkey.as_bytes() {
+            return Err(Reason::VoucherScript.into());
+        }
+        if amount > voucher.max_amount {
+            return Err(Reason::VoucherAmount.into());
+        }
+        outputs[i] = OutputClass::Voucher { amount, voucher };
     }
 
     let weight = base.saturating_mul(4).saturating_add(witness);

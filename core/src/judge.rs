@@ -26,6 +26,10 @@ pub struct Summary {
     pub net_outflow: u64,
     /// Σ unlisted.
     pub unlisted: u64,
+    /// REQ-r20: Σ returns.
+    pub ret: u64,
+    /// REQ-r20: Σ voucher payments.
+    pub voucher: u64,
     /// Σ per trusted label.
     pub trusted: Vec<(String, u64)>,
     /// Fee (Σ all in − Σ all out).
@@ -223,6 +227,8 @@ fn judge_checks(
     let mut unknown_dest = false;
     let mut ret = 0u64;
     let mut ret_present = false;
+    let mut voucher = 0u64;
+    let mut vouchers: Vec<&crate::voucher::Voucher> = Vec::new();
     let mut trusted: Vec<(String, u64)> = Vec::new();
     let mut new_bound = s.own_index_bound;
     for o in &c.outputs {
@@ -261,6 +267,11 @@ fn judge_checks(
                 all_out = add(all_out, *amount).map_err(|r| (r, false))?;
                 ret = add(ret, *amount).map_err(|r| (r, false))?;
                 ret_present = true;
+            }
+            OutputClass::Voucher { amount, voucher: v } => {
+                all_out = add(all_out, *amount).map_err(|r| (r, false))?;
+                voucher = add(voucher, *amount).map_err(|r| (r, false))?;
+                vouchers.push(v);
             }
             OutputClass::OpReturn => {}
         }
@@ -309,6 +320,34 @@ fn judge_checks(
             _ => reasons.push(Reason::CapReturnTx),
         }
     }
+    // REQ-r20 §3.2: each voucher is the owner's word for this enclave, in time and not yet used. The key is the
+    // one the mandate names for vouchers, else the owner key; the height is the enclave's own best header; the
+    // nonce is looked up in the sealed list, and two outputs of one transaction cannot share a voucher. The list is
+    // bounded where it grows: what is expired for good is dropped first, and the payment that would overfill it is
+    // refused and not charged.
+    let mut used: Vec<crate::voucher::Used> =
+        s.vouchers_used.iter().filter(|u| !crate::voucher::forgotten(u, best.height)).copied().collect();
+    if !vouchers.is_empty() {
+        let pk = m.destinations.payouts.as_ref().and_then(|p| p.voucher_pk).unwrap_or(s.owner_pk);
+        for v in &vouchers {
+            if v.enclave_id != s.enclave_id {
+                reasons.push(Reason::VoucherEnclave);
+            }
+            if !v.verify(&pk) {
+                reasons.push(Reason::VoucherSig);
+            }
+            if best.height > v.not_after {
+                reasons.push(Reason::VoucherExpired);
+            }
+            if used.iter().any(|u| u.nonce == v.nonce) {
+                reasons.push(Reason::VoucherUsed);
+            } else if used.len() >= crate::voucher::MAX_USED {
+                reasons.push(Reason::VoucherListFull);
+            } else {
+                used.push(crate::voucher::Used { nonce: v.nonce, not_after: v.not_after });
+            }
+        }
+    }
     for (label, v) in &trusted {
         if let Some(d) = m.destinations.trusted.iter().find(|d| &d.label == label) {
             if *v > d.max_per_tx {
@@ -335,6 +374,7 @@ fn judge_checks(
     let w_unlisted = add(w.unlisted_sum().ok_or_else(overflow)?, unlisted).map_err(|r| (r, false))?;
     let w_fees = add(w.fees_sum().ok_or_else(overflow)?, fee).map_err(|r| (r, false))?;
     let w_ret = add(w.ret_sum().ok_or_else(overflow)?, ret).map_err(|r| (r, false))?;
+    let w_voucher = add(w.voucher_sum().ok_or_else(overflow)?, voucher).map_err(|r| (r, false))?;
     #[cfg(feature = "hollow-test")]
     let window_caps = g.window_caps;
     #[cfg(not(feature = "hollow-test"))]
@@ -353,6 +393,12 @@ fn judge_checks(
         // return against an empty counter must not slip under it.
         if ret_present && !matches!(ret_caps, Some(c) if c.max_per_window > 0 && w_ret <= c.max_per_window) {
             reasons.push(Reason::CapReturnWindow);
+        }
+        // the voucher class, by presence as well: a zero cap is the class off, a zero-value payment included
+        let voucher_cap = m.destinations.payouts.as_ref().map(|p| p.voucher_max_per_window).unwrap_or(0);
+        let within = voucher_cap > 0 && w_voucher <= voucher_cap;
+        if !vouchers.is_empty() && !within {
+            reasons.push(Reason::CapVoucherWindow);
         }
         if let Some(cap) = l.max_fee_per_window {
             if w_fees > cap {
@@ -406,6 +452,8 @@ fn judge_checks(
         s.window.unlisted[h] = add(s.window.unlisted[h], unlisted).map_err(|r| (r, false))?;
         s.window.fees[h] = add(s.window.fees[h], fee).map_err(|r| (r, false))?;
         s.window.ret[h] = add(s.window.ret[h], ret).map_err(|r| (r, false))?;
+        s.window.voucher[h] = add(s.window.voucher[h], voucher).map_err(|r| (r, false))?;
+        s.vouchers_used = used;
         s.window.trusted = w_trusted;
         s.own_index_bound = new_bound;
         s.seq = seq;
@@ -416,6 +464,8 @@ fn judge_checks(
         txid: c.txid,
         net_outflow,
         unlisted,
+        ret,
+        voucher,
         trusted,
         fee,
         height: best.height,
