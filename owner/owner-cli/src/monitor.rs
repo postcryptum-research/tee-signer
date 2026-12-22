@@ -210,7 +210,11 @@ fn verify_receipt_lines(
             notes.push(format!("receipt line {i}: foreign enclave id"));
             continue;
         }
-        if !signer_core::sign::verify_digest_secp(&secp, &idpk, &r.digest(), &sig) {
+        // The digest is over the bytes that came in, not over a re-encoding: `encode` writes the current version,
+        // so a genuine receipt of an earlier version (an earlier wallet's log, or an enclave older than this tool)
+        // would be checked against bytes nobody signed and every one of them would raise RECEIPT_SIG.
+        let digest = signer_core::domain_digest(signer_core::receipt::DOMAIN, &rb);
+        if !signer_core::sign::verify_digest_secp(&secp, &idpk, &digest, &sig) {
             codes.push("RECEIPT_SIG".into());
             notes.push(format!("receipt line {i} (claimed seq {}): identity signature does not verify", l["seq"]));
             continue;
@@ -1217,6 +1221,42 @@ mod tests {
         let mut disp = txid;
         disp.reverse();
         serde_json::json!({ "ts": 0, "session_id": session, "seq": seq, "txid": hex::encode(disp), "receipt_hex": hex::encode(bytes), "sig_hex": hex::encode(sig) })
+    }
+
+    /// A genuine receipt of an earlier version verifies: the signature is over the bytes the enclave wrote, and a
+    /// version-1 receipt (before REQ-r12, no trailing `ops`) re-encodes as the current version, which nobody signed.
+    /// Before the fix every such line raised RECEIPT_SIG, an ALARM, and the monitor froze an honest wallet.
+    #[test]
+    fn a_genuine_receipt_of_an_earlier_version_verifies() {
+        let (sk, pk, eid) = identity();
+        let secp = Secp256k1::new();
+        let current = receipt_line(&sk, &eid, "s1", 1, 1, 5000, false);
+        let bytes = hex::decode(current["receipt_hex"].as_str().unwrap()).unwrap();
+        // the same receipt as its version-1 bytes: the version number, and no trailing `ops`
+        let mut v1 = signer_core::receipt::RECEIPT_VERSION_1.to_le_bytes().to_vec();
+        v1.extend_from_slice(&bytes[2..bytes.len().checked_sub(8).unwrap()]);
+        assert!(signer_core::receipt::Receipt::decode(&v1).is_ok());
+        let sig = signer_core::sign::sign_digest_secp(
+            &secp,
+            &sk,
+            &signer_core::domain_digest(signer_core::receipt::DOMAIN, &v1),
+        );
+        let mut line = current.clone();
+        line["receipt_hex"] = serde_json::json!(hex::encode(&v1));
+        line["sig_hex"] = serde_json::json!(hex::encode(sig));
+        let (mut codes, mut notes) = (Vec::new(), Vec::new());
+        let v = verify_receipt_lines(&serde_json::json!([line]), &pk, &eid, &mut codes, &mut notes).unwrap();
+        assert!(codes.is_empty(), "{codes:?} {notes:?}");
+        assert_eq!(v.len(), 1);
+        // and a signature over the re-encoding, which is what the old check accepted, is not the enclave's
+        let r = signer_core::receipt::Receipt::decode(&v1).unwrap();
+        let wrong = signer_core::sign::sign_digest_secp(&secp, &sk, &r.digest());
+        let mut line = current;
+        line["receipt_hex"] = serde_json::json!(hex::encode(&v1));
+        line["sig_hex"] = serde_json::json!(hex::encode(wrong));
+        let (mut codes, mut notes) = (Vec::new(), Vec::new());
+        verify_receipt_lines(&serde_json::json!([line]), &pk, &eid, &mut codes, &mut notes).unwrap();
+        assert_eq!(codes, vec!["RECEIPT_SIG".to_string()]);
     }
 
     #[test]

@@ -371,8 +371,7 @@ Written the way an attacker thinks: who they are, what they do, what they get. T
 the example mandate in [`POLICY.md`](POLICY.md): unlisted payouts capped at 0.01 BTC per
 transaction and 0.05 BTC per window of 144 blocks.
 
-1. **Logged in as your BTCPay admin, or running a plugin they planted** (the November 2026
-   attack). They make the enclave pay to their own addresses: 0.01 BTC per transaction, 0.05 BTC
+1. **Logged in as your BTCPay admin, or running a plugin they planted** (the November 2026 attack, as the press reported it). They make the enclave pay to their own addresses: 0.01 BTC per transaction, 0.05 BTC
    per window, then nothing until the next window — whether or not you are awake. They cannot take the rest
    and cannot take the seed. *Closed down to the window budget, on both tiers.* What no enclave
    closes: a BTCPay admin can also swap the store's wallet for an xpub of their own, and customers
@@ -748,18 +747,24 @@ an earlier build the repeat is the procedure.)
 
 ### After a restart with the TPM the status shows `boot_armed: false`. Is the auto-arm broken?
 
-Not decided yet — nothing has asked. The enclave arms a new load at its **first** state-changing
-call after the restart, when the counter proof that comes with that call checks out: on a quiet node
-that is the next block fed to the enclave (minutes), or your next owner operation. A status read is
-not such a call; it only reports. Read the status again after the next block (`best_height` moved):
-`boot_armed` turns `true` with nobody touching a key. Count only a block fed **after** the restart: a header the
-feed accepted seconds before it moves `best_height` too and proves nothing about the new load (the 2026-11-25
-drill read one that way and called a false alarm). If it stays `false` after a block fed in the new load, look at
-the daemon's log for `STATE_STALE` or `TPM_…` — then the pause is real and the four anchor steps are the answer.
-**What a restart costs:** up to one block interval of signing — from the restart to the first fresh block the
-signer refuses payouts `NOT_ARMED` and the plugin retries them (11 minutes on the project's T2 node on 2026-11-25:
-restart 23:26:38Z, first block 23:37:39Z, armed at once). That is the lazy auto-arm's trade-off, fail-closed by
-design: no signature until a fresh proof that the counter did not roll back.
+Not decided yet — nothing has asked. The enclave arms a new load at its **first** call after the restart that
+comes with a counter proof, when that proof checks out. Four calls do: a payout sent for judgement, a block fed
+to the enclave, an owner operation, and a freeze (which needs no signature). A status read is not such a call; it only reports. So on a quiet node with no
+payout waiting, `boot_armed` stays `false` until the next block (minutes): read the status again after it
+(`best_height` moved) and `boot_armed` is `true` with nobody touching a key. Count only a block fed **after** the
+restart: a header the feed accepted seconds before it moves `best_height` too and proves nothing about the new load
+(the 2026-11-25 drill read one that way and called a false alarm). If it stays `false` after a block fed in the new
+load, look at the daemon's log for `STATE_STALE` or `TPM_…` — then the pause is real and the four anchor steps are
+the answer.
+**What a restart costs:** no payout waits for a block. A payout sent right after the restart carries its own
+counter proof, and the enclave arms on that proof before it judges the payout (`judge_op` in
+`enclave/rcore/src/ops.rs`; the test `r18_of_eight_siblings_one_signs` in `enclave/rcore/tests/replay.rs` judges
+eight payouts, each right after a simulated restart with no block fed, and all eight are accepted). The 11 minutes
+read on the project's T2 node on 2026-11-25 (restart 23:26:38Z, first block 23:37:39Z, armed at once) were the
+wait of an idle node for a block, with no payout sent; an earlier version of this answer called them the cost of a
+restart, which was wrong. Measured on the node so far: arming by a block. Arming by a payout is shown by the code
+and that test, not yet by a payout on the node. What stays fail-closed: no signature without a fresh proof that the
+counter did not roll back.
 
 ### Before I re-arm or re-anchor, the tool now shows counts and a policy, and sometimes refuses. What is it checking?
 

@@ -50,7 +50,7 @@ the budget by moving the clock.
 
 | What happens | A BTCPay hot wallet | tee-signer |
 |---|---|---|
-| The admin login is stolen (the November 2026 attack) | the whole wallet is swept | at most what the mandate allows for the current window — to unlisted destinations capped per transaction and per window; the merchant freezes and the budget rolls back nothing |
+| The attacker logs in as BTCPay admin (the November 2026 attack, as reported) | the whole wallet is swept | at most what the mandate allows for the current window — to unlisted destinations capped per transaction and per window; the merchant freezes and the budget rolls back nothing |
 | A malicious plugin, or code execution inside the BTCPay container | same | same: the plugin can only *ask* the enclave |
 | Malware with the merchant's user rights on the server | same | same, plus the sealed state can be read but not opened |
 | **Root** on the server | same — root reads everything BTCPay reads | **T1** (SGX1 without Flexible Launch Control): root can read the enclave's memory, as it can read today's seed — no worse than today, and no better on this one front. **T2** (FLC + DCAP): the seed stays out of root's reach, and from R7 so does the balance while you are away: a restart needs your key, or with a TPM the TPM's proof that the state is the latest (scenario 3 below) |
@@ -64,8 +64,7 @@ Written the way an attacker thinks: who they are, what they do, what they get. T
 the example mandate in [`POLICY.md`](POLICY.md): unlisted payouts capped at 0.01 BTC per
 transaction and 0.05 BTC per window of 144 blocks.
 
-1. **Logged in as your BTCPay admin, or running a plugin they planted** (the November 2026
-   attack). They make the enclave pay to their own addresses: 0.01 BTC per transaction, 0.05 BTC
+1. **Logged in as your BTCPay admin, or running a plugin they planted** (the November 2026 attack, as the press reported it). They make the enclave pay to their own addresses: 0.01 BTC per transaction, 0.05 BTC
    per window, then nothing until the next window — whether or not you are awake. They cannot take the rest
    and cannot take the seed. *Closed down to the window budget, on both tiers.* What no enclave
    closes: a BTCPay admin can also swap the store's wallet for an xpub of their own, and customers
@@ -144,7 +143,7 @@ owner unfreezes.
 
 ## Honest tiers
 
-| Tier | Hardware | Closes the November 2026 attack | Protects from root on the server |
+| Tier | Hardware | Closes the November 2026 attack as reported | Protects from root on the server |
 |---|---|---|---|
 | **T1** | SGX1 without FLC (cheap bare metal, e.g. Xeon E3 v5/v6); the enclave can only be launched in debug mode; no remote attestation. **The project's build-and-test tier: it runs, but not for money** | yes | **no** — root reads a debug enclave |
 | **T2** | SGX with FLC + DCAP (Azure DCsv3, Xeon E-2200+, Ice Lake+); non-debug launch; the enclave's identity is attested and verified on the owner's machine | yes | the seed: yes; the balance: yes in the pause build — a rollback needs a restart and a restart needs your key, or with a TPM the TPM's proof that the state is the latest (scenario 3); with the TPM's chain index (R18) one copy of a state signs, while a wallet on the counter alone keeps issue #63; an `AUTO_ARM` build forfeits the pause and, without a TPM, the exposure is the hot-wallet float again |
