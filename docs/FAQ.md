@@ -396,7 +396,10 @@ transaction and 0.05 BTC per window of 144 blocks.
 4. **Your laptop stolen or controlled.** Routine payouts need no laptop, so nothing changes
    there. With your owner key in hand — the keyfile and its passphrase, or the YubiKey and its PIN
    while you are not there — they can submit a *loosening* (a bigger budget, their address as
-   trusted), which waits the timelock and which you cancel with the recovery key. A controlled
+   trusted), which waits the timelock and which you cancel with the recovery key. **If your mandate
+   has vouchers on (version 2), the owner key also signs payments:** with the key *and* access to
+   the server they pay any address up to `voucher.maxPerWindow` per window at once — no timelock, no
+   cancel. Your answer is `freeze`, then the voucher cap set to zero, then a new owner key. A controlled
    laptop can also show you one mandate and have the device sign another; a device with its own
    display is a later round.
 5. **The recovery key and the recovery blob, stolen together.** That is the seed: the whole hot
@@ -414,7 +417,9 @@ BTCPay — the attack that happened — the mandate is the hard bound: the encla
 beyond it, at 3 a.m. or at noon, and by the time you look in the morning the loss is one
 window's budget, not the wallet. A thief with your *owner* key can change nothing before the
 mandate's timelock runs out; the timelock is yours to set (`timelockBlocks`: a day, a week —
-longer than your longest absence), and the recovery key cancels. Against root on the server: a
+longer than your longest absence), and the recovery key cancels. (One exception, yours to choose:
+a version 2 mandate with vouchers on. There the owner key signs payments, and a thief who has it
+and the server pays up to the voucher cap per window without waiting.) Against root on the server: a
 rollback needs a restart, and a restarted enclave signs nothing until you approve that start with
 your key — at 3 a.m. it simply waits (scenario 3; pause build only, `AUTO_ARM` forfeits it).
 
@@ -484,6 +489,13 @@ A version 2 mandate has no `unlisted` budget. An address you did not list is pai
 Neither is on unless you write it; `owner-cli policy-build`, `policy-show` and `policy-sign` print what each class
 gives away before you sign the mandate.
 
+**What turning vouchers on costs you: your owner key becomes a key that pays.** Without vouchers a stolen owner key
+can only submit a change that waits the timelock, and you cancel it. With vouchers on, whoever holds the owner key
+*and* can reach the signer (the server) pays any address up to `voucher.maxPerWindow` per window, at once: a voucher
+does not wait and the recovery key cannot cancel it. So set that cap to what you can lose in one window, keep the
+owner key on a YubiKey (touch for every signature), and if the key is gone: `freeze`, set the cap to zero (applies
+at once), rotate the owner key with the recovery key.
+
 **Signing a voucher** (on your machine; no connection to the server is made):
 
 ```bash
@@ -551,7 +563,8 @@ immediately, and every payout to the destination is refused `CAP_TRUSTED_TX(labe
 entry afterwards if you wish; that update waits the timelock like any other change of the list.
 
 The point: a thief with your owner key can only submit a loosening, and during the timelock you
-(or the recovery key) **cancel** it. One change in flight at a time: while one is pending, every
+(or the recovery key) **cancel** it. (With vouchers on in a version 2 mandate the owner key also signs
+payments, which do not wait: see "How do I pay an address that is not on my list" above.) One change in flight at a time: while one is pending, every
 further update is refused (`POLICY_PENDING`), tightening included — your answer to a change you
 did not make is `freeze` + `cancel`, never a tightening over it. `status` shows the pending hash
 and height; so does every receipt.
@@ -989,7 +1002,9 @@ Which to use: a YubiKey for anything that holds value — the touch is physical 
 signature, and a compromised laptop cannot sign without you. A TPM key is bound to the laptop
 and sealed only by its passphrase (not to the boot state, labeled): malware with your rights on
 that laptop could use it while plugged in — bounded, as always, by the timelock and the recovery
-key. The owner key is never a theft-capable key by itself.
+key. The owner key is never a theft-capable key by itself: it signs no transaction. With vouchers on
+in a version 2 mandate it does sign payments, and together with access to the server it pays up to the
+voucher cap per window at once — for such a mandate keep it on a YubiKey.
 
 ### What does root on the server see? What is the real difference between T1 and T2?
 

@@ -183,6 +183,18 @@ fn check_accept(before: &State, c: &Classified, after: &State, summary: &signer_
         }
     }
     assert_eq!((summary.ret, summary.voucher), (ret, paid), "P3: the summary's class sums are not the outputs'");
+    // the two classes are CHARGED: the window holds what it held plus this payment (the harness's states are at the
+    // judged height, so no slot leaves the window in between)
+    assert_eq!(
+        after.window.ret_sum().expect("sum"),
+        before.window.ret_sum().expect("sum") + ret,
+        "P3: a return was not charged to its window"
+    );
+    assert_eq!(
+        after.window.voucher_sum().expect("sum"),
+        before.window.voucher_sum().expect("sum") + paid,
+        "P3: a voucher payment was not charged to its window"
+    );
     let caps = before.mandate.destinations.payouts.as_ref().expect("version 2 fixture");
     if ret > 0 {
         assert!(ret <= caps.ret.max_per_tx, "P3: returns above the per-transaction cap");
@@ -316,6 +328,7 @@ fn scripted_voucher(r: &[u8; 8]) -> (State, Psbt, bool) {
     let cap = r[5] % 3;
     let full = r[6] & 1 != 0;
     let floor_above = (r[6] >> 1) & 1 != 0;
+    let passed = (r[6] >> 2) & 1 != 0;
 
     let mut v = Voucher {
         enclave_id: if other_enclave { [0xdd; 32] } else { ENCLAVE_ID },
@@ -342,6 +355,13 @@ fn scripted_voucher(r: &[u8; 8]) -> (State, Psbt, bool) {
     }
     if reused {
         s.vouchers_used.push(Used { nonce: v.nonce, not_after: H + 5 });
+    }
+    if passed {
+        // a voucher that paid and whose height the chain view has just passed: the judge drops it from the list in
+        // this payment and raises the floor over it (P3 holds the floor to that)
+        let mut nonce = [0xe1; voucher::NONCE_LEN];
+        nonce[0] = !r[7]; // never the scripted voucher's nonce
+        s.vouchers_used.push(Used { nonce, not_after: H - 1 });
     }
     if full {
         let mut i = 0u16;
@@ -382,7 +402,7 @@ fn scripted_voucher(r: &[u8; 8]) -> (State, Psbt, bool) {
         && !reused
         && !tampered
         && cap == 0
-        && !full;
+        && (!full || passed); // the entry that leaves makes room in a full list
     (s, psbt, honest)
 }
 
@@ -447,7 +467,8 @@ pub fn seeds() -> Vec<Vec<u8>> {
     let (_, vp, ok) = scripted_voucher(&honest_voucher);
     assert!(ok);
     let voucher_bytes = vp.outputs[0].proprietary.values().next().expect("the voucher").clone();
-    v.push([vec![0u8], voucher_bytes].concat());
+    v.push([vec![0u8], voucher_bytes.clone()].concat());
+    v.push([vec![0u8], voucher_bytes, vec![0u8]].concat()); // a byte after the end: must not decode (P6)
     v.push([vec![1u8], vp.serialize()].concat());
     let honest_return = [0u8, 0, 0, 0, 0, 0, 0, 0];
     let (rp, ok) = scripted_return(&honest_return);
@@ -484,6 +505,8 @@ pub fn seeds() -> Vec<Vec<u8>> {
         [0, 0, 0, 0, 0, 2, 0, 7], // the window full
         [0, 0, 0, 0, 0, 0, 1, 7], // the list full
         [0, 0, 0, 0, 0, 0, 2, 7], // below the floor
+        [0, 0, 0, 0, 0, 0, 4, 7], // an entry leaves the list: the floor rises over it
+        [0, 0, 0, 0, 0, 0, 5, 7], // a full list, and the entry that leaves makes room
     ] {
         v.push([vec![3u8], s.to_vec()].concat());
     }

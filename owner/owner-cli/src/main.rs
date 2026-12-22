@@ -873,6 +873,15 @@ fn payout_lines(m: &Mandate) -> Vec<String> {
                  server reports a failure, look for the transaction before you sign a second voucher — both would pay.",
                 p.voucher_max_per_window
             ));
+            if p.voucher_pk.is_none() {
+                v.push(format!(
+                    "!! voucher: with this class on, your OWNER KEY pays. Whoever holds it and can reach the signer \
+                     takes up to {} sat per window to any address, at once: a voucher does not wait the timelock and \
+                     the recovery key cannot cancel it. With the class off, a stolen owner key can only submit a \
+                     change that waits. Stop it with `freeze`, or with this cap set to zero (applies at once).",
+                    p.voucher_max_per_window
+                ));
+            }
         } else {
             v.push("voucher: off".to_string());
         }
@@ -912,6 +921,24 @@ fn voucher_for(
     let enclave_id = <[u8; 32]>::try_from(hex::decode(&w.enclave_id)?.as_slice())
         .map_err(|_| anyhow!("the wallet record's enclave_id is not 32 bytes of hex"))?;
     Ok(signer_core::voucher::Voucher { enclave_id, script, max_amount, not_after, nonce, sig: [0; 64] })
+}
+
+/// A voucher is signed only by the key the wallet record names as the owner key.
+fn voucher_key_is_the_records(pk: &[u8; 65], w: &WalletRecord) -> Result<()> {
+    let ours = hex::encode(pk);
+    if ours != w.owner_pk.to_lowercase() {
+        bail!(
+            "this key ({}…) is not the wallet record's owner key ({}): the enclave would refuse the voucher \
+             (VOUCHER_SIG) — nothing is signed",
+            &ours[..16],
+            if w.owner_pk.is_empty() {
+                "the record names none".to_string()
+            } else {
+                format!("{}…", w.owner_pk.get(..16).unwrap_or(&w.owner_pk))
+            }
+        );
+    }
+    Ok(())
 }
 
 fn print_payout_lines(m: &Mandate) {
@@ -3738,7 +3765,10 @@ fn main() -> Result<()> {
                 w.enclave_id, max_amount
             );
             let okey = open_locator(key)?;
-            println!("signer (owner key): {}", hex::encode(okey.pk));
+            // the enclave verifies a voucher under the owner key it holds (a version 2 mandate written by this tool
+            // names no other): a voucher of another key is refused there as VOUCHER_SIG, so it is refused here
+            voucher_key_is_the_records(&okey.pk, &w)?;
+            println!("signer (the wallet record's owner key): {}", hex::encode(okey.pk));
             v.sig = okey.sign_digest(&v.digest())?;
             if !v.verify(&okey.pk) {
                 bail!("the signature just made does not verify under the key's public key — nothing is printed");
@@ -5258,6 +5288,13 @@ mod payouts_r20_tests {
             lines.iter().any(|l| l.starts_with("voucher: up to 900000 sat per window") && l.contains("SIGNED")),
             "{lines:?}"
         );
+        // with vouchers on, the owner key is a key that pays: said before the owner signs the mandate
+        assert!(
+            lines.iter().any(|l| l.starts_with("!! voucher: with this class on, your OWNER KEY pays")
+                && l.contains("900000 sat per window")
+                && l.contains("does not wait the timelock")),
+            "{lines:?}"
+        );
         // the mandate round-trips through the canonical bytes the owner signs
         assert_eq!(Mandate::decode(&m.encode()).as_ref(), Ok(&m));
     }
@@ -5365,6 +5402,13 @@ mod payouts_r20_tests {
         v.sig = key.sign_digest(&v.digest()).unwrap();
         assert!(v.verify(&key.pk));
         assert!(!v.verify(&file_key(0x43).pk), "another key's voucher does not verify");
+        // the command signs only with the key the record names as the owner key
+        let mut named = record(&xpub);
+        assert!(voucher_key_is_the_records(&key.pk, &named).is_err(), "a record that names no owner key");
+        named.owner_pk = hex::encode(key.pk).to_uppercase();
+        assert!(voucher_key_is_the_records(&key.pk, &named).is_ok());
+        let e = voucher_key_is_the_records(&file_key(0x43).pk, &named).unwrap_err().to_string();
+        assert!(e.contains("VOUCHER_SIG") && e.contains("nothing is signed"), "{e}");
         assert_eq!(v.enclave_id, [0xab; 32]);
         assert_eq!(signer_core::voucher::Voucher::decode(&v.encode()).as_ref(), Ok(&v));
 

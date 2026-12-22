@@ -264,7 +264,7 @@ to be provably in the restrictive direction.
 | `destinations.unlisted.*` | lowered |
 | `version` | unchanged. A move between version 1 and version 2, in either direction, changes which classes exist and waits the timelock |
 | `destinations.return.*`, `destinations.voucher.maxPerWindow` (version 2) | lowered (to zero: the class is off at once) |
-| the voucher key (version 2; `owner-cli` writes none, the owner key signs) | unchanged, or removed; a key added or replaced is a loosening |
+| the voucher key (version 2; `owner-cli` writes none, the owner key signs) | unchanged. A key added, replaced **or removed** is a loosening: after a removal the owner key signs vouchers, which it could not while another key was named. A voucher key that leaked is stopped at once by `voucher.maxPerWindow` set to zero |
 | `limits.maxPerTx`, `window.maxOutflow`, `maxFeeAbs`, `maxFeeRate`, `maxInputs`, `maxOutputs`, `ownIndexGap`, `maxReorg` | lowered |
 | `limits.maxFeePerWindow` | lowered, or absent → present |
 | `limits.window.blocks` | raised (a longer window with the same budget is tighter) |

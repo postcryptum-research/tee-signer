@@ -130,6 +130,17 @@ a thief tightening the mandate is a DoS, not a theft.
 Cannot: shorten the timelock without waiting the current timelock; apply a loosening change
 before the timelock; sign transactions (the owner key never signs transactions).
 
+**With the `voucher` class on (a version 2 mandate, `destinations.voucher.maxPerWindow` above zero; written, not
+deployed) the owner key is a key that pays.** A voucher is the owner key's signature over an address and an
+amount, and it does not wait: a thief who holds the owner key **and** can submit a transaction to the signer (the
+server's token: V1 or V3) pays any address, up to `voucher.maxPerWindow` in every window, until the signer is
+frozen, the cap is set to zero (a tightening, at once) or the owner key is rotated with the recovery key. The
+recovery key cannot cancel a voucher. The owner key alone still moves nothing — a voucher is not a transaction and
+the thief needs the server — and the two together are bounded by that cap, not by the wallet. With the class off
+(every version 1 mandate, and a version 2 mandate without it) the paragraph above holds as written. A separate
+voucher key in the mandate does not change this bound for the owner key's thief beyond one timelock: he submits its
+removal, which waits like any loosening (REQ-r20, RESP condition 6).
+
 **Residual — V5 ∧ frozen (RESP-r10-F01, 2026-11-21).** While the chain is frozen by a reorg deeper than
 `maxReorg`, the owner's signature is the irreducible root of trust for recovery: the deep reorg invalidated
 the enclave's local view, so there is no header to validate a re-pinned checkpoint against, and the re-pin

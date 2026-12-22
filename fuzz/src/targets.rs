@@ -108,7 +108,7 @@ pub fn mandate_decode(data: &[u8]) {
 /// One field of a mandate moved by the fuzzer's choice (`arbitrary` drives which and how).
 pub fn mutate_mandate(a: &Mandate, u: &mut Unstructured) -> Option<Mandate> {
     let mut b = a.clone();
-    match u.int_in_range(0u8..=26).ok()? {
+    match u.int_in_range(0u8..=31).ok()? {
         0 => b.limits.max_per_tx = u.arbitrary().ok()?,
         1 => b.limits.window_blocks = u.arbitrary().ok()?,
         2 => b.limits.window_max_outflow = u.arbitrary().ok()?,
@@ -169,7 +169,24 @@ pub fn mutate_mandate(a: &Mandate, u: &mut Unstructured) -> Option<Mandate> {
             b.freshness.witness_pk = if u.arbitrary().ok()? { Some(honest().keys.witness.pk) } else { None };
         }
         25 => b.not_after_height = u.arbitrary().ok()?,
-        _ => b.timelock_blocks = u.arbitrary().ok()?,
+        26 => b.timelock_blocks = u.arbitrary().ok()?,
+        // REQ-r20: the two classes of a version 2 mandate (no move on a version 1 mandate, which has none)
+        27 => b.destinations.payouts.as_mut()?.ret.max_per_tx = u.arbitrary().ok()?,
+        28 => b.destinations.payouts.as_mut()?.ret.max_per_window = u.arbitrary().ok()?,
+        29 => b.destinations.payouts.as_mut()?.voucher_max_per_window = u.arbitrary().ok()?,
+        30 => {
+            b.destinations.payouts.as_mut()?.voucher_pk = match u.int_in_range(0u8..=2).ok()? {
+                0 => None,
+                1 => Some(honest().keys.witness.pk),
+                _ => Some(honest().keys.recovery.pk),
+            }
+        }
+        _ => {
+            // who may sign and how much, in one step: the removal of the key together with a cap
+            let p = b.destinations.payouts.as_mut()?;
+            p.voucher_pk = None;
+            p.voucher_max_per_window = if u.arbitrary().ok()? { 0 } else { u.arbitrary().ok()? };
+        }
     }
     Some(b)
 }
@@ -200,6 +217,15 @@ pub fn mandate_diff(a: &Mandate, b: &Mandate) -> Vec<String> {
     }
     f!("unlisted.max_per_tx", a.destinations.unlisted.max_per_tx, b.destinations.unlisted.max_per_tx);
     f!("unlisted.max_per_window", a.destinations.unlisted.max_per_window, b.destinations.unlisted.max_per_window);
+    match (&a.destinations.payouts, &b.destinations.payouts) {
+        (Some(x), Some(y)) => {
+            f!("return.max_per_tx", x.ret.max_per_tx, y.ret.max_per_tx);
+            f!("return.max_per_window", x.ret.max_per_window, y.ret.max_per_window);
+            f!("voucher.max_per_window", x.voucher_max_per_window, y.voucher_max_per_window);
+            f!("voucher.key", x.voucher_pk, y.voucher_pk);
+        }
+        (x, y) => f!("payouts(present)", x.is_some(), y.is_some()),
+    }
     let (la, lb) = (&a.limits, &b.limits);
     f!("limits.max_per_tx", la.max_per_tx, lb.max_per_tx);
     f!("limits.window_blocks", la.window_blocks, lb.window_blocks);
@@ -286,6 +312,30 @@ fn check_compare_pair(a: &Mandate, b: &Mandate) {
             nu.max_per_tx <= ou.max_per_tx && nu.max_per_window <= ou.max_per_window,
             "R17 H-1 ({dir}): a Tightening raises the unlisted caps"
         );
+        // REQ-r20 (RESP condition 6): a tightening gives no key a power it did not have and raises no cap of the
+        // two classes. Who signs a voucher is the voucher key if the mandate names one, the owner key if not —
+        // stated here as that question, not as `compare`'s own field rule: `None` and `Some` are different signers.
+        assert_eq!(x.version, y.version, "R20 ({dir}): a Tightening moves between mandate versions");
+        match (&x.destinations.payouts, &y.destinations.payouts) {
+            (None, None) => {}
+            (Some(o), Some(n)) => {
+                assert!(
+                    n.ret.max_per_tx <= o.ret.max_per_tx
+                        && n.ret.max_per_window <= o.ret.max_per_window
+                        && n.voucher_max_per_window <= o.voucher_max_per_window,
+                    "R20 ({dir}): a Tightening raises a cap of return or voucher; the mandates differ in {:?}",
+                    mandate_diff(x, y)
+                );
+                let signer = |p: &signer_core::mandate::Payouts| p.voucher_pk.map(|k| k.to_vec());
+                assert!(
+                    signer(o) == signer(n),
+                    "R20 ({dir}): a Tightening changes which key signs vouchers (a key that could not release funds \
+                     now can); the mandates differ in {:?}",
+                    mandate_diff(x, y)
+                );
+            }
+            _ => panic!("R20 ({dir}): a Tightening adds or removes the two classes"),
+        }
     }
     if ab == Ok(Change::Tightening) && ba == Ok(Change::Tightening) {
         panic!(

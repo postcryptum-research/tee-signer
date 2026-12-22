@@ -100,7 +100,10 @@ transaction and 0.05 BTC per window of 144 blocks.
 4. **Your laptop stolen or controlled.** Routine payouts need no laptop, so nothing changes
    there. With your owner key in hand — the keyfile and its passphrase, or the YubiKey and its PIN
    while you are not there — they can submit a *loosening* (a bigger budget, their address as
-   trusted), which waits the timelock and which you cancel with the recovery key. A controlled
+   trusted), which waits the timelock and which you cancel with the recovery key. **If your mandate
+   has vouchers on (version 2), the owner key also signs payments:** with the key *and* access to
+   the server they pay any address up to `voucher.maxPerWindow` per window at once — no timelock, no
+   cancel. Your answer is `freeze`, then the voucher cap set to zero, then a new owner key. A controlled
    laptop can also show you one mandate and have the device sign another; a device with its own
    display is a later round.
 5. **The recovery key and the recovery blob, stolen together.** That is the seed: the whole hot
@@ -118,7 +121,9 @@ BTCPay — the attack that happened — the mandate is the hard bound: the encla
 beyond it, at 3 a.m. or at noon, and by the time you look in the morning the loss is one
 window's budget, not the wallet. A thief with your *owner* key can change nothing before the
 mandate's timelock runs out; the timelock is yours to set (`timelockBlocks`: a day, a week —
-longer than your longest absence), and the recovery key cancels. Against root on the server: a
+longer than your longest absence), and the recovery key cancels. (One exception, yours to choose:
+a version 2 mandate with vouchers on. There the owner key signs payments, and a thief who has it
+and the server pays up to the voucher cap per window without waiting.) Against root on the server: a
 rollback needs a restart, and a restarted enclave signs nothing until you approve that start with
 your key — at 3 a.m. it simply waits (scenario 3; pause build only, `AUTO_ARM` forfeits it). With a
 TPM it starts again on its own and the TPM refuses an older copy; a wallet on the TPM counter

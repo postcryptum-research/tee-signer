@@ -269,6 +269,12 @@ Both are P-256 so that TPM_sign's `hw-signer` backends apply unchanged: `yubikey
 > the box, and **never present on the BTCPay box** — is the permitted FLOOR. A hardware backend
 > (YubiKey PIV / Linux-or-Windows TPM 2.0 / Secure Enclave / TROPIC01) is preferred.
 
+**This reasoning is for a mandate without the `voucher` class.** With vouchers on (version 2, REQ-r20) the owner
+key signs payments: together with access to the server it pays up to `voucher.maxPerWindow` per window at once,
+with no timelock and no cancel (THREAT-MODEL V5). Whether a file-based owner key is still an acceptable floor for
+such a mandate is a question to the auditor in the R20 implementation request; until it is answered, read the
+floor below as stated for mandates with vouchers off.
+
 Why the floor is sound: the owner key is not a theft-capable key on its own — a thief with it can
 only submit a loosening (timelocked, cancellable by the cold recovery key) or a tightening (DoS),
 so its compromise is bounded by the same timelock + recovery backstop as V5 whichever backend holds

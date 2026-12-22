@@ -135,7 +135,25 @@ fn the_loosening_table_of_return_and_voucher() {
         ),
         ("voucher cap lowered", Box::new(|m| payouts(m).voucher_max_per_window = 1_999_999), Change::Tightening),
         ("voucher cap raised", Box::new(|m| payouts(m).voucher_max_per_window = 2_000_001), Change::Loosening),
-        ("voucher key removed: only the owner signs", Box::new(|m| payouts(m).voucher_pk = None), Change::Tightening),
+        // the removal hands the power to sign vouchers to the owner key, which did not have it (condition 6)
+        (
+            "voucher key removed: the owner key would sign",
+            Box::new(|m| payouts(m).voucher_pk = None),
+            Change::Loosening,
+        ),
+        (
+            "voucher key removed with the cap at zero: still a change of who may sign",
+            Box::new(|m| {
+                payouts(m).voucher_pk = None;
+                payouts(m).voucher_max_per_window = 0;
+            }),
+            Change::Loosening,
+        ),
+        (
+            "a leaked voucher key is stopped by the zero cap",
+            Box::new(|m| payouts(m).voucher_max_per_window = 0),
+            Change::Tightening,
+        ),
         ("voucher key replaced", Box::new(move |m| payouts(m).voucher_pk = Some(other)), Change::Loosening),
         ("fee per window lowered", Box::new(|m| m.limits.max_fee_per_window = Some(499_999)), Change::Tightening),
         ("fee per window raised", Box::new(|m| m.limits.max_fee_per_window = Some(500_001)), Change::Loosening),

@@ -15,7 +15,7 @@ cd "$ROOT"
 rc=0
 gate() {
   (cd fuzz && cargo test -q --no-default-features --test replay 2>&1 \
-    | grep -E 'test result|fails its oracle|C-R10|C-R9|F10|Dec::|not reflexive|STATE_INVALID|POLICY_TOO_EXPENSIVE|R11|R12|R17|ops|ARM_|P[1-6]: ' | sed 's/^thread.*panicked at //' | sort -u)
+    | grep -E 'test result|fails its oracle|C-R10|C-R9|F10|Dec::|not reflexive|STATE_INVALID|POLICY_TOO_EXPENSIVE|R11|R12|R17|R20|ops|ARM_|P[1-6]: ' | sed 's/^thread.*panicked at //' | sort -u)
 }
 # RED means the gate FAILED: cargo's own failure line, or the replay test naming an input that fails its oracle.
 # A green summary also contains the word "failed" ("8 passed; 0 failed"), so the word alone proves nothing.
@@ -214,7 +214,10 @@ case_ "R17 F4: the frozen check on activation dropped (a pending mandate activat
   core/src/state.rs 's/self\.pending\.as_ref\(\)\.filter\(\|_\| !self\.chain\.frozen\)/self.pending.as_ref().filter(|_| true)/' 'self.pending.as_ref().filter(|_| true)'
 case_ "R17 S1: SIGN no longer compares the judged mandate (a payout judged before a tightening is signed after it)" \
   enclave/rcore/src/ops.rs 's/if lj\.mandate_hash != s\.mandate\.hash\(\) \{/if false \&\& lj.mandate_hash != s.mandate.hash() {/' 'if false && lj.mandate_hash != s.mandate.hash() {'
-# --- REQ-r20: the payouts target (P1–P5) — every guard of the two classes of a version 2 mandate ---
+# --- REQ-r20: the payouts target (P1–P6) — the guards of the two classes of a version 2 mandate that its scripts
+# reach; the others are judged by the core's own tests (`case_core`, at the end) ---
+case_ "R20 compare: the removal of the voucher key counted as a tightening (the owner key gains the power to sign vouchers at once)" \
+  core/src/mandate.rs 's/clear\(n\.voucher_pk == o\.voucher_pk\);/clear(n.voucher_pk.is_none() || n.voucher_pk == o.voucher_pk);/' 'n.voucher_pk.is_none() ||'
 case_ "R20 return: the funding transaction's txid check dropped (a forged funder names the payer)" \
   core/src/ret.rs 's/if g\.compute_txid\(\) != txin\.previous_output\.txid \{/if false {/' 'if false {'
 case_ "R20 return: several paying scripts tolerated (the first one is taken as the payer)" \

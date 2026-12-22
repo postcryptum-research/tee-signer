@@ -714,15 +714,17 @@ pub fn compare(installed: &Mandate, new: &Mandate) -> Result<Change, Immutable> 
     let (ou, nu) = (installed.destinations.unlisted, new.destinations.unlisted);
     clear(nu.max_per_tx <= ou.max_per_tx);
     clear(nu.max_per_window <= ou.max_per_window);
-    // return and voucher (REQ-r20): a cap may only go down. The voucher key: unchanged, or removed (only the
-    // owner key signs vouchers then); a key added or replaced gives someone new the power to release funds.
+    // return and voucher (REQ-r20): a cap may only go down. The voucher key: unchanged. A key added or replaced
+    // gives someone new the power to release funds, and so does a key REMOVED: while a separate key is set the
+    // owner key signs no voucher, after the removal it does (RESP-r20 condition 6: a removal must not raise any
+    // authority). A voucher key that leaked is stopped at once by the cap lowered to zero.
     match (&installed.destinations.payouts, &new.destinations.payouts) {
         (None, None) => {}
         (Some(o), Some(n)) => {
             clear(n.ret.max_per_tx <= o.ret.max_per_tx);
             clear(n.ret.max_per_window <= o.ret.max_per_window);
             clear(n.voucher_max_per_window <= o.voucher_max_per_window);
-            clear(n.voucher_pk.is_none() || n.voucher_pk == o.voucher_pk);
+            clear(n.voucher_pk == o.voucher_pk);
         }
         _ => clear(false),
     }
