@@ -399,7 +399,9 @@ transaction and 0.05 BTC per window of 144 blocks.
    trusted), which waits the timelock and which you cancel with the recovery key. **If your mandate
    has vouchers on (version 2), the owner key also signs payments:** with the key *and* access to
    the server they pay any address up to `voucher.maxPerWindow` per window at once — no timelock, no
-   cancel. Your answer is `freeze`, then the voucher cap set to zero, then a new owner key. A controlled
+   cancel. Your answer is `owner-cli recover` with the recovery key: it replaces the owner key at once
+   and voids whatever is pending. A `freeze` does not hold (the stolen owner key unfreezes), and the
+   zero cap is refused while the thief has a change pending. A controlled
    laptop can also show you one mandate and have the device sign another; a device with its own
    display is a later round.
 5. **The recovery key and the recovery blob, stolen together.** That is the seed: the whole hot
@@ -493,8 +495,10 @@ gives away before you sign the mandate.
 can only submit a change that waits the timelock, and you cancel it. With vouchers on, whoever holds the owner key
 *and* can reach the signer (the server) pays any address up to `voucher.maxPerWindow` per window, at once: a voucher
 does not wait and the recovery key cannot cancel it. So set that cap to what you can lose in one window, keep the
-owner key on a YubiKey (touch for every signature), and if the key is gone: `freeze`, set the cap to zero (applies
-at once), rotate the owner key with the recovery key.
+owner key on a YubiKey (touch for every signature). If the key is gone, the one answer that holds is
+`owner-cli recover` with the recovery key: it replaces the owner key at once and voids whatever is pending, and
+vouchers of the old key are refused from then on. `freeze` does not hold against this thief (the owner key
+unfreezes), and a zero cap is refused while a change of theirs is pending (`POLICY_PENDING`).
 
 **Signing a voucher** (on your machine; no connection to the server is made):
 

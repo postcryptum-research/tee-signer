@@ -878,7 +878,8 @@ fn payout_lines(m: &Mandate) -> Vec<String> {
                     "!! voucher: with this class on, your OWNER KEY pays. Whoever holds it and can reach the signer \
                      takes up to {} sat per window to any address, at once: a voucher does not wait the timelock and \
                      the recovery key cannot cancel it. With the class off, a stolen owner key can only submit a \
-                     change that waits. Stop it with `freeze`, or with this cap set to zero (applies at once).",
+                     change that waits. If the owner key is stolen, what holds is `owner-cli recover` with the recovery key \
+                     (at once; it voids what is pending) — a freeze does not: the owner key unfreezes.",
                     p.voucher_max_per_window
                 ));
             }

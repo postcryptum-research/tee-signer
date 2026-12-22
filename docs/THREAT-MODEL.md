@@ -133,13 +133,17 @@ before the timelock; sign transactions (the owner key never signs transactions).
 **With the `voucher` class on (a version 2 mandate, `destinations.voucher.maxPerWindow` above zero; written, not
 deployed) the owner key is a key that pays.** A voucher is the owner key's signature over an address and an
 amount, and it does not wait: a thief who holds the owner key **and** can submit a transaction to the signer (the
-server's token: V1 or V3) pays any address, up to `voucher.maxPerWindow` in every window, until the signer is
-frozen, the cap is set to zero (a tightening, at once) or the owner key is rotated with the recovery key. The
-recovery key cannot cancel a voucher. The owner key alone still moves nothing — a voucher is not a transaction and
+server's token: V1 or V3) pays any address, up to `voucher.maxPerWindow` in every window, until the owner
+replaces the owner key with the recovery key (`Recover`: at once, and it voids whatever is pending). Nothing less
+holds: a freeze is undone by the owner key itself (`Unfreeze` takes it alone), and the cap set to zero is refused
+while the thief keeps a loosening pending (`POLICY_PENDING`). The recovery key cannot cancel a voucher, and a
+thief who is also root can withhold the `Recover` from the enclave, as V3 can withhold anything. The owner key alone still moves nothing — a voucher is not a transaction and
 the thief needs the server — and the two together are bounded by that cap, not by the wallet. With the class off
-(every version 1 mandate, and a version 2 mandate without it) the paragraph above holds as written. A separate
-voucher key in the mandate does not change this bound for the owner key's thief beyond one timelock: he submits its
-removal, which waits like any loosening (REQ-r20, RESP condition 6).
+(every version 1 mandate, and a version 2 mandate without it) the paragraph above holds as written. **A separate
+voucher key in the mandate takes this power away from the owner key:** the owner key's vouchers are refused, and
+the removal of the voucher key is a loosening (REQ-r20, RESP condition 6) — it waits the timelock and the recovery
+key cancels it. The owner key's thief is then back to the promise above, and the power to pay at once sits with
+whoever holds the voucher key. `owner-cli` writes no separate key today.
 
 **Residual — V5 ∧ frozen (RESP-r10-F01, 2026-11-21).** While the chain is frozen by a reorg deeper than
 `maxReorg`, the owner's signature is the irreducible root of trust for recovery: the deep reorg invalidated

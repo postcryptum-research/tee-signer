@@ -103,7 +103,9 @@ transaction and 0.05 BTC per window of 144 blocks.
    trusted), which waits the timelock and which you cancel with the recovery key. **If your mandate
    has vouchers on (version 2), the owner key also signs payments:** with the key *and* access to
    the server they pay any address up to `voucher.maxPerWindow` per window at once — no timelock, no
-   cancel. Your answer is `freeze`, then the voucher cap set to zero, then a new owner key. A controlled
+   cancel. Your answer is `owner-cli recover` with the recovery key: it replaces the owner key at once
+   and voids whatever is pending. A `freeze` does not hold (the stolen owner key unfreezes), and the
+   zero cap is refused while the thief has a change pending. A controlled
    laptop can also show you one mandate and have the device sign another; a device with its own
    display is a later round.
 5. **The recovery key and the recovery blob, stolen together.** That is the seed: the whole hot

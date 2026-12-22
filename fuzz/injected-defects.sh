@@ -253,6 +253,16 @@ case_ "R20 voucher: the list's bound dropped" \
   core/src/judge.rs 's/\} else if used\.len\(\) >= crate::voucher::MAX_USED \{/} else if false {/' '} else if false {'
 case_ "R20 voucher: the window cap dropped (a class switched off pays)" \
   core/src/judge.rs 's/if !vouchers\.is_empty\(\) \&\& !within \{/if false {/' 'if false {'
+case_ "R20 voucher: the floor does not rise when an entry leaves the list" \
+  core/src/judge.rs 's/floor = floor\.max\(u\.not_after\.saturating_add\(1\)\);/let _ = floor.max(u.not_after.saturating_add(1));/' 'let _ = floor.max('
+case_ "R20 voucher: the raised floor is not saved" \
+  core/src/judge.rs 's/^        s\.voucher_floor = floor;$/        let _ = floor;/' 'let _ = floor;'
+case_ "R20 return: a return is not charged to its window" \
+  core/src/judge.rs 's/s\.window\.ret\[h\] = add\(/let _ = add(/' 'let _ = add(s.window.ret[h], ret)'
+case_ "R20 voucher: a payment is not charged to its window" \
+  core/src/judge.rs 's/s\.window\.voucher\[h\] = add\(/let _ = add(/' 'let _ = add(s.window.voucher[h], voucher)'
+case_ "R20 voucher: Voucher::decode without finish()" \
+  core/src/voucher.rs 's/^(\s+)d\.finish\(\)\?;$/\1let _ = d.remaining();/' 'let _ = d.remaining();'
 # --- REQ-r20, by the core's own tests: the refusals the scripted fuzz model does not reach, and the one with a second guard behind it ---
 case_core "R20 return: two returns on one coin accepted" \
   core/src/classify.rs 's/^        if \*used \{$/        if false {/' '        if false {'
