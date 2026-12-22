@@ -41,7 +41,7 @@ against the document.
 
 | Id | Adversary | Capabilities | Tier that excludes them |
 |---|---|---|---|
-| **V1 — BTCPay admin** | the November 2026 attacker: valid admin credentials, full BTCPay UI/API, can upload plugins (= code execution inside the BTCPay process/container) | T1, T2 |
+| **V1 — BTCPay admin** | the November 2026 attacker as reported (the press, quoting BTCPay's founder: logged in as an administrator, how is not known; BTCPay's own statement says a vulnerability fixed in 2.4.2 was exploited and names no login): admin access, full BTCPay UI/API, can upload plugins (= code execution inside the BTCPay process/container) | T1, T2 |
 | **V2 — non-root host user / container escapee** | arbitrary code on the host as an unprivileged user; can talk to `signerd`; can read any file that user can read; **cannot** `ptrace` `signerd` (`kernel.yama.ptrace_scope ≥ 2`) | T1, T2 |
 | **V3 — host root** | everything on the host: can read a *debug* enclave's memory through the SGX debug interface, can roll sealed state back, can replace binaries, can withhold or replay anything | **T2 only** |
 | **V4 — the host's time and chain view** | V2 or V3 can set the host clock arbitrarily and feed any block headers they can obtain or mine | T1, T2 (windows run on PoW time) |
