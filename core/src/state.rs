@@ -15,8 +15,9 @@ use crate::update::{parse_p256_pubkey, Message};
 /// The state encoding version of this build (REQ-r15: the window as a ring of buckets). REQ-r16 §2: a build decodes
 /// its own version only — sealing is bound to the measurement, so no other build's state can reach `decode`, and a
 /// migration path would be unreachable trusted code. The number still increments with every change of the encoding.
-/// Spent numbers: 1 (before REQ-r9), 2 (REQ-r9, the TPM anchor), 3 (REQ-r12, the operation count).
-pub const STATE_VERSION_WINDOW: u16 = 5;
+/// Spent numbers: 1 (before REQ-r9), 2 (REQ-r9, the TPM anchor), 3 (REQ-r12, the operation count), 5 (REQ-r15, the
+/// ring of buckets). 6 is REQ-r20: the window counts returns and voucher payments.
+pub const STATE_VERSION_WINDOW: u16 = 6;
 /// REQ-r12 §2.8: the domain of the policy digest the attended override is bound to.
 pub const POLICY_DIGEST_DOMAIN: &str = "tee-signer/policy-digest/v1";
 
@@ -130,6 +131,10 @@ pub struct Window {
     pub unlisted: Vec<u64>,
     /// Σ fees, per slot.
     pub fees: Vec<u64>,
+    /// REQ-r20: Σ `return` outputs, per slot.
+    pub ret: Vec<u64>,
+    /// REQ-r20: Σ `voucher` outputs, per slot.
+    pub voucher: Vec<u64>,
     /// Σ per trusted label, per slot (label copied so a tightening that removes an entry does not misattribute usage).
     pub trusted: Vec<(alloc::string::String, Vec<u64>)>,
 }
@@ -160,6 +165,8 @@ impl Window {
             outflow: alloc::vec![0; ring],
             unlisted: alloc::vec![0; ring],
             fees: alloc::vec![0; ring],
+            ret: alloc::vec![0; ring],
+            voucher: alloc::vec![0; ring],
             trusted: Vec::new(),
         }
     }
@@ -187,6 +194,14 @@ impl Window {
     pub fn fees_sum(&self) -> Option<u64> {
         ring_sum(&self.fees)
     }
+    /// REQ-r20: Σ returns over the counted window.
+    pub fn ret_sum(&self) -> Option<u64> {
+        ring_sum(&self.ret)
+    }
+    /// REQ-r20: Σ voucher payments over the counted window.
+    pub fn voucher_sum(&self) -> Option<u64> {
+        ring_sum(&self.voucher)
+    }
     /// Σ for one trusted label over the counted window (0 for a label never charged).
     pub fn trusted_sum(&self, label: &str) -> Option<u64> {
         match self.trusted.iter().find(|(l, _)| l == label) {
@@ -210,6 +225,8 @@ impl Window {
         w.outflow[0] = all(&self.outflow);
         w.unlisted[0] = all(&self.unlisted);
         w.fees[0] = all(&self.fees);
+        w.ret[0] = all(&self.ret);
+        w.voucher[0] = all(&self.voucher);
         let ring = w.ring_len();
         w.trusted = self
             .trusted
@@ -242,6 +259,8 @@ impl Window {
             self.outflow[slot] = 0;
             self.unlisted[slot] = 0;
             self.fees[slot] = 0;
+            self.ret[slot] = 0;
+            self.voucher[slot] = 0;
             for (_, t) in self.trusted.iter_mut() {
                 if let Some(v) = t.get_mut(slot) {
                     *v = 0;
@@ -460,6 +479,8 @@ impl State {
         ring(&mut e, &self.window.outflow);
         ring(&mut e, &self.window.unlisted);
         ring(&mut e, &self.window.fees);
+        ring(&mut e, &self.window.ret);
+        ring(&mut e, &self.window.voucher);
         e.list(&self.window.trusted, |e, (l, v)| {
             e.str(l);
             ring(e, v);
@@ -529,13 +550,22 @@ impl State {
         let outflow = ring(&mut d)?;
         let unlisted = ring(&mut d)?;
         let fees = ring(&mut d)?;
+        let ret = ring(&mut d)?;
+        let voucher = ring(&mut d)?;
         let trusted = d.list(MAX_TRUSTED_USAGE, |d| Ok((d.str(mandate::bounds::MAX_LABEL)?, ring(d)?)))?;
         // strict shape: one ring length for every ring, the geometry of a real window, the head inside u32
         let n = outflow.len();
-        if bucket == 0 || n < 2 || unlisted.len() != n || fees.len() != n || trusted.iter().any(|(_, r)| r.len() != n) {
+        if bucket == 0
+            || n < 2
+            || unlisted.len() != n
+            || fees.len() != n
+            || ret.len() != n
+            || voucher.len() != n
+            || trusted.iter().any(|(_, r)| r.len() != n)
+        {
             return Err(DecodeError);
         }
-        let window = Window { origin, head, bucket, outflow, unlisted, fees, trusted };
+        let window = Window { origin, head, bucket, outflow, unlisted, fees, ret, voucher, trusted };
         let own_index_bound = [d.u32()?, d.u32()?];
         let seq = d.u64()?;
         let anchor = |d: &mut Dec| -> Result<crate::tpm_attest::TpmAnchor, DecodeError> {

@@ -44,6 +44,26 @@ pub enum Reason {
     /// REQ-r20: a version 2 mandate has no `unlisted` class, and the transaction pays a script that is neither the
     /// wallet's own, nor listed, nor a `return`, nor covered by a `voucher`. Any amount, zero included.
     DestUnknown,
+    /// REQ-r20 §10: an input offered as returnable lacks a funding transaction, carries one whose txid is not the
+    /// outpoint its previous transaction spends, or carries a malformed one.
+    ReturnGrandparent,
+    /// REQ-r20 §10: the inputs of the transaction that paid the coin spend more than one script (several payers, or a
+    /// payjoin with the wallet's own input): the coin is not returnable, such a refund needs a voucher.
+    ReturnSeveralPayers,
+    /// REQ-r20 §10: the transaction that paid the coin has more inputs than the bound, or none that spends anything.
+    ReturnFunding,
+    /// REQ-r20 §10: an output marked as a return names an input that is not a returnable own input, or pays a script
+    /// other than the one that funded that coin.
+    ReturnScript,
+    /// REQ-r20 §10: a return above the value of the coin it returns.
+    ReturnAboveCoin,
+    /// REQ-r20 §10: two return outputs on one coin.
+    ReturnTwice,
+    /// REQ-r20 §3.4: returns exceed `destinations.return.maxPerTx`, or the class is off (a zero cap) and a return
+    /// output is present, whatever its amount.
+    CapReturnTx,
+    /// REQ-r20 §3.4: returns would exceed `destinations.return.maxPerWindow`.
+    CapReturnWindow,
     /// A trusted destination's `maxPerTx` exceeded (label).
     CapTrustedTx(String),
     /// A trusted destination's `maxPerWindow` would be exceeded (label).
@@ -191,6 +211,14 @@ impl Reason {
             Reason::CapUnlistedTx => "CAP_UNLISTED_TX",
             Reason::CapUnlistedWindow => "CAP_UNLISTED_WINDOW",
             Reason::DestUnknown => "DEST_UNKNOWN",
+            Reason::ReturnGrandparent => "RETURN_GRANDPARENT",
+            Reason::ReturnSeveralPayers => "RETURN_SEVERAL_PAYERS",
+            Reason::ReturnFunding => "RETURN_FUNDING",
+            Reason::ReturnScript => "RETURN_SCRIPT",
+            Reason::ReturnAboveCoin => "RETURN_ABOVE_COIN",
+            Reason::ReturnTwice => "RETURN_TWICE",
+            Reason::CapReturnTx => "CAP_RETURN_TX",
+            Reason::CapReturnWindow => "CAP_RETURN_WINDOW",
             Reason::CapTrustedTx(_) => "CAP_TRUSTED_TX",
             Reason::CapTrustedWindow(_) => "CAP_TRUSTED_WINDOW",
             Reason::TrustedUsageFull => "TRUSTED_USAGE_FULL",

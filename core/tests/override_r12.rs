@@ -170,7 +170,8 @@ fn state_encoding_roundtrips_and_other_versions_are_refused() {
         1usize.checked_add(65).and_then(|x| x.checked_add(nv.len())).and_then(|x| x.checked_add(9)).unwrap(); // … ‖ counter ‖ the chain's option byte
     let tail_len = 16usize.checked_add(anchor_len).and_then(|x| x.checked_add(8)).unwrap(); // own_index_bound ‖ seq ‖ anchor ‖ ops
     let ring_bytes = s.window.ring_len().checked_mul(8).and_then(|x| x.checked_add(4)).unwrap();
-    let window_len = 12usize.checked_add(ring_bytes.checked_mul(3).unwrap()).and_then(|x| x.checked_add(4)).unwrap();
+    // REQ-r20 (version 6): five rings — outflow, unlisted, fees, returns, voucher payments
+    let window_len = 12usize.checked_add(ring_bytes.checked_mul(5).unwrap()).and_then(|x| x.checked_add(4)).unwrap();
     let w_end = v4.len().checked_sub(tail_len).unwrap();
     let w_start = w_end.checked_sub(window_len).unwrap();
     let mut v3_window = s.window.origin.to_le_bytes().to_vec();
@@ -200,8 +201,19 @@ fn state_encoding_roundtrips_and_other_versions_are_refused() {
     as_v4[..2].copy_from_slice(&4u16.to_le_bytes());
     as_v4.extend_from_slice(&v4_tail);
     assert!(State::decode(&as_v4).is_err(), "a well-formed version-4 blob is refused");
+    // REQ-r20: version 5 is this body without the two rings of version 6 (returns, voucher payments), which sit
+    // after the three older rings
+    let rings3_end = w_start.checked_add(12).and_then(|x| x.checked_add(ring_bytes.checked_mul(3).unwrap())).unwrap();
+    let rings5_end = rings3_end.checked_add(ring_bytes.checked_mul(2).unwrap()).unwrap();
+    let mut as_v5 = v4[..rings3_end].to_vec();
+    as_v5[..2].copy_from_slice(&5u16.to_le_bytes());
+    as_v5.extend_from_slice(&v4[rings5_end..]);
+    assert!(State::decode(&as_v5).is_err(), "a well-formed version-5 blob is refused");
+    let mut v5_as_current = as_v5.clone();
+    v5_as_current[..2].copy_from_slice(&STATE_VERSION_WINDOW.to_le_bytes());
+    assert!(State::decode(&v5_as_current).is_err(), "a version-5 body is not a state of this build");
     // the current body under every other version number
-    for version in [0u16, 1, 2, 3, 4, 6, u16::MAX] {
+    for version in [0u16, 1, 2, 3, 4, 5, 7, u16::MAX] {
         let mut b = v4.clone();
         b[..2].copy_from_slice(&version.to_le_bytes());
         assert!(State::decode(&b).is_err(), "version {version} is refused");

@@ -221,6 +221,8 @@ fn judge_checks(
     let mut all_out = 0u64;
     let mut unlisted = 0u64;
     let mut unknown_dest = false;
+    let mut ret = 0u64;
+    let mut ret_present = false;
     let mut trusted: Vec<(String, u64)> = Vec::new();
     let mut new_bound = s.own_index_bound;
     for o in &c.outputs {
@@ -254,6 +256,11 @@ fn judge_checks(
                 all_out = add(all_out, *amount).map_err(|r| (r, false))?;
                 unlisted = add(unlisted, *amount).map_err(|r| (r, false))?;
                 unknown_dest = true;
+            }
+            OutputClass::Return { amount, .. } => {
+                all_out = add(all_out, *amount).map_err(|r| (r, false))?;
+                ret = add(ret, *amount).map_err(|r| (r, false))?;
+                ret_present = true;
             }
             OutputClass::OpReturn => {}
         }
@@ -292,6 +299,16 @@ fn judge_checks(
     } else if unlisted > m.destinations.unlisted.max_per_tx {
         reasons.push(Reason::CapUnlistedTx);
     }
+    // REQ-r20 §3.4: the return class is judged only when a return is present (a lowered cap never refuses a
+    // payment that returns nothing), and then by presence too: a zero cap is "class off", which a zero-value
+    // return must not slip under. No `payouts` at all with a return present cannot come from `classify`; refused.
+    let ret_caps = m.destinations.payouts.as_ref().map(|p| p.ret);
+    if ret_present {
+        match ret_caps {
+            Some(c) if c.max_per_tx > 0 && ret <= c.max_per_tx => {}
+            _ => reasons.push(Reason::CapReturnTx),
+        }
+    }
     for (label, v) in &trusted {
         if let Some(d) = m.destinations.trusted.iter().find(|d| &d.label == label) {
             if *v > d.max_per_tx {
@@ -317,6 +334,7 @@ fn judge_checks(
     let w_outflow = add(w.outflow_sum().ok_or_else(overflow)?, net_outflow).map_err(|r| (r, false))?;
     let w_unlisted = add(w.unlisted_sum().ok_or_else(overflow)?, unlisted).map_err(|r| (r, false))?;
     let w_fees = add(w.fees_sum().ok_or_else(overflow)?, fee).map_err(|r| (r, false))?;
+    let w_ret = add(w.ret_sum().ok_or_else(overflow)?, ret).map_err(|r| (r, false))?;
     #[cfg(feature = "hollow-test")]
     let window_caps = g.window_caps;
     #[cfg(not(feature = "hollow-test"))]
@@ -330,6 +348,9 @@ fn judge_checks(
         // payment until the window rolls.
         if m.version != crate::mandate::MANDATE_VERSION_2 && w_unlisted > m.destinations.unlisted.max_per_window {
             reasons.push(Reason::CapUnlistedWindow);
+        }
+        if ret_present && w_ret > ret_caps.map(|c| c.max_per_window).unwrap_or(0) {
+            reasons.push(Reason::CapReturnWindow);
         }
         if let Some(cap) = l.max_fee_per_window {
             if w_fees > cap {
@@ -382,6 +403,7 @@ fn judge_checks(
         s.window.outflow[h] = add(s.window.outflow[h], net_outflow).map_err(|r| (r, false))?;
         s.window.unlisted[h] = add(s.window.unlisted[h], unlisted).map_err(|r| (r, false))?;
         s.window.fees[h] = add(s.window.fees[h], fee).map_err(|r| (r, false))?;
+        s.window.ret[h] = add(s.window.ret[h], ret).map_err(|r| (r, false))?;
         s.window.trusted = w_trusted;
         s.own_index_bound = new_bound;
         s.seq = seq;
