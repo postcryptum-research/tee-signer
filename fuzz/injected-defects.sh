@@ -14,8 +14,21 @@ cd "$ROOT"
 rc=0
 gate() {
   (cd fuzz && cargo test -q --no-default-features --test replay 2>&1 \
-    | grep -E 'test result|fails its oracle|C-R10|C-R9|F10|Dec::|not reflexive|STATE_INVALID|POLICY_TOO_EXPENSIVE|R11|R12|R17|ops|ARM_|P[1-6]: ' | sed 's/^thread.*panicked at //' | sort -u | head -6)
+    | grep -E 'test result|fails its oracle|C-R10|C-R9|F10|Dec::|not reflexive|STATE_INVALID|POLICY_TOO_EXPENSIVE|R11|R12|R17|ops|ARM_|P[1-6]: ' | sed 's/^thread.*panicked at //' | sort -u)
 }
+# RED means the gate FAILED: cargo's own failure line, or the replay test naming an input that fails its oracle.
+# A green summary also contains the word "failed" ("8 passed; 0 failed"), so the word alone proves nothing.
+red() { echo "$1" | grep -qE 'test result: FAILED|fails its oracle'; }
+# The gate RAN: cargo printed a result line. An edit that does not build prints none — that is a broken case, not a
+# defect the oracles caught.
+ran() { echo "$1" | grep -q 'test result'; }
+# The core's own tests of the two classes of a version 2 mandate: they assert each refusal BY NAME, so a guard whose
+# removal leaves another refusal in its place is still caught (REQ-r20; `case_core` below).
+gate_core() {
+  (cd core && cargo test -q --test return_r20 --test voucher_r20 --test payouts_r20 2>&1 \
+    | grep -E 'test result|panicked|left:|right:' | sed 's/^thread.*panicked at //' | sort -u)
+}
+case_core() { GATE=gate_core case_ "$@"; }
 case_() { # <name> <file> <sed-expr> <text that must be present after the edit>
   local name=$1 file=$2 expr=$3 must=$4 out
   if [ -n "${ONLY:-}" ] && ! [[ $name =~ $ONLY ]]; then return; fi
@@ -23,11 +36,19 @@ case_() { # <name> <file> <sed-expr> <text that must be present after the edit>
   sed -i -E "$expr" "$file"
   if ! grep -qF -- "$must" "$file"; then echo "   the edit did not apply (expected: $must)"; git checkout -- core/ enclave/rcore/src/; rc=3; return; fi
   git --no-pager diff --stat core/ enclave/rcore/src/ | tail -1 | sed 's/^/   /'
-  out=$(gate)
-  echo "$out" | sed 's/^/   /'
-  if echo "$out" | grep -q 'failed'; then echo "   → CAUGHT by the replay gate"; else echo "   → NOT CAUGHT — a hollow oracle"; rc=1; fi
+  out=$(${GATE:-gate})
+  echo "$out" | head -6 | sed 's/^/   /'
+  if ! ran "$out"; then echo "   → the gate did not run after the edit (it does not build?) — a broken case"; [ "$rc" = 1 ] || rc=3
+  elif red "$out"; then echo "   → CAUGHT by ${GATE:+the core's own tests}${GATE:-the replay gate}"
+  else echo "   → NOT CAUGHT — a hollow oracle"; rc=1; fi
   git checkout -- core/ enclave/rcore/src/
 }
+
+if [ -z "${SKIP_BASELINE:-}" ]; then
+  echo "== baseline: the replay gate on the untouched tree"
+  base=$(gate); echo "$base" | head -6 | sed 's/^/   /'
+  if red "$base" || ! echo "$base" | grep -q 'test result: ok'; then echo "   the gate is not green before any edit; no verdict would mean anything"; exit 4; fi
+fi
 
 case_ "C-R10-2: Mandate::decode without finish() (trailing bytes accepted)" \
   core/src/mandate.rs 's/^(\s+)d\.finish\(\)\?;$/\1let _ = d.remaining();/' 'let _ = d.remaining();'
@@ -211,6 +232,21 @@ case_ "R20 voucher: the list's bound dropped" \
   core/src/judge.rs 's/\} else if used\.len\(\) >= crate::voucher::MAX_USED \{/} else if false {/' '} else if false {'
 case_ "R20 voucher: the window cap dropped (a class switched off pays)" \
   core/src/judge.rs 's/if !vouchers\.is_empty\(\) \&\& !within \{/if false {/' 'if false {'
+# --- REQ-r20, by the core's own tests: the refusals the scripted fuzz model does not reach, and the one with a second guard behind it ---
+case_core "R20 return: two returns on one coin accepted" \
+  core/src/classify.rs 's/^        if \*used \{$/        if false {/' '        if false {'
+case_core "R20 return: a coin on the change branch reaches the next check (another refusal, or none)" \
+  core/src/classify.rs 's/if change_coin\.get\(input\)\.copied\(\)\.unwrap_or\(false\) \{/if false {/' 'if false {'
+case_core "R20 return: the count of coins offered as returnable unbounded" \
+  core/src/classify.rs 's/\.count\(\) > crate::ret::RETURN_MAX_COINS \{/.count() > usize::MAX {/' '.count() > usize::MAX {'
+case_core "R20 voucher: the count of voucher outputs unbounded" \
+  core/src/classify.rs 's/if returns_on \&\& vouchers > crate::voucher::MAX_PER_TX \{/if false {/' 'if false {'
+case_core "R20: an unknown destination no longer refused under version 2" \
+  core/src/judge.rs 's/^        if unknown_dest \{$/        if false {/' '        if false {'
+case_core "R20 return: the per-transaction cap dropped" \
+  core/src/judge.rs 's/_ => reasons\.push\(Reason::CapReturnTx\),/_ => {}/' '_ => {}'
+case_core "R20 return: the window cap dropped" \
+  core/src/judge.rs 's/if ret_present \&\& !matches!\(ret_caps, Some\(c\) if c\.max_per_window > 0 \&\& w_ret <= c\.max_per_window\) \{/if false {/' 'if false {'
 
 echo "== core/ and enclave/rcore/src/ restored: $([ -z "$(git status --porcelain core/ enclave/rcore/src/)" ] && echo clean || echo 'DIRTY — check git status')"
 [ "$rc" = 0 ] && echo "== every injected defect was caught" || echo "== rc=$rc (1 = a defect was NOT caught; 3 = an edit did not apply)"
