@@ -5,6 +5,7 @@
 # core/ is clean at the end. Nothing is committed; nothing here ever reaches main.
 #   fuzz/injected-defects.sh            run every case
 #   ONLY='R17' fuzz/injected-defects.sh run the cases whose name matches the regex (a round's own cases)
+#   SHARD=2/8 fuzz/injected-defects.sh  run every eighth case from the third (CI: .github/workflows/injected-defects.yml)
 # The auditor re-runs this in a decorrelated clone (RESP-r10 C7). Cases are phase 1 (decoders); phase 2
 # adds the Σ-overflow guard (F7) and the C-R9-C freshness gate (F10); R12 adds the override bindings.
 set -uo pipefail
@@ -22,9 +23,15 @@ red() { echo "$1" | grep -qE 'test result: FAILED|fails its oracle'; }
 # The gate RAN: cargo printed a result line. An edit that does not build prints none — that is a broken case, not a
 # defect the oracles caught.
 ran() { echo "$1" | grep -q 'test result'; }
+# SHARD=i/n runs every n-th case starting at the i-th (0-based), counted over ALL cases in file order — for the CI
+# workflow, which runs the shards side by side; every case is in exactly one shard whatever its name.
+idx=0; ran_cases=0
 case_() { # <name> <file> <sed-expr> <text that must be present after the edit>
   local name=$1 file=$2 expr=$3 must=$4 out
+  local mine=$idx; idx=$((idx + 1))
+  if [ -n "${SHARD:-}" ] && [ $((mine % ${SHARD#*/})) != "${SHARD%/*}" ]; then return; fi
   if [ -n "${ONLY:-}" ] && ! [[ $name =~ $ONLY ]]; then return; fi
+  ran_cases=$((ran_cases + 1))
   echo "== $name"
   sed -i -E "$expr" "$file"
   if ! grep -qF -- "$must" "$file"; then echo "   the edit did not apply (expected: $must)"; git checkout -- core/ enclave/rcore/src/; rc=3; return; fi
@@ -198,5 +205,7 @@ case_ "R17 S1: SIGN no longer compares the judged mandate (a payout judged befor
   enclave/rcore/src/ops.rs 's/if lj\.mandate_hash != s\.mandate\.hash\(\) \{/if false \&\& lj.mandate_hash != s.mandate.hash() {/' 'if false && lj.mandate_hash != s.mandate.hash() {'
 
 echo "== core/ and enclave/rcore/src/ restored: $([ -z "$(git status --porcelain core/ enclave/rcore/src/)" ] && echo clean || echo 'DIRTY — check git status')"
-[ "$rc" = 0 ] && echo "== every injected defect was caught" || echo "== rc=$rc (1 = a defect was NOT caught; 3 = an edit did not apply)"
+echo "== $ran_cases of $idx cases run${SHARD:+ (shard $SHARD)}${ONLY:+ (ONLY=$ONLY)}"
+[ "$ran_cases" -gt 0 ] || { echo "== no case ran: nothing was proven"; exit 5; }
+[ "$rc" = 0 ] && echo "== every injected defect was caught" || echo "== rc=$rc (1 = a defect was NOT caught; 3 = an edit did not apply, or the gate did not run after it)"
 exit "$rc"
