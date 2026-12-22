@@ -32,6 +32,7 @@ run from it). Our own evidence: a spend signed by a stock Rust crate confirmed o
 |---|---|---|
 | Output | witness v2, 32-byte program = Merkle root of the leaves, no internal key, no key path | `interpreter.cpp:2275–2318` |
 | Leaf | `<2592-byte key> 0xbb`, leaf version `0xc0`; control block `0xc1 ‖ 32·m` | `script.h:229`, `interpreter.cpp:2300` |
+| One-leaf output | a depth-zero leaf is executed like any other: the witness v2 branch has no case for depth zero, checks that the leaf hashes to the program, then runs a `0xc0` leaf's script; opcode `0xbb` is kept out of the always-succeeds range; P2MR is enforced in every block and the ML-DSA opcodes from height 1; the node's own wallet builds this shape (depth-0 control block). A leaf version other than `0xc0` succeeds without a script in blocks (refused only by relay policy), so the classifier's "control block exactly `0xc1`" is what keeps our output from being that | `interpreter.cpp:2275–2318`, `script.cpp:354`, `validation.cpp:2163`, `chainparams.cpp:193`, `policy.cpp:28–43` (read 2026-12-22 at the same commit) |
 | Signature | FIPS 204 pure ML-DSA-87, empty context, over the 32-byte sighash; 4627 bytes + mandatory hash-type byte | `interpreter.cpp:116, 1965` |
 | Sighash | BIP-341 script path unchanged: tags `TapSighash`/`TapLeaf`/`TapBranch`, ext_flag 1, key_version 0, codesep `0xffffffff`; type 0x00 refused | `interpreter.cpp:1678–1778` |
 | Header | 80 bytes, double SHA-256, MTP over 11; future-time limit 15 min | `block.h:25`, `chain.h:24, 287` |
@@ -155,6 +156,14 @@ differential; the negative vectors; the object-code check; stack/time measuremen
 hashes; docs in the same change (THREAT-MODEL, DESIGN, POLICY, ENCLAVE, FAQ in both languages, deploy README:
 every owner step for a wallet on this network); a recorded run: a transfer signed under an installed mandate on
 the public testnet, and a refusal of the same transfer over the cap.
+
+**The node refuses a bad signature (added 2026-12-22, the co-author's point).** BIP 360 changed what a
+depth-zero leaf means between its versions (before 0.13.0 of 2026-12-04 such an output could be spent by anyone),
+and a confirmed spend does not tell the two apart: an output that anyone can spend accepts a valid signature too.
+So the recorded run includes, on this network and on any other before coins go to an address of ours there: the
+same spend with one byte of the signature changed is refused by the node, and the refusal's reason is the
+signature. Our spend of 2026-12-08 does not show this; the reading of the node's source in §1 does, for this
+network.
 
 ## 10. Addendum (2026-12-16): the conditions of the DESIGN-PASS, taken
 
