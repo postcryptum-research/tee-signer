@@ -143,7 +143,7 @@ owner unfreezes.
 
 ## Honest tiers
 
-| Tier | Hardware | Closes the November 2026 attack | Protects from root on the server |
+| Tier | Hardware | Closes the November 2026 attack as reported | Protects from root on the server |
 |---|---|---|---|
 | **T1** | SGX1 without FLC (cheap bare metal, e.g. Xeon E3 v5/v6); the enclave can only be launched in debug mode; no remote attestation. **The project's build-and-test tier: it runs, but not for money** | yes | **no** — root reads a debug enclave |
 | **T2** | SGX with FLC + DCAP (Azure DCsv3, Xeon E-2200+, Ice Lake+); non-debug launch; the enclave's identity is attested and verified on the owner's machine | yes | the seed: yes; the balance: yes in the pause build — a rollback needs a restart and a restart needs your key, or with a TPM the TPM's proof that the state is the latest (scenario 3); with the TPM's chain index (R18) one copy of a state signs, while a wallet on the counter alone keeps issue #63; an `AUTO_ARM` build forfeits the pause and, without a TPM, the exposure is the hot-wallet float again |

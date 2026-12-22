@@ -371,8 +371,7 @@ Written the way an attacker thinks: who they are, what they do, what they get. T
 the example mandate in [`POLICY.md`](POLICY.md): unlisted payouts capped at 0.01 BTC per
 transaction and 0.05 BTC per window of 144 blocks.
 
-1. **Logged in as your BTCPay admin, or running a plugin they planted** (the November 2026
-   attack). They make the enclave pay to their own addresses: 0.01 BTC per transaction, 0.05 BTC
+1. **Logged in as your BTCPay admin, or running a plugin they planted** (the November 2026 attack, as the press reported it). They make the enclave pay to their own addresses: 0.01 BTC per transaction, 0.05 BTC
    per window, then nothing until the next window — whether or not you are awake. They cannot take the rest
    and cannot take the seed. *Closed down to the window budget, on both tiers.* What no enclave
    closes: a BTCPay admin can also swap the store's wallet for an xpub of their own, and customers

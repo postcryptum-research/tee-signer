@@ -142,7 +142,7 @@ What an attacker can still steal, scenario by scenario: [`docs/HOW_IT_WORKS.md`]
 | **T1** | SGX1 without Flexible Launch Control (cheap bare metal, e.g. Xeon E3 v5/v6) | **Build and test, not for money.** Closes every non-root compromise of the host (with `ptrace_scope ≥ 2`), but launches only in debug mode, which root can read; no remote attestation |
 | **T0** | software signer, no TEE | dev and CI only |
 
-Both T1 and T2 close the November 2026 attack; physical and Intel-level attackers are out of scope on every
+Both T1 and T2 close the November 2026 attack as reported (an attacker acting as the BTCPay admin); physical and Intel-level attackers are out of scope on every
 tier. Why T1 launches only in debug: [`docs/ENCLAVE.md`](docs/ENCLAVE.md#7-build-gates-enclavemakefile-each-a-hard-failure);
 adversaries, invariants and residual risks: [`docs/THREAT-MODEL.md`](docs/THREAT-MODEL.md).
 
