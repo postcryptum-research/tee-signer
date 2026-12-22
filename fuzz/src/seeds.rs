@@ -249,6 +249,8 @@ fn build() -> Honest {
         pending_hash: None,
         nonce: 1,
         ops: 3,
+        ret: 0,
+        voucher: 0,
     };
     let receipt_sig = sign_digest_secp(&secp, &identity_sk, &receipt.digest());
     let card = IdentityCard {

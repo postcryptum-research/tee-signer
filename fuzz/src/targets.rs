@@ -706,14 +706,17 @@ pub fn receipt_decode(data: &[u8]) {
     if version == signer_core::receipt::RECEIPT_VERSION {
         assert_eq!(r.encode(), data, "C-R10-2: Receipt accepted non-canonical bytes");
     } else {
-        assert_eq!(r.ops, 0, "a version-1 receipt decodes with ops = 0");
-        let re = r.encode();
-        assert_eq!(u16::from_le_bytes([re[0], re[1]]), signer_core::receipt::RECEIPT_VERSION, "re-encodes as v2");
+        if version == signer_core::receipt::RECEIPT_VERSION_1 {
+            assert_eq!(r.ops, 0, "a version-1 receipt decodes with ops = 0");
+        }
         assert_eq!(
-            Receipt::decode(&re).expect("the v2 re-encoding decodes"),
-            r,
-            "the v2 re-encoding is the same receipt"
+            (r.ret, r.voucher),
+            (0, 0),
+            "a receipt from before REQ-r20 decodes with no return and no voucher sum"
         );
+        let re = r.encode();
+        assert_eq!(u16::from_le_bytes([re[0], re[1]]), signer_core::receipt::RECEIPT_VERSION, "re-encodes as current");
+        assert_eq!(Receipt::decode(&re).expect("the re-encoding decodes"), r, "the re-encoding is the same receipt");
     }
     let _ = r.digest();
 }

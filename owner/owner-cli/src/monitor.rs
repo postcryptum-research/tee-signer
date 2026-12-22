@@ -1206,6 +1206,8 @@ mod tests {
             pending_hash: None,
             nonce: 0,
             ops,
+            ret: 0,
+            voucher: 0,
         };
         let mut bytes = r.encode();
         let sig = signer_core::sign::sign_digest_secp(&secp, sk, &r.digest());

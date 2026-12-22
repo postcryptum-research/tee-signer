@@ -7,8 +7,11 @@ use alloc::vec::Vec;
 use crate::encoding::{Dec, DecodeError, Enc};
 use crate::judge::Summary;
 
-/// Receipt encoding version. Version 2 (REQ-r12) appends `ops`; version 1 still decodes with `ops = 0`.
-pub const RECEIPT_VERSION: u16 = 2;
+/// Receipt encoding version. Version 3 (REQ-r20) appends the sums of returns and of voucher payments; version 2
+/// (REQ-r12) appended `ops`. The earlier versions still decode, with zero for what they lack.
+pub const RECEIPT_VERSION: u16 = 3;
+/// The version before REQ-r20.
+pub const RECEIPT_VERSION_2: u16 = 2;
 /// The version before REQ-r12.
 pub const RECEIPT_VERSION_1: u16 = 1;
 /// Signature domain.
@@ -43,6 +46,11 @@ pub struct Receipt {
     /// `ops + 1`). The monitor reads `ops` from receipts — the signed channel — and alarms on a regression
     /// or a repeat, as it does for `seq`.
     pub ops: u64,
+    /// REQ-r20: Σ returns. With `voucher` below it lets the owner's monitor see by which class money left: a
+    /// return pays whoever holds the payer's key, so returns the owner did not expect are the sign to look for.
+    pub ret: u64,
+    /// REQ-r20: Σ voucher payments.
+    pub voucher: u64,
 }
 
 impl Receipt {
@@ -61,6 +69,8 @@ impl Receipt {
             pending_hash: s.pending_hash,
             nonce: s.nonce,
             ops: s.ops,
+            ret: s.ret,
+            voucher: s.voucher,
         }
     }
 
@@ -83,19 +93,22 @@ impl Receipt {
                 e.fixed(h);
             })
             .u64(self.nonce)
-            .u64(self.ops);
+            .u64(self.ops)
+            .u64(self.ret)
+            .u64(self.voucher);
         e.finish()
     }
 
-    /// Strict decode. Both versions are read (kept on purpose, RESP-r17 ruling 3): the owner's monitor reads the
+    /// Strict decode. Every version is read (kept on purpose, RESP-r17 ruling 3): the owner's monitor reads the
     /// receipt logs of earlier wallets with this decoder; the enclave decodes only a receipt it encoded itself, which
     /// is the current version.
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut d = Dec::new(bytes);
         let version = d.u16()?;
-        if version != RECEIPT_VERSION && version != RECEIPT_VERSION_1 {
+        if version != RECEIPT_VERSION && version != RECEIPT_VERSION_2 && version != RECEIPT_VERSION_1 {
             return Err(DecodeError);
         }
+        let (v2, v3) = (version != RECEIPT_VERSION_1, version == RECEIPT_VERSION);
         let r = Receipt {
             enclave_id: d.fixed()?,
             seq: d.u64()?,
@@ -110,7 +123,9 @@ impl Receipt {
             mandate_hash: d.fixed()?,
             pending_hash: d.option(|d| d.fixed())?,
             nonce: d.u64()?,
-            ops: if version == RECEIPT_VERSION { d.u64()? } else { 0 },
+            ops: if v2 { d.u64()? } else { 0 },
+            ret: if v3 { d.u64()? } else { 0 },
+            voucher: if v3 { d.u64()? } else { 0 },
         };
         d.finish()?;
         Ok(r)

@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use signer_core::reason::Refusal;
-use signer_core::receipt::{Receipt, RECEIPT_VERSION_1};
+use signer_core::receipt::{Receipt, RECEIPT_VERSION_1, RECEIPT_VERSION_2};
 use signer_core::state::{State, STATE_VERSION_WINDOW};
 use signer_core::update::Message;
 
@@ -251,15 +251,26 @@ fn receipt_v2_carries_ops_and_v1_decodes() {
         pending_hash: None,
         nonce: 3,
         ops: 11,
+        ret: 700,
+        voucher: 900,
     };
     let bytes = r.encode();
     assert_eq!(Receipt::decode(&bytes).unwrap(), r);
-    // a version-1 receipt: the same fields without the trailing ops
+    // a version-2 receipt (before REQ-r20): the same fields without the trailing sums of returns and vouchers
+    let mut v2 = RECEIPT_VERSION_2.to_le_bytes().to_vec();
+    v2.extend_from_slice(&bytes[2..bytes.len().checked_sub(16).unwrap()]);
+    let d = Receipt::decode(&v2).expect("a version-2 receipt decodes");
+    assert_eq!((d.ops, d.ret, d.voucher), (11, 0, 0));
+    // a version-1 receipt: without the trailing ops as well
     let mut v1 = RECEIPT_VERSION_1.to_le_bytes().to_vec();
-    v1.extend_from_slice(&bytes[2..bytes.len().checked_sub(8).unwrap()]);
+    v1.extend_from_slice(&bytes[2..bytes.len().checked_sub(24).unwrap()]);
     let d = Receipt::decode(&v1).expect("a version-1 receipt decodes");
-    assert_eq!(d.ops, 0);
+    assert_eq!((d.ops, d.ret, d.voucher), (0, 0, 0));
     assert_eq!((d.seq, d.nonce), (4, 3));
+    // a version does not read another's length: the current bytes under an older version number are refused
+    let mut wrong = RECEIPT_VERSION_2.to_le_bytes().to_vec();
+    wrong.extend_from_slice(&bytes[2..]);
+    assert!(Receipt::decode(&wrong).is_err());
 }
 
 /// The v1 `Arm`/`Anchor` wire shape (no `ops_seen`, no `expected_policy`) does not decode: no downgrade.
