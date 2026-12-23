@@ -275,7 +275,8 @@ with no timelock and no cancel (THREAT-MODEL V5). The owner's decision of 2026-1
 `docs/audit/RESP-r20-impl-2026-12-23.md`): a file-based owner key stays the accepted floor for such a mandate too.
 What a stolen file-based owner key can take at once is then bounded by `voucher.maxPerWindow` per window, and the
 class is off unless the mandate turns it on. `owner-cli` prints this before it signs a mandate with the class on;
-nothing refuses a file-based key. A separate voucher key, or a hardware owner key, takes that power away again.
+nothing refuses a file-based key. A hardware owner key takes that power from a thief of the file. So would a
+separate voucher key, which the core supports, but `owner-cli` writes no such key today (THREAT-MODEL V5).
 
 Why the floor is sound: the owner key is not a theft-capable key on its own — a thief with it can
 only submit a loosening (timelocked, cancellable by the cold recovery key) or a tightening (DoS),
