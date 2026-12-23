@@ -36,11 +36,13 @@ pub mod mandate;
 pub mod proto;
 pub mod reason;
 pub mod receipt;
+pub mod ret;
 pub mod sign;
 pub mod state;
 pub mod tpm_attest;
 pub mod tpm_chain;
 pub mod update;
+pub mod voucher;
 pub mod wallet;
 
 /// The one hash this crate uses for canonical digests: SHA-256, software path only.

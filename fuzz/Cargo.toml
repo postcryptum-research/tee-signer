@@ -150,6 +150,14 @@ bench = false
 required-features = ["libfuzzer"]
 
 [[bin]]
+name = "payouts"
+path = "fuzz_targets/payouts.rs"
+test = false
+doc = false
+bench = false
+required-features = ["libfuzzer"]
+
+[[bin]]
 name = "classify"
 path = "fuzz_targets/classify.rs"
 test = false

@@ -2118,6 +2118,7 @@ mod chain_tests {
             destinations: Destinations {
                 trusted: vec![],
                 unlisted: ClassCaps { max_per_tx: 1_000_000, max_per_window: 5_000_000 },
+                payouts: None,
             },
             limits: Limits {
                 max_per_tx: 100_000_000,

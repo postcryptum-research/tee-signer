@@ -156,6 +156,26 @@ fn build() -> Honest {
         let mut m = mandate.clone();
         m.network = Network::Regtest;
         mandates.push(("other-network-regtest", m));
+        // REQ-r20: version 2 — the owner key signs vouchers; a separate voucher key; that key with the cap at zero.
+        // The pairs among them are the removal of the voucher key (which hands the power to the owner key).
+        let mut m = mandate.clone();
+        m.version = signer_core::mandate::MANDATE_VERSION_2;
+        m.destinations.unlisted = signer_core::mandate::ClassCaps { max_per_tx: 0, max_per_window: 0 };
+        m.destinations.payouts = Some(signer_core::mandate::Payouts {
+            ret: signer_core::mandate::ClassCaps { max_per_tx: 100_000, max_per_window: 200_000 },
+            voucher_max_per_window: 300_000,
+            voucher_pk: None,
+        });
+        m.limits.max_fee_per_window = Some(m.limits.max_fee_abs * 10);
+        mandates.push(("v2-owner-signs", m.clone()));
+        if let Some(p) = m.destinations.payouts.as_mut() {
+            p.voucher_pk = Some(keys.witness.pk);
+        }
+        mandates.push(("v2-voucher-key", m.clone()));
+        if let Some(p) = m.destinations.payouts.as_mut() {
+            p.voucher_max_per_window = 0;
+        }
+        mandates.push(("v2-voucher-key-cap-zero", m));
     }
     // the honest set is valid by construction — the oracles calibrated on it assume so (C-R10-5 over valid mandates)
     for (name, m) in &mandates {
@@ -249,6 +269,8 @@ fn build() -> Honest {
         pending_hash: None,
         nonce: 1,
         ops: 3,
+        ret: 0,
+        voucher: 0,
     };
     let receipt_sig = sign_digest_secp(&secp, &identity_sk, &receipt.digest());
     let card = IdentityCard {

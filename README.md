@@ -39,8 +39,11 @@ automatic, for a merchant with one BTCPay box, no operators and no security team
 - **No seed file.** The seed is generated inside the enclave and sealed to it. BTCPay keeps a watch-only
   xpub; the only other copy is a recovery blob encrypted to the merchant's offline recovery key.
 - **Every payout judged inside the enclave.** Inputs must be the wallet's own, proven by derivation and the
-  full previous transaction. Destinations are *trusted* (cold storage, an exchange) or *unlisted* (customer payouts), each
+  full previous transaction. Destinations are *trusted* (cold storage, an exchange) or *unlisted* (any other address), each
   class with a cap per transaction and a budget per window; fees are bounded. Anything else is refused, by name.
+  The *unlisted* budget is an allowance, not a protection: a compromised server can take that much per window. A
+  version 2 mandate has no such class — an address off the list is paid only as a return to the address that paid, or
+  by a voucher the owner signed (in the source, not in the deployed build; [`docs/POLICY.md`](docs/POLICY.md)).
 - **Rules that change only from the owner's device.** The owner key (a YubiKey 5, a TPM 2.0, or a keyfile
   kept off the server) signs the mandate. A loosening waits a timelock the owner can cancel. Routine
   payouts need nobody.

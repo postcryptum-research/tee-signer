@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use signer_core::reason::Refusal;
-use signer_core::receipt::{Receipt, RECEIPT_VERSION_1};
+use signer_core::receipt::{Receipt, RECEIPT_VERSION_1, RECEIPT_VERSION_2};
 use signer_core::state::{State, STATE_VERSION_WINDOW};
 use signer_core::update::Message;
 
@@ -170,7 +170,8 @@ fn state_encoding_roundtrips_and_other_versions_are_refused() {
         1usize.checked_add(65).and_then(|x| x.checked_add(nv.len())).and_then(|x| x.checked_add(9)).unwrap(); // … ‖ counter ‖ the chain's option byte
     let tail_len = 16usize.checked_add(anchor_len).and_then(|x| x.checked_add(8)).unwrap(); // own_index_bound ‖ seq ‖ anchor ‖ ops
     let ring_bytes = s.window.ring_len().checked_mul(8).and_then(|x| x.checked_add(4)).unwrap();
-    let window_len = 12usize.checked_add(ring_bytes.checked_mul(3).unwrap()).and_then(|x| x.checked_add(4)).unwrap();
+    // REQ-r20 (version 6): five rings — outflow, unlisted, fees, returns, voucher payments
+    let window_len = 12usize.checked_add(ring_bytes.checked_mul(5).unwrap()).and_then(|x| x.checked_add(4)).unwrap();
     let w_end = v4.len().checked_sub(tail_len).unwrap();
     let w_start = w_end.checked_sub(window_len).unwrap();
     let mut v3_window = s.window.origin.to_le_bytes().to_vec();
@@ -200,8 +201,19 @@ fn state_encoding_roundtrips_and_other_versions_are_refused() {
     as_v4[..2].copy_from_slice(&4u16.to_le_bytes());
     as_v4.extend_from_slice(&v4_tail);
     assert!(State::decode(&as_v4).is_err(), "a well-formed version-4 blob is refused");
+    // REQ-r20: version 5 is this body without the two rings of version 6 (returns, voucher payments), which sit
+    // after the three older rings
+    let rings3_end = w_start.checked_add(12).and_then(|x| x.checked_add(ring_bytes.checked_mul(3).unwrap())).unwrap();
+    let rings5_end = rings3_end.checked_add(ring_bytes.checked_mul(2).unwrap()).unwrap();
+    let mut as_v5 = v4[..rings3_end].to_vec();
+    as_v5[..2].copy_from_slice(&5u16.to_le_bytes());
+    as_v5.extend_from_slice(&v4[rings5_end..]);
+    assert!(State::decode(&as_v5).is_err(), "a well-formed version-5 blob is refused");
+    let mut v5_as_current = as_v5.clone();
+    v5_as_current[..2].copy_from_slice(&STATE_VERSION_WINDOW.to_le_bytes());
+    assert!(State::decode(&v5_as_current).is_err(), "a version-5 body is not a state of this build");
     // the current body under every other version number
-    for version in [0u16, 1, 2, 3, 4, 6, u16::MAX] {
+    for version in [0u16, 1, 2, 3, 4, 5, 7, u16::MAX] {
         let mut b = v4.clone();
         b[..2].copy_from_slice(&version.to_le_bytes());
         assert!(State::decode(&b).is_err(), "version {version} is refused");
@@ -239,15 +251,26 @@ fn receipt_v2_carries_ops_and_v1_decodes() {
         pending_hash: None,
         nonce: 3,
         ops: 11,
+        ret: 700,
+        voucher: 900,
     };
     let bytes = r.encode();
     assert_eq!(Receipt::decode(&bytes).unwrap(), r);
-    // a version-1 receipt: the same fields without the trailing ops
+    // a version-2 receipt (before REQ-r20): the same fields without the trailing sums of returns and vouchers
+    let mut v2 = RECEIPT_VERSION_2.to_le_bytes().to_vec();
+    v2.extend_from_slice(&bytes[2..bytes.len().checked_sub(16).unwrap()]);
+    let d = Receipt::decode(&v2).expect("a version-2 receipt decodes");
+    assert_eq!((d.ops, d.ret, d.voucher), (11, 0, 0));
+    // a version-1 receipt: without the trailing ops as well
     let mut v1 = RECEIPT_VERSION_1.to_le_bytes().to_vec();
-    v1.extend_from_slice(&bytes[2..bytes.len().checked_sub(8).unwrap()]);
+    v1.extend_from_slice(&bytes[2..bytes.len().checked_sub(24).unwrap()]);
     let d = Receipt::decode(&v1).expect("a version-1 receipt decodes");
-    assert_eq!(d.ops, 0);
+    assert_eq!((d.ops, d.ret, d.voucher), (0, 0, 0));
     assert_eq!((d.seq, d.nonce), (4, 3));
+    // a version does not read another's length: the current bytes under an older version number are refused
+    let mut wrong = RECEIPT_VERSION_2.to_le_bytes().to_vec();
+    wrong.extend_from_slice(&bytes[2..]);
+    assert!(Receipt::decode(&wrong).is_err());
 }
 
 /// The v1 `Arm`/`Anchor` wire shape (no `ops_seen`, no `expected_policy`) does not decode: no downgrade.

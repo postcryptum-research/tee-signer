@@ -39,6 +39,79 @@ fn origin(fp: &str, coin: u32, branch: u32, index: u32) -> Result<(Fingerprint, 
     ))
 }
 
+/// What a payment to an address off the mandate's list rides on (REQ-r20).
+pub enum Extra {
+    /// An ordinary payment: own, listed, or refused.
+    None,
+    /// The encoded voucher for the payment output.
+    Voucher(Vec<u8>),
+    /// The payment returns the coin to the address that paid it.
+    ReturnToPayer,
+}
+
+fn field(subtype: u8, key: Vec<u8>) -> bitcoin::psbt::raw::ProprietaryKey {
+    bitcoin::psbt::raw::ProprietaryKey { prefix: signer_core::classify::PSBT_PREFIX.to_vec(), subtype, key }
+}
+
+/// The checks this tool can make on a voucher before the enclave does: it decodes, names the payment's script and
+/// covers the amount. The signature, the enclave, the height and the nonce are the enclave's to judge.
+pub fn check_voucher(bytes: &[u8], script: &ScriptBuf, amount: u64) -> Result<()> {
+    let v =
+        signer_core::voucher::Voucher::decode(bytes).map_err(|_| anyhow!("--voucher does not decode as a voucher"))?;
+    if v.script.as_slice() != script.as_bytes() {
+        bail!("the voucher is for another address than --to");
+    }
+    if amount > v.max_amount {
+        bail!("--amount {amount} is above the voucher's {}", v.max_amount);
+    }
+    Ok(())
+}
+
+/// The transactions that funded `paying` (one per input, in input order), each checked here the way the enclave
+/// checks it: its txid is the input's, and the output it spends pays `payer`.
+pub fn check_funders(paying: &Transaction, funders: &[Transaction], payer: &ScriptBuf) -> Result<()> {
+    let n = paying.input.len();
+    if n == 0 || n > signer_core::ret::RETURN_MAX_FUNDING_INPUTS {
+        bail!(
+            "the transaction that paid this coin has {n} inputs; a return is possible with 1 to {}",
+            signer_core::ret::RETURN_MAX_FUNDING_INPUTS
+        );
+    }
+    if funders.len() != n {
+        bail!("{} funding transactions for {n} inputs", funders.len());
+    }
+    for (j, (i, g)) in paying.input.iter().zip(funders).enumerate() {
+        if g.compute_txid() != i.previous_output.txid {
+            bail!("funding transaction {j} does not have the txid input {j} spends");
+        }
+        let spent = g
+            .output
+            .get(i.previous_output.vout as usize)
+            .ok_or_else(|| anyhow!("funding transaction {j} has no output {}", i.previous_output.vout))?;
+        if &spent.script_pubkey != payer {
+            bail!(
+                "input {j} of the paying transaction was not spent from --to: a return goes to the ONE address \
+                 that paid the whole coin; this coin needs a voucher"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Mark output 0 of `psbt` as the return of its input 0 (the coin `paying` created) and attach the funding
+/// transactions the enclave reads the payer from. Refuses here what the enclave would refuse.
+pub fn mark_return(psbt: &mut Psbt, paying: &Transaction, funders: &[Transaction], payer: &ScriptBuf) -> Result<()> {
+    check_funders(paying, funders, payer)?;
+    for (j, g) in funders.iter().enumerate() {
+        let j = u8::try_from(j).map_err(|_| anyhow!("funding index"))?;
+        psbt.inputs[0].proprietary.insert(field(signer_core::classify::PSBT_IN_FUNDING_TX, vec![j]), serialize(g));
+    }
+    psbt.outputs[0]
+        .proprietary
+        .insert(field(signer_core::classify::PSBT_OUT_RETURN_OF, vec![]), 0u32.to_le_bytes().to_vec());
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build(
     xpub: &str,
@@ -53,6 +126,7 @@ pub fn build(
     amount: u64,
     fee: u64,
     change_index: u32,
+    extra: &Extra,
 ) -> Result<String> {
     let x = Xpub::from_str(xpub)?;
     let (txid_s, vout_s) = utxo.split_once(':').ok_or_else(|| anyhow!("--utxo txid:vout"))?;
@@ -103,6 +177,32 @@ pub fn build(
         output: outputs,
     };
     let mut psbt = Psbt::from_unsigned_tx(tx)?;
+    match extra {
+        Extra::None => {}
+        Extra::Voucher(bytes) => {
+            check_voucher(bytes, &dest.script_pubkey(), amount)?;
+            psbt.outputs[0].proprietary.insert(field(signer_core::classify::PSBT_OUT_VOUCHER, vec![]), bytes.clone());
+        }
+        Extra::ReturnToPayer => {
+            if branch != 0 {
+                bail!("a coin on branch {branch} is never returned (only the receive branch, 0): REQ-r20");
+            }
+            if amount > in_amount {
+                bail!("a return cannot exceed the coin");
+            }
+            let es = esplora.trim_end_matches('/');
+            let mut funders = Vec::with_capacity(prev.input.len());
+            for i in prev.input.iter().take(signer_core::ret::RETURN_MAX_FUNDING_INPUTS.saturating_add(1)) {
+                let h = crate::http()?
+                    .get(format!("{es}/tx/{}/hex", i.previous_output.txid))
+                    .send()?
+                    .error_for_status()?
+                    .text()?;
+                funders.push(deserialize::<Transaction>(&hex::decode(h.trim())?)?);
+            }
+            mark_return(&mut psbt, &prev, &funders, &dest.script_pubkey())?;
+        }
+    }
     psbt.inputs[0].non_witness_utxo = Some(prev);
     psbt.inputs[0].bip32_derivation.insert(own_pk.0, origin(fp, net.coin_type(), branch, index)?);
     if change >= 546 {
@@ -112,7 +212,7 @@ pub fn build(
     Ok(base64::engine::general_purpose::STANDARD.encode(psbt.serialize()))
 }
 
-fn parse_psbt(s: &str) -> Result<Psbt> {
+pub(crate) fn parse_psbt(s: &str) -> Result<Psbt> {
     if let Ok(b) = hex::decode(s.trim()) {
         if let Ok(p) = Psbt::deserialize(&b) {
             return Ok(p);

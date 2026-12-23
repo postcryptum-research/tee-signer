@@ -61,6 +61,11 @@ struct Hwm {
     /// the host's log is itself visible as a regression.
     #[serde(default)]
     txids: Vec<String>,
+    /// REQ-r20: the transactions whose return or voucher payment has been named in a report ("NEW return…").
+    /// Written after the report is printed, so a pass that is stopped half-way repeats the line next time and
+    /// never loses it.
+    #[serde(default)]
+    class_reported: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -89,6 +94,44 @@ struct Verified {
     net_outflow: u64,
     /// REQ-r12: the operation count the signing was judged from (the receipt is the signed channel for it).
     ops: u64,
+    /// REQ-r20: what this signing paid as returns and by voucher (zero in a receipt from before version 3).
+    ret: u64,
+    voucher: u64,
+}
+
+/// REQ-r20: what the verified receipts say left as returns and by voucher. A return pays whoever holds the payer's
+/// key, so a return the owner did not expect is what to look for: each one that is new in this pass gets a line of
+/// its own with its txid (a `seq` cannot be looked up on the chain) and its amount, and one line per class gives the
+/// total over the log. A transaction signed twice has two receipts and is counted once.
+fn class_notes(receipts: &[Verified], new: &std::collections::HashSet<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let once: Vec<&Verified> = receipts.iter().filter(|r| seen.insert(r.txid.as_str())).collect();
+    for r in once.iter().filter(|r| new.contains(&r.txid)) {
+        if r.ret > 0 {
+            out.push(format!(
+                "NEW return: {} sat went back to the address that paid, in {} (seq {}) — if you did not expect this \
+                 refund, look at it: a return pays whoever holds the payer's key",
+                r.ret, r.txid, r.seq
+            ));
+        }
+        if r.voucher > 0 {
+            out.push(format!("NEW voucher payment: {} sat paid by voucher in {} (seq {})", r.voucher, r.txid, r.seq));
+        }
+    }
+    let total = |f: fn(&Verified) -> u64| -> (usize, u64) {
+        let paid: Vec<u64> = once.iter().map(|r| f(r)).filter(|v| *v > 0).collect();
+        (paid.len(), paid.iter().fold(0u64, |a, v| a.saturating_add(*v)))
+    };
+    let (n, sum) = total(|r| r.ret);
+    if n > 0 {
+        out.push(format!("returns in this log: {sum} sat in {n} transaction(s)"));
+    }
+    let (n, sum) = total(|r| r.voucher);
+    if n > 0 {
+        out.push(format!("paid by voucher in this log: {sum} sat in {n} transaction(s)"));
+    }
+    out
 }
 
 fn now() -> u64 {
@@ -237,6 +280,8 @@ fn verify_receipt_lines(
             txid,
             net_outflow: r.net_outflow,
             ops: r.ops,
+            ret: r.ret,
+            voucher: r.voucher,
         });
     }
     Ok(out)
@@ -941,6 +986,14 @@ pub fn pass(sd: &Signerd, cfg: &Cfg) -> Result<i32> {
         }
     }
     save_state(&ack_path, &acked, &mut warn, &mut codes, &mut notes);
+    // REQ-r20: returns and voucher payments not yet named in a report (recorded as named only after the report
+    // is printed, at the end of the pass)
+    let new_txids: std::collections::HashSet<String> = receipts
+        .iter()
+        .filter(|r| (r.ret > 0 || r.voucher > 0) && !hwm.class_reported.contains(&r.txid))
+        .map(|r| r.txid.clone())
+        .collect();
+    notes.extend(class_notes(&receipts, &new_txids));
     let receipted: HashMap<&str, &Verified> = receipts.iter().map(|r| (r.txid.as_str(), r)).collect();
     for (txid, confirmed, height, net) in &chain.spends {
         match receipted.get(txid.as_str()) {
@@ -1134,6 +1187,13 @@ pub fn pass(sd: &Signerd, cfg: &Cfg) -> Result<i32> {
     if let Err(e) = journal(&cfg.journal, &line) {
         eprintln!("journal line not written: {e:#}");
     }
+    // the "NEW return / NEW voucher payment" lines are out: only now are their transactions recorded as named
+    if !new_txids.is_empty() {
+        let mut named: Vec<String> = new_txids.into_iter().collect();
+        named.sort();
+        hwm.class_reported.extend(named);
+        save_state(&hwm_path(cfg), &hwm, &mut warn, &mut codes, &mut notes);
+    }
     Ok(if alarm {
         2
     } else if warn {
@@ -1210,6 +1270,8 @@ mod tests {
             pending_hash: None,
             nonce: 0,
             ops,
+            ret: 0,
+            voucher: 0,
         };
         let mut bytes = r.encode();
         let sig = signer_core::sign::sign_digest_secp(&secp, sk, &r.digest());
@@ -1230,10 +1292,28 @@ mod tests {
         let secp = Secp256k1::new();
         let current = receipt_line(&sk, &eid, "s1", 1, 1, 5000, false);
         let bytes = hex::decode(current["receipt_hex"].as_str().unwrap()).unwrap();
-        // the same receipt as its version-1 bytes: the version number, and no trailing `ops`
+        // the same receipt as its version-1 bytes: the version number, and none of what came later (`ops`, then the
+        // sums of returns and of voucher payments: three trailing u64)
         let mut v1 = signer_core::receipt::RECEIPT_VERSION_1.to_le_bytes().to_vec();
-        v1.extend_from_slice(&bytes[2..bytes.len().checked_sub(8).unwrap()]);
+        v1.extend_from_slice(&bytes[2..bytes.len().checked_sub(24).unwrap()]);
         assert!(signer_core::receipt::Receipt::decode(&v1).is_ok());
+        // and as its version-2 bytes (what the enclave deployed on 2026-12-15 and the R19 build write): with `ops`,
+        // without the two sums. This is the case the fix is for: a new owner-cli beside an older enclave.
+        let mut v2 = signer_core::receipt::RECEIPT_VERSION_2.to_le_bytes().to_vec();
+        v2.extend_from_slice(&bytes[2..bytes.len().checked_sub(16).unwrap()]);
+        assert!(signer_core::receipt::Receipt::decode(&v2).is_ok());
+        let sig2 = signer_core::sign::sign_digest_secp(
+            &secp,
+            &sk,
+            &signer_core::domain_digest(signer_core::receipt::DOMAIN, &v2),
+        );
+        let mut line = current.clone();
+        line["receipt_hex"] = serde_json::json!(hex::encode(&v2));
+        line["sig_hex"] = serde_json::json!(hex::encode(sig2));
+        let (mut codes, mut notes) = (Vec::new(), Vec::new());
+        let v = verify_receipt_lines(&serde_json::json!([line]), &pk, &eid, &mut codes, &mut notes).unwrap();
+        assert!(codes.is_empty(), "version 2: {codes:?} {notes:?}");
+        assert_eq!(v.len(), 1);
         let sig = signer_core::sign::sign_digest_secp(
             &secp,
             &sk,
@@ -1255,6 +1335,35 @@ mod tests {
         let (mut codes, mut notes) = (Vec::new(), Vec::new());
         verify_receipt_lines(&serde_json::json!([line]), &pk, &eid, &mut codes, &mut notes).unwrap();
         assert_eq!(codes, vec!["RECEIPT_SIG".to_string()]);
+    }
+
+    /// REQ-r20: the report names each new return and voucher payment with its txid, gives the totals, counts a
+    /// transaction signed twice once, and says nothing when nothing left by these classes.
+    #[test]
+    fn the_report_names_new_returns_and_vouchers_and_counts_a_transaction_once() {
+        let v = |seq: u64, tx: u8, ret: u64, voucher: u64| Verified {
+            session_id: "s".into(),
+            seq,
+            txid: format!("{tx:064x}"),
+            net_outflow: 1,
+            ops: seq,
+            ret,
+            voucher,
+        };
+        let none = std::collections::HashSet::new();
+        assert!(class_notes(&[v(1, 1, 0, 0), v(2, 2, 0, 0)], &none).is_empty());
+        // seq 2 and 3 are one transaction signed twice; seq 4 is the new return; seq 5 a new voucher payment
+        let log = [v(1, 1, 0, 0), v(2, 2, 700, 0), v(3, 2, 700, 0), v(4, 4, 300, 0), v(5, 5, 0, 5_000)];
+        let new: std::collections::HashSet<String> = [format!("{:064x}", 4), format!("{:064x}", 5)].into();
+        let notes = class_notes(&log, &new);
+        assert_eq!(notes.len(), 4, "{notes:?}");
+        assert!(notes[0]
+            .starts_with(&format!("NEW return: 300 sat went back to the address that paid, in {:064x} (seq 4)", 4)));
+        assert!(notes[1].starts_with(&format!("NEW voucher payment: 5000 sat paid by voucher in {:064x} (seq 5)", 5)));
+        assert_eq!(notes[2], "returns in this log: 1000 sat in 2 transaction(s)");
+        assert_eq!(notes[3], "paid by voucher in this log: 5000 sat in 1 transaction(s)");
+        // nothing new: the totals only
+        assert_eq!(class_notes(&log, &none).len(), 2);
     }
 
     #[test]
