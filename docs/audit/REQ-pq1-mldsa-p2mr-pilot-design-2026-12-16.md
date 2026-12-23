@@ -169,10 +169,17 @@ any other network, before coins go to an address of ours there, one of two thing
 node's source, or this test, which needs no mining:
 
 - two block proposals on the current tip through `getblocktemplate` in `proposal` mode (it runs the block's
-  validation and skips only the proof of work, `rpc/mining.cpp:667–694`), differing only in one byte of the
-  signature and in the witness commitment that follows from it: the block with the good spend is accepted, the
-  other is refused. It takes the pair, because the node may answer only `block-validation-failed`
-  (`validation.cpp:2475`);
+  validation and skips only the proof of work, `rpc/mining.cpp:667–694`). The second differs from the first in one
+  byte of the signature and is rebuilt from it in full: the witness commitment in the coinbase, the coinbase's
+  txid that follows from it, and the Merkle root in the header (corrected 2026-12-23 after the co-author's second
+  review: `proposal` mode checks that root, `rpc/mining.cpp:692`, so a block rebuilt only as far as the commitment
+  is refused before any script runs). The block with the good spend is accepted. The other must be refused by the
+  script check, and the test names the answer it accepts: `block-validation-failed` on a node that checks scripts
+  in parallel threads (`validation.cpp:2475`), or `mandatory-script-verify-flag-failed (…)` naming the signature on
+  a node without such threads (`validation.cpp:2443–2446`, `:1934`). Any other refusal — `bad-txnmrklroot`
+  (`:3694`), `bad-witness-merkle-match` (`:3917`), `bad-witness-nonce-size` (`:3913`) — means that the block was
+  built wrong and shows nothing about the signature. It takes the pair, because `block-validation-failed` alone
+  does not say which check failed;
 - the same changed spend offered to the mempool is refused. On its own this shows only what a node relays: here the
   refusal comes from `NULLFAIL`, a relay rule (`interpreter.cpp:1296`, `policy.h:131`), while in a block the same
   script ends false (`interpreter.cpp:2109`), and a node may hold its mempool to a rule that its blocks do not
