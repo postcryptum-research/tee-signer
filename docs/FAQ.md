@@ -803,10 +803,19 @@ for an index's very first step once, at `init`; a new index at the same handle s
 ever write it. This is deliberate: it is what stops a copy of an old state from being walked forward on a fresh
 index. Your coins are not on the server: restore the seed from the recovery blob
 (["The server died…"](#the-server-died--the-disk-is-gone--the-provider-deleted-the-vm-are-the-coins-lost)), sweep
-to a new wallet, and `init` a new one — on a free chain handle, or after `tpm-teardown --chain-index` removed the
-dead index. (A cleared or replaced TPM ended the wallet on that server before the chain existed too: the
+to a new wallet, and `init` a new one — on a free chain handle, or after `tpm-teardown --chain-only --chain-index 0x…`
+removed the dead index. (A cleared or replaced TPM ended the wallet on that server before the chain existed too: the
 attestation key goes with it. What is new is the case where only the chain index is lost.)
-`tpm-teardown --chain-index 0x…` removes a chain index only with a `tpm-info` file taken **after**
+The command has two forms, and they remove different things:
+
+- `signerd tpm-teardown --chain-only --chain-index 0x… --setup-file <tpm-info after init>` removes the chain
+  index and nothing else. The attestation key and the counter stay, and with them the provenance check you did
+  at `tpm-setup`: the next wallet is born on the same two objects.
+- `signerd tpm-teardown --ak-handle 0x… --nv-index 0x… [--chain-index 0x…] --setup-file …` removes the
+  attestation key and the counter, and the chain index too when it is named. After it the server needs a new
+  `tpm-setup` and a new `tpm-verify-ak` before any wallet can be born bound.
+
+Either form removes a chain index only with a `tpm-info` file taken **after**
 `init` (it holds the index's Name; `tpm-setup.json` does not, the index did not exist yet) — keep one beside
 `tpm-setup.json`. Root on the server could always stop your wallet by deleting its state file; deleting the
 index is the same power, with the same answer.

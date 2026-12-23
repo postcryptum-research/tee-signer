@@ -248,4 +248,27 @@ import json,sys;d=json.load(sys.stdin); assert d['boot_armed'] is True and d['tp
 print('  re-anchored with the chain:', {k:d[k] for k in ['boot_armed','tpm_expected']})"
 "$OC" freeze >/dev/null; "${OCG[@]}" unfreeze --key "$S/owner.key" >/dev/null
 "${OCG[@]}" status | python3 -c "import json,sys;d=json.load(sys.stdin); assert d['tpm_last_fresh'] is True and d['frozen'] is False, d; print('  and it serves again ✓')"
-echo "e2e-tss-local: OK (REQ-r9 against a real TPM, REQ-r12 the override over a count regression, R14 a wallet born bound, REQ-r18 its chain index; proofs: $S)"
+echo "=== issue #75: tpm-teardown --chain-only removes the chain index ALONE (the FAQ's command form); the key and the counter stay ==="
+if out=$("$SD" tpm-teardown --tcti "$TCTI" --chain-only --chain-index "$CH" --setup-file "$S/tpm-setup.json" 2>&1); then echo "UNEXPECTED: chain-only teardown by a record without a chain accepted: $out"; exit 1; fi
+case "$out" in *REFUSED*"does not record a chain index"*) echo "  a record taken before init (no chain in it) → refused ✓";; *) echo "UNEXPECTED: $out"; exit 1;; esac
+python3 -c "import json;d=json.load(open('$S/tpm-chain-record.json'));d['chain_name_hex']='000b'+'cd'*32;json.dump(d,open('$S/tpm-chain-record-wrong.json','w'))"
+if out=$("$SD" tpm-teardown --tcti "$TCTI" --chain-only --chain-index "$CH" --setup-file "$S/tpm-chain-record-wrong.json" 2>&1); then echo "UNEXPECTED: chain-only teardown by a record naming another index accepted: $out"; exit 1; fi
+case "$out" in *REFUSED*"its Name differs"*) echo "  a record naming another chain index → refused ✓";; *) echo "UNEXPECTED: $out"; exit 1;; esac
+if out=$("$SD" tpm-teardown --tcti "$TCTI" --chain-only --chain-index "$NV" --setup-file "$S/tpm-chain-record.json" 2>&1); then echo "UNEXPECTED: chain-only teardown aimed at the COUNTER accepted: $out"; exit 1; fi
+case "$out" in *REFUSED*"not a tee-signer chain index"*) echo "  the counter's handle given as the chain index → refused: not a chain index ✓";; *) echo "UNEXPECTED: $out"; exit 1;; esac
+if out=$("$SD" tpm-teardown --tcti "$TCTI" --chain-only --chain-index "$CH" --ak-handle "$AK" --nv-index "$NV" --setup-file "$S/tpm-chain-record.json" 2>&1); then echo "UNEXPECTED: --chain-only together with the key and the counter accepted: $out"; exit 1; fi
+echo "  --chain-only together with --ak-handle/--nv-index → refused by the command line ✓"
+if out=$("$SD" tpm-teardown --tcti "$TCTI" --chain-only --setup-file "$S/tpm-chain-record.json" 2>&1); then echo "UNEXPECTED: --chain-only without --chain-index accepted: $out"; exit 1; fi
+echo "  --chain-only without --chain-index → refused by the command line ✓"
+tpm2_getcap handles-persistent > "$S/h3.txt"; tpm2_getcap handles-nv-index >> "$S/h3.txt"
+grep -qi "^- $(norm "$AK")$" "$S/h3.txt" && grep -qi "^- $(norm "$NV")$" "$S/h3.txt" && grep -qi "^- $(norm "$CH")$" "$S/h3.txt" || { echo "UNEXPECTED: a refused chain-only teardown removed something"; exit 1; }
+echo "  the refusals removed nothing ✓"
+# the TPM library logs its "Closing context" lines on stdout: the command's own lines are the ones without its tag
+out=$("$SD" tpm-teardown --tcti "$TCTI" --chain-only --chain-index "$CH" --setup-file "$S/tpm-chain-record.json" 2>/dev/null | grep -v 'tss_esapi::')
+case "$out" in "undefined chain index "*) echo "  $out ✓";; *) echo "UNEXPECTED: $out"; exit 1;; esac
+[ "$(printf '%s\n' "$out" | wc -l)" = 1 ] || { echo "UNEXPECTED: chain-only teardown reported more than the chain index: $out"; exit 1; }
+tpm2_getcap handles-persistent > "$S/h4.txt"; tpm2_getcap handles-nv-index >> "$S/h4.txt"
+if grep -qi "^- $(norm "$CH")$" "$S/h4.txt"; then echo "UNEXPECTED: the chain index is still defined"; exit 1; fi
+grep -qi "^- $(norm "$AK")$" "$S/h4.txt" && grep -qi "^- $(norm "$NV")$" "$S/h4.txt" || { echo "UNEXPECTED: chain-only teardown removed the key or the counter"; exit 1; }
+echo "  the chain index is gone; the attestation key and the counter are still there ✓"
+echo "e2e-tss-local: OK (REQ-r9 against a real TPM, REQ-r12 the override over a count regression, R14 a wallet born bound, REQ-r18 its chain index, #75 the chain-only teardown; proofs: $S)"
