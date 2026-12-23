@@ -1201,6 +1201,87 @@ mod setup {
         t.info()
     }
 
+    /// REQ-r18: remove the chain index at `c`, and nothing else. It did not exist when `tpm-setup` wrote its record,
+    /// so the record must be a `tpm-info` taken after `INIT` — the exact target is the index whose Name that record
+    /// holds (the Name before or after the first extend: they differ in one attribute bit), and it must match this
+    /// module's template. Checked before anything is removed.
+    fn remove_chain_index(
+        ctx: &mut Context,
+        tcti: &str,
+        c: u32,
+        recorded: &TpmInfo,
+        setup_file: &std::path::Path,
+    ) -> Result<String> {
+        if listed(ctx, NV_FIRST, NV_LAST, c)? {
+            let want = recorded.chain_name_hex.as_deref().ok_or_else(|| {
+                anyhow!(
+                    "REFUSED: an index is defined at 0x{c:08x} and {} does not record a chain index — give a `tpm-info` taken after init, or leave --chain-index out to keep the index",
+                    setup_file.display()
+                )
+            })?;
+            let (name, public) = {
+                let mut esys = Esys::connect(tcti)?;
+                let tr = esys.tr_from_handle(c)?;
+                let r = esys.nv_name(tr);
+                esys.close(tr);
+                r?
+            };
+            // TPMS_NV_PUBLIC: index(4) nameAlg(2) attributes(4) policySize(2) policy(32) dataSize(2)
+            let ours = public.len() == 46
+                && public[4..6] == [0x00, 0x0B]
+                && public[10..12] == [0, 32]
+                && public[44..46] == [0, 32]
+                && <[u8; 4]>::try_from(&public[6..10])
+                    .map(|a| {
+                        u32::from_be_bytes(a) & !crate::tpm_chain::NV_WRITTEN == crate::tpm_chain::CHAIN_ATTRIBUTES
+                    })
+                    .unwrap_or(false);
+            if !ours {
+                bail!("REFUSED: NV index 0x{c:08x} is not a tee-signer chain index (attributes/size differ) — someone else's, not touched");
+            }
+            let policy = <[u8; 32]>::try_from(&public[12..44]).map_err(|_| anyhow!("chain index policy"))?;
+            let names = [false, true].map(|w| crate::tpm_chain::chain_name(c, &policy, w));
+            if !names.iter().any(|n| hex::encode(n) == want.to_ascii_lowercase()) || !names.contains(&name) {
+                bail!(
+                    "REFUSED: the index at 0x{c:08x} is not the one {} records (its Name differs) — not the recorded chain index, not touched",
+                    setup_file.display()
+                );
+            }
+            let h = NvIndexTpmHandle::new(c).map_err(|e| anyhow!("chain index: {e}"))?;
+            let obj = ctx
+                .execute_without_session(|x| x.tr_from_tpm_public(TpmHandle::NvIndex(h)))
+                .map_err(|e| anyhow!("nv 0x{c:08x}: {e}"))?;
+            let nv: NvIndexHandle = obj.into();
+            ctx.execute_with_nullauth_session(|x| x.nv_undefine_space(Provision::Owner, nv))
+                .map_err(|e: tss_esapi::Error| anyhow!("NV_UndefineSpace 0x{c:08x}: {e}"))?;
+            Ok(format!("undefined chain index 0x{c:08x}"))
+        } else {
+            Ok(format!("chain index 0x{c:08x}: not present"))
+        }
+    }
+
+    /// `signerd tpm-teardown --chain-only --chain-index …` (issue #75): the chain index alone, by the same exact-target
+    /// rule. The attestation key and the counter are not named, so they cannot be touched: every later wallet on
+    /// this server is born on them. The wallet whose chain index this was does not open here again.
+    pub fn teardown_chain(tcti: &str, chain: u32, setup_file: &std::path::Path) -> Result<Vec<String>> {
+        if !(NV_FIRST..=NV_LAST).contains(&chain) {
+            bail!("chain index 0x{chain:08x} is not in the NV range 0x{NV_FIRST:08x}–0x{NV_LAST:08x}");
+        }
+        let recorded: TpmInfo = serde_json::from_str(
+            &std::fs::read_to_string(setup_file)
+                .with_context(|| format!("reading {} (a `tpm-info` taken after init)", setup_file.display()))?,
+        )
+        .with_context(|| format!("{}: not a tpm-setup/tpm-info record", setup_file.display()))?;
+        if recorded.chain_name_hex.is_none() {
+            bail!(
+                "REFUSED: {} does not record a chain index — give a `tpm-info` taken after init",
+                setup_file.display()
+            );
+        }
+        let mut ctx = connect(tcti)?;
+        Ok(vec![remove_chain_index(&mut ctx, tcti, chain, &recorded, setup_file)?])
+    }
+
     /// `signerd tpm-teardown`: remove exactly the two objects `tpm-setup` recorded in `setup_file`
     /// (its `--out`: the key's public point and the index Name), each only if the object at the named
     /// handle IS that object and matches this module's template. Destroys the anchor of any state
@@ -1216,57 +1297,8 @@ mod setup {
         let want_name = hex::decode(&recorded.nv_name_hex).context("setup file: nv_name_hex")?;
         let mut ctx = connect(&spec.tcti)?;
         let mut done = Vec::new();
-        // REQ-r18: the chain index, when one is named. It did not exist when `tpm-setup` wrote its record, so the
-        // record must be a `tpm-info` taken after `INIT` — the exact target is the index whose Name that record
-        // holds (the Name before or after the first extend: they differ in one attribute bit), and it must match
-        // this module's template. Checked before anything is removed.
         if let Some(c) = spec.chain {
-            if listed(&mut ctx, NV_FIRST, NV_LAST, c)? {
-                let want = recorded.chain_name_hex.as_deref().ok_or_else(|| {
-                    anyhow!(
-                        "REFUSED: an index is defined at 0x{c:08x} and {} does not record a chain index — give a `tpm-info` taken after init, or leave --chain-index out to keep the index",
-                        setup_file.display()
-                    )
-                })?;
-                let (name, public) = {
-                    let mut esys = Esys::connect(&spec.tcti)?;
-                    let tr = esys.tr_from_handle(c)?;
-                    let r = esys.nv_name(tr);
-                    esys.close(tr);
-                    r?
-                };
-                // TPMS_NV_PUBLIC: index(4) nameAlg(2) attributes(4) policySize(2) policy(32) dataSize(2)
-                let ours = public.len() == 46
-                    && public[4..6] == [0x00, 0x0B]
-                    && public[10..12] == [0, 32]
-                    && public[44..46] == [0, 32]
-                    && <[u8; 4]>::try_from(&public[6..10])
-                        .map(|a| {
-                            u32::from_be_bytes(a) & !crate::tpm_chain::NV_WRITTEN == crate::tpm_chain::CHAIN_ATTRIBUTES
-                        })
-                        .unwrap_or(false);
-                if !ours {
-                    bail!("REFUSED: NV index 0x{c:08x} is not a tee-signer chain index (attributes/size differ) — someone else's, not touched");
-                }
-                let policy = <[u8; 32]>::try_from(&public[12..44]).map_err(|_| anyhow!("chain index policy"))?;
-                let names = [false, true].map(|w| crate::tpm_chain::chain_name(c, &policy, w));
-                if !names.iter().any(|n| hex::encode(n) == want.to_ascii_lowercase()) || !names.contains(&name) {
-                    bail!(
-                        "REFUSED: the index at 0x{c:08x} is not the one {} records (its Name differs) — not the recorded chain index, not touched",
-                        setup_file.display()
-                    );
-                }
-                let h = NvIndexTpmHandle::new(c).map_err(|e| anyhow!("chain index: {e}"))?;
-                let obj = ctx
-                    .execute_without_session(|x| x.tr_from_tpm_public(TpmHandle::NvIndex(h)))
-                    .map_err(|e| anyhow!("nv 0x{c:08x}: {e}"))?;
-                let nv: NvIndexHandle = obj.into();
-                ctx.execute_with_nullauth_session(|x| x.nv_undefine_space(Provision::Owner, nv))
-                    .map_err(|e: tss_esapi::Error| anyhow!("NV_UndefineSpace 0x{c:08x}: {e}"))?;
-                done.push(format!("undefined chain index 0x{c:08x}"));
-            } else {
-                done.push(format!("chain index 0x{c:08x}: not present"));
-            }
+            done.push(remove_chain_index(&mut ctx, &spec.tcti, c, &recorded, setup_file)?);
         }
         // the index first (it is the one with a state behind it)
         if listed(&mut ctx, NV_FIRST, NV_LAST, spec.nv)? {
@@ -1323,7 +1355,7 @@ mod setup {
     }
 }
 
-pub use setup::{setup, teardown};
+pub use setup::{setup, teardown, teardown_chain};
 
 #[cfg(test)]
 mod tests {
