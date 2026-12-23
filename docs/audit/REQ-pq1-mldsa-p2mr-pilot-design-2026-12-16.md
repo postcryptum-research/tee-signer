@@ -32,7 +32,7 @@ run from it). Our own evidence: a spend signed by a stock Rust crate confirmed o
 |---|---|---|
 | Output | witness v2, 32-byte program = Merkle root of the leaves, no internal key, no key path | `interpreter.cpp:2275–2318` |
 | Leaf | `<2592-byte key> 0xbb`, leaf version `0xc0`; control block `0xc1 ‖ 32·m` | `script.h:229`, `interpreter.cpp:2300` |
-| One-leaf output | a depth-zero leaf is executed like any other: the witness v2 branch has no case for depth zero, checks that the leaf hashes to the program, then runs a `0xc0` leaf's script; opcode `0xbb` is kept out of the always-succeeds range; P2MR is enforced in every block and the ML-DSA opcodes from height 1; the node's own wallet builds this shape (depth-0 control block). A leaf version other than `0xc0` succeeds without a script in blocks (refused only by relay policy), so the classifier's "control block exactly `0xc1`" is what keeps our output from being that | `interpreter.cpp:2275–2318`, `script.cpp:354`, `validation.cpp:2163`, `chainparams.cpp:193`, `policy.cpp:28–43` (read 2026-12-22 at the same commit) |
+| One-leaf output | a depth-zero leaf is executed like any other: the witness v2 branch has no case for depth zero, checks that the leaf hashes to the program, then runs a `0xc0` leaf's script; opcode `0xbb` is kept out of the always-succeeds range; P2MR is enforced in every block and the ML-DSA opcodes from height 1; the node's own wallet builds this shape (depth-0 control block). A leaf version other than `0xc0` succeeds without a script in blocks (refused only by relay policy). The leaf version is part of the leaf hash (`interpreter.cpp:2113–2116`, `:2303`), so an output built from a `0xc0` leaf cannot be spent under another version: what protects an output is how it was built (§4, outputs) | `interpreter.cpp:2275–2318`, `script.cpp:354`, `validation.cpp:2163`, `chainparams.cpp:193`, `policy.cpp:28–43` (read 2026-12-22 at the same commit) |
 | Signature | FIPS 204 pure ML-DSA-87, empty context, over the 32-byte sighash; 4627 bytes + mandatory hash-type byte | `interpreter.cpp:116, 1965` |
 | Sighash | BIP-341 script path unchanged: tags `TapSighash`/`TapLeaf`/`TapBranch`, ext_flag 1, key_version 0, codesep `0xffffffff`; type 0x00 refused | `interpreter.cpp:1678–1778` |
 | Header | 80 bytes, double SHA-256, MTP over 11; future-time limit 15 min | `block.h:25`, `chain.h:24, 287` |
@@ -85,7 +85,10 @@ must the control-path encoding change in the same measurement as the first post-
   names a leaf whose key the enclave derives itself at a hinted index, the leaf hashes to the previous output's
   program, and the full previous transaction is present (I1, I2 unchanged). Single-leaf only: control block
   exactly `0xc1`. Anything else on an input the enclave is asked to sign refuses.
-- **Outputs.** Own = derived key → leaf → root equals the program. Trusted destinations match by script as today.
+- **Outputs.** Own = derived key → leaf, hashed with the fixed version `0xc0` and never with one taken from the
+  PSBT → root equals the program. (With a version from the PSBT a host could send the change to our own key under
+  another leaf version: the enclave would count it as its own, and on this network a miner could take it without a
+  signature. The co-author's point, 2026-12-22.) Trusted destinations match by script as today.
 - **Fee cap.** `max_fee_rate × vsize_lower_bound` with this network's formula (factor 16, so a base byte weighs
   15/16 and a witness byte 1/16). Per input: an own input counts its exact witness (7,233 bytes for the single
   leaf); a foreign input counts the smallest witness the output type admits. The error to rule out is a bound that
@@ -138,7 +141,8 @@ witness; 8. a mandate naming this script type on a Bitcoin network, and the reve
 10. a header with the right hash and the wrong LWMA bits, and a batch that leaves the 145-header window;
 11. a P2WPKH input offered on this network; 13. a PSBT carrying the node's fields `0x19`, `0x1A` and `0x1B` is
 read back from the `unknown` map byte for byte (BIP-373 assigns `0x1a` and `0x1b` to MuSig2 input fields: a later
-`bitcoin` release that implements it must fail this vector, not reach the classifier). Each ships with the fault it was seen to catch (the check removed
+`bitcoin` release that implements it must fail this vector, not reach the classifier); 14. an output to our own
+key under another leaf version is not own (it is judged as a foreign destination). Each ships with the fault it was seen to catch (the check removed
 once, the test failing).
 
 ## 8. What is claimed, by tier
@@ -157,13 +161,27 @@ hashes; docs in the same change (THREAT-MODEL, DESIGN, POLICY, ENCLAVE, FAQ in b
 every owner step for a wallet on this network); a recorded run: a transfer signed under an installed mandate on
 the public testnet, and a refusal of the same transfer over the cap.
 
-**The node refuses a bad signature (added 2026-12-22, the co-author's point).** BIP 360 changed what a
-depth-zero leaf means between its versions (before 0.13.0 of 2026-12-04 such an output could be spent by anyone),
-and a confirmed spend does not tell the two apart: an output that anyone can spend accepts a valid signature too.
-So the recorded run includes, on this network and on any other before coins go to an address of ours there: the
-same spend with one byte of the signature changed is refused by the node, and the refusal's reason is the
-signature. Our spend of 2026-12-08 does not show this; the reading of the node's source in §1 does, for this
-network.
+**The network enforces the signature in blocks (added 2026-12-22, corrected the same day after the co-author's
+review).** BIP 360 let anyone spend a depth-zero leaf in its versions 0.12.0 and 0.12.1 (2026-06-18 to 2026-12-04);
+0.13.0 executes the leaf again, as the versions before 0.12 did. A confirmed spend does not tell the two apart: an
+output that anyone can spend accepts a valid signature too. For this network the block rules are read in §1. For
+any other network, before coins go to an address of ours there, one of two things: its block rules read in its
+node's source, or this test, which needs no mining:
+
+- two block proposals on the current tip through `getblocktemplate` in `proposal` mode (it runs the block's
+  validation and skips only the proof of work, `rpc/mining.cpp:667–694`), differing only in one byte of the
+  signature and in the witness commitment that follows from it: the block with the good spend is accepted, the
+  other is refused. It takes the pair, because the node may answer only `block-validation-failed`
+  (`validation.cpp:2475`);
+- the same changed spend offered to the mempool is refused. On its own this shows only what a node relays: here the
+  refusal comes from `NULLFAIL`, a relay rule (`interpreter.cpp:1296`, `policy.h:131`), while in a block the same
+  script ends false (`interpreter.cpp:2109`), and a node may hold its mempool to a rule that its blocks do not
+  enforce (this testnet has one such rule today, `chainparams.cpp:194–196`).
+
+Both run before the good spend is sent. Our spend of 2026-12-08 shows neither.
+
+**The tool that shows an address** builds it on the host from the key (§3), so it passes the frozen address vector
+too: an address under another leaf version would be one that a miner can spend.
 
 ## 10. Addendum (2026-12-16): the conditions of the DESIGN-PASS, taken
 
