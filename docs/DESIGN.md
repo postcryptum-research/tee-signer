@@ -119,8 +119,13 @@ relies on, the first two are developer and audit tooling:
   `seq` than the witness has seen, so every fresh token fails the second check and the enclave
   refuses until the owner re-arms it (an owner-signed `Rearm { enclave_id, nonce, seq }` — with the
   owner nonce, so a captured Rearm cannot re-enable a later rollback; auditor R13). An old token
-  replayed after a rollback fails the first check once the chain has moved; **within `maxTipLag`
-  blocks of the rollback point it passes once** — `maxTipLag` is the residual, chosen small. The witness key can pause signing or
+  replayed after a rollback fails the first check only once the enclave's chain has moved more than
+  `maxTipLag` blocks past its tip; **a token whose `last_seen_seq` equals the rolled-back sequence passes
+  on every cycle, and an attacker who also pins the header feed keeps its tip fresh indefinitely** (the
+  judge disarms only on a token *ahead* of the enclave; `THREAT-MODEL.md §5`, the row on a replayed
+  witness token — the earlier wording here, "passes once", was wrong and is withdrawn, issue #92). So
+  this layer is detection and bar-raising, not a bound: it stops the rollback that does not also
+  replay a token and pin the feed. The witness key can pause signing or
   hide a rollback; it can never loosen the mandate or sign — so a hosted "watchtower" can hold it.
 - **No signature after a restart until the owner arms this load (R7, `audit/REQ-r7-arm-after-restart-design-2026-11-05.md`).**
   Every rollback is a restart: within a process the session high-water mark (§4a of `ENCLAVE.md`)
@@ -264,6 +269,15 @@ Both are P-256 so that TPM_sign's `hw-signer` backends apply unchanged: `yubikey
 > the box, and **never present on the BTCPay box** — is the permitted FLOOR. A hardware backend
 > (YubiKey PIV / Linux-or-Windows TPM 2.0 / Secure Enclave / TROPIC01) is preferred.
 
+**This reasoning is for a mandate without the `voucher` class.** With vouchers on (version 2, REQ-r20) the owner
+key signs payments: together with access to the server it pays up to `voucher.maxPerWindow` per window at once,
+with no timelock and no cancel (THREAT-MODEL V5). The owner's decision of 2026-12-23 (recorded in
+`docs/audit/RESP-r20-impl-2026-12-23.md`): a file-based owner key stays the accepted floor for such a mandate too.
+What a stolen file-based owner key can take at once is then bounded by `voucher.maxPerWindow` per window, and the
+class is off unless the mandate turns it on. `owner-cli` prints this before it signs a mandate with the class on;
+nothing refuses a file-based key. A hardware owner key takes that power from a thief of the file. So would a
+separate voucher key, which the core supports, but `owner-cli` writes no such key today (THREAT-MODEL V5).
+
 Why the floor is sound: the owner key is not a theft-capable key on its own — a thief with it can
 only submit a loosening (timelocked, cancellable by the cold recovery key) or a tightening (DoS),
 so its compromise is bounded by the same timelock + recovery backstop as V5 whichever backend holds
@@ -296,15 +310,17 @@ byte-for-byte. Enclave `.so` 411 KB with the whole closure; `sgx_sign` required 
 Crate closure inside the enclave (each a provenance line, each a REQ to change):
 `bitcoin` (no-std), `secp256k1` + `secp256k1-sys` (C, built by `cc` with
 `USE_EXTERNAL_DEFAULT_CALLBACKS`, no libc I/O, links clean under `--no-undefined`), `sha2`
-(**`force-soft`**), `hmac`, `pbkdf2` (BIP39), `p256` (owner and witness signature verify),
-`aes-gcm` + `hkdf` (recovery blob). Host-side `base64` is **not** in the enclave: the PSBT crosses
+(**software backend**), `hmac`, `pbkdf2` (BIP39), `p256` (owner and witness signature verify, the
+chain index's key, the recovery blob's ECDH) over an exactly pinned `crypto-bigint`, `aes-gcm` +
+`hkdf` (recovery blob). The full list with versions and lock hashes is `core/PROVENANCE.md`. Host-side `base64` is **not** in the enclave: the PSBT crosses
 the ecall as bytes; `signerd` decodes text forms.
 
 Build rules the lab paid for (all enforced by the Makefile, each with a check; the auditor made
 1, 3, 4 and 9–11 **hard build gates**, C-R10a–d):
 1. **No runtime CPU detection inside the enclave.** `cpuid` is `#UD` in an enclave; `sha2`'s
    `cpufeatures` path crashed the first run (`0x1006`). Every hash/crypto crate is built with its
-   software path (`force-soft`) **and the build asserts `objdump -d enclave.so | grep -c cpuid`
+   software path (compiler flags in the build's `RUSTFLAGS`: `aes_force_soft`, `polyval_force_soft`,
+   `sha2_backend="soft"`; the enclave crate refuses to compile without the last) **and the build asserts `objdump -d enclave.so | grep -c cpuid`
    is 0** — the assertion, not the feature flag, is the gate, because a transitive dependency can
    reintroduce a runtime probe.
    (trust-bridge reached the same rule from the other side: its Teaclave patch 2 replaces

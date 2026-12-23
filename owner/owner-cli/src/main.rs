@@ -163,8 +163,8 @@ fn keygen(path: &Path, role: &str, hint: Option<&str>) -> Result<[u8; 65]> {
     if path.exists() {
         bail!("{} exists; refusing to overwrite a key", path.display());
     }
-    let sk = p256::ecdsa::SigningKey::random(&mut rand::thread_rng());
-    let pk = sk.verifying_key().to_encoded_point(false);
+    let sk = random_p256_key();
+    let pk = sk.verifying_key().to_sec1_point(false);
     let pass = passphrase(&format!("passphrase for the {role} key"), true)?;
     // The hint is written at creation, because the owner will not remember it either (owner, 2026-11-12):
     // without --hint, ask for it when a human is at the terminal (Enter = none). Non-interactive runs
@@ -242,7 +242,7 @@ impl OpenKey {
         match &self.signer {
             Signer::File(sk) => {
                 let sig: p256::ecdsa::Signature = sk.sign_prehash(d)?;
-                let sig = sig.normalize_s().unwrap_or(sig);
+                let sig = sig.normalize_s();
                 out.copy_from_slice(&sig.to_bytes());
             }
             Signer::Tpm(t) => out = hw_sign(t, d, "TPM")?,
@@ -479,7 +479,7 @@ fn keygen_tpm(handle: u32, role: &str) -> Result<[u8; 65]> {
 
 impl Drop for OpenKey {
     fn drop(&mut self) {
-        // SigningKey zeroizes on drop in p256 0.13
+        // SigningKey zeroizes on drop (p256's own Drop; nothing to do here)
     }
 }
 
@@ -525,7 +525,7 @@ fn open_key_with(path: &Path, pass: &str) -> Result<OpenKey> {
         .map_err(|_| anyhow!("wrong passphrase or corrupted keyfile"))?;
     key.zeroize();
     let sk = p256::ecdsa::SigningKey::from_slice(&pt).map_err(|_| anyhow!("scalar"))?;
-    let pk_bytes = sk.verifying_key().to_encoded_point(false);
+    let pk_bytes = sk.verifying_key().to_sec1_point(false);
     let mut pk = [0u8; 65];
     pk.copy_from_slice(pk_bytes.as_bytes());
     if hex::encode(pk) != kf.pubkey_hex {
@@ -587,7 +587,22 @@ struct WalletJson {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct DestinationsJson {
     trusted: Vec<TrustedJson>,
+    /// Version 1: the allowance to any address. Version 2: absent, or 0/0 (the class does not exist there).
+    #[serde(default)]
     unlisted: CapsJson,
+    /// Version 2 (REQ-r20): a received coin may go back to the script that paid it, within these caps. Absent =
+    /// the class is off.
+    #[serde(default, rename = "return", skip_serializing_if = "Option::is_none")]
+    ret: Option<CapsJson>,
+    /// Version 2 (REQ-r20): the sum the owner's vouchers may release in a window. Absent = the class is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    voucher: Option<VoucherCapJson>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct VoucherCapJson {
+    max_per_window: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -604,7 +619,7 @@ struct TrustedJson {
     max_per_window: u64,
 }
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, Default)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct CapsJson {
     max_per_tx: u64,
@@ -746,6 +761,22 @@ fn hash_of(s: &str) -> Result<[u8; 32]> {
     Ok(<[u8; 32]>::try_from(v.as_slice()).unwrap())
 }
 
+/// What `address` says on stderr about the branch asked for: nothing for the change branch, a warning for the
+/// receive branch (a coin there can be returned to the script that paid it, within the mandate's return caps).
+fn address_branch_note(branch: u32) -> Option<&'static str> {
+    match branch {
+        1 => None,
+        0 => Some(
+            "!! receive branch: a coin paid to this address can go back to the address that paid it, within the \
+             mandate's return caps. For your own money use the change branch (--branch 1, the default): if the wallet \
+             you pay from has its key on the server, root could take such a coin back as a \"return\".",
+        ),
+        _ => Some(
+            "!! the signer treats only branches 0 and 1 as the wallet's own: it will not spend a coin on this branch.",
+        ),
+    }
+}
+
 /// `wpkh([fp/84h/1h/0h]tpub.../<0;1>/*)` or `wpkh(tpub.../0/*)` → (xpub bytes, branches)
 fn parse_descriptor(d: &str) -> Result<([u8; 78], Vec<u32>)> {
     let inner = d
@@ -767,6 +798,154 @@ fn parse_descriptor(d: &str) -> Result<([u8; 78], Vec<u32>)> {
         other => bail!("descriptor path {other}: v1 accepts /0/*, /1/* or /<0;1>/*"),
     };
     Ok((xpub.encode(), branches))
+}
+
+/// The version 2 classes of a mandate JSON (REQ-r20). An absent `return` or `voucher` is the class switched off —
+/// nothing is on unless the owner wrote it. Vouchers are signed by the owner key only: this tool writes no other
+/// voucher key into a mandate.
+fn payouts_of(j: &MandateJson) -> Result<Option<Payouts>> {
+    let d = &j.destinations;
+    if j.version != MANDATE_VERSION_2 {
+        if d.ret.is_some() || d.voucher.is_some() {
+            bail!("destinations.return and destinations.voucher need a version 2 mandate (\"version\": 2)");
+        }
+        return Ok(None);
+    }
+    if d.unlisted.max_per_tx != 0 || d.unlisted.max_per_window != 0 {
+        bail!(
+            "a version 2 mandate has no `unlisted` allowance: remove destinations.unlisted (or set it to 0/0) — \
+             payments to addresses you did not list go by `return` or by a voucher you sign"
+        );
+    }
+    Ok(Some(Payouts {
+        ret: d.ret.as_ref().map_or(ClassCaps { max_per_tx: 0, max_per_window: 0 }, |c| ClassCaps {
+            max_per_tx: c.max_per_tx,
+            max_per_window: c.max_per_window,
+        }),
+        voucher_max_per_window: d.voucher.as_ref().map_or(0, |v| v.max_per_window),
+        voucher_pk: None,
+    }))
+}
+
+/// What the owner must read before signing a mandate that lets money leave to addresses not on the list
+/// (REQ-r20 §3.3 and the addendum of 2026-12-22): one line per class that is on, in the order of how much it
+/// gives away. Printed at `policy-build`, `policy-show` and `policy-sign`.
+fn payout_lines(m: &Mandate) -> Vec<String> {
+    let mut v = Vec::new();
+    let u = &m.destinations.unlisted;
+    if u.max_per_window > 0 && u.max_per_tx > 0 {
+        v.push(format!(
+            "!! unlisted: a compromised server can take up to {} sat per window ({} per transaction) to ANY address. \
+             This is an allowance, not a protection. A version 2 mandate has none: it pays unknown addresses only as \
+             a return or by a voucher you sign.",
+            u.max_per_window, u.max_per_tx
+        ));
+    }
+    // the fee is the other payment to nobody the owner named (RESP-r20, the addendum on §7): say what it can burn
+    match m.limits.max_fee_per_window {
+        Some(cap) => v.push(format!(
+            "fees: a compromised server can burn up to {cap} sat per window in fees (to whoever mines, not to an \
+             address it names)."
+        )),
+        None => v.push(format!(
+            "!! fees: no cap per window (limits.maxFeePerWindow is not set) — a compromised server can burn up to \
+             the whole window budget, {} sat per window, in fees.",
+            m.limits.window_max_outflow
+        )),
+    }
+    if let Some(p) = &m.destinations.payouts {
+        if p.ret.max_per_window > 0 && p.ret.max_per_tx > 0 {
+            v.push(format!(
+                "!! return: a compromised server can make the wallet send back up to {} sat per window ({} per \
+                 transaction). Each coin goes only to the address that paid it, so a customer's money goes back to \
+                 the customer — but a coin YOU sent to a receive address from a wallet whose key is on the server \
+                 goes back to that key. Keep your own money on the change branch (`owner-cli address`): a coin there \
+                 is never returned.",
+                p.ret.max_per_window, p.ret.max_per_tx
+            ));
+        } else {
+            v.push("return: off (no coin goes back to its payer without a voucher)".to_string());
+        }
+        if p.voucher_max_per_window > 0 {
+            v.push(format!(
+                "voucher: up to {} sat per window, each payment only to an address and up to an amount you signed \
+                 (`owner-cli voucher`). \"Used\" means the enclave SIGNED the payment, not that it confirmed: if the \
+                 server reports a failure, look for the transaction before you sign a second voucher — both would pay.",
+                p.voucher_max_per_window
+            ));
+            if p.voucher_pk.is_none() {
+                v.push(format!(
+                    "!! voucher: with this class on, your OWNER KEY pays. Whoever holds it and can reach the signer \
+                     takes up to {} sat per window to any address, at once: a voucher does not wait the timelock and \
+                     the recovery key cannot cancel it. With the class off, a stolen owner key can only submit a \
+                     change that waits. If the owner key is stolen, what holds is `owner-cli recover` with the recovery key \
+                     (at once; it voids what is pending) — a freeze does not: the owner key unfreezes.",
+                    p.voucher_max_per_window
+                ));
+            }
+        } else {
+            v.push("voucher: off".to_string());
+        }
+        if let Some(pk) = &p.voucher_pk {
+            v.push(format!(
+                "!! vouchers are signed by ANOTHER key than the owner key: {} — whoever holds it releases the voucher cap",
+                hex::encode(pk)
+            ));
+        }
+    }
+    v
+}
+
+/// The unsigned voucher for the wallet's enclave: the address must be on the wallet's network and its script must
+/// fit a voucher; the amount is not zero.
+fn voucher_for(
+    w: &WalletRecord,
+    to: &str,
+    max_amount: u64,
+    not_after: u32,
+    nonce: [u8; signer_core::voucher::NONCE_LEN],
+) -> Result<signer_core::voucher::Voucher> {
+    let net = network_of(&w.network)?;
+    let addr =
+        bitcoin::Address::from_str(to)?.require_network(net.to_bitcoin()).map_err(|e| anyhow!("address {to}: {e}"))?;
+    let script = addr.script_pubkey().to_bytes();
+    if script.is_empty() || script.len() > signer_core::voucher::MAX_SCRIPT {
+        bail!(
+            "that address's script is {} bytes; a voucher carries at most {}",
+            script.len(),
+            signer_core::voucher::MAX_SCRIPT
+        );
+    }
+    if max_amount == 0 {
+        bail!("--max-amount 0: a voucher that pays nothing");
+    }
+    let enclave_id = <[u8; 32]>::try_from(hex::decode(&w.enclave_id)?.as_slice())
+        .map_err(|_| anyhow!("the wallet record's enclave_id is not 32 bytes of hex"))?;
+    Ok(signer_core::voucher::Voucher { enclave_id, script, max_amount, not_after, nonce, sig: [0; 64] })
+}
+
+/// A voucher is signed only by the key the wallet record names as the owner key.
+fn voucher_key_is_the_records(pk: &[u8; 65], w: &WalletRecord) -> Result<()> {
+    let ours = hex::encode(pk);
+    if ours != w.owner_pk.to_lowercase() {
+        bail!(
+            "this key ({}…) is not the wallet record's owner key ({}): the enclave would refuse the voucher \
+             (VOUCHER_SIG) — nothing is signed",
+            &ours[..16],
+            if w.owner_pk.is_empty() {
+                "the record names none".to_string()
+            } else {
+                format!("{}…", w.owner_pk.get(..16).unwrap_or(&w.owner_pk))
+            }
+        );
+    }
+    Ok(())
+}
+
+fn print_payout_lines(m: &Mandate) {
+    for l in payout_lines(m) {
+        println!("{l}");
+    }
 }
 
 fn to_mandate(j: &MandateJson) -> Result<Mandate> {
@@ -844,6 +1023,7 @@ fn to_mandate(j: &MandateJson) -> Result<Mandate> {
                 max_per_tx: j.destinations.unlisted.max_per_tx,
                 max_per_window: j.destinations.unlisted.max_per_window,
             },
+            payouts: payouts_of(j)?,
         },
         limits: Limits {
             max_per_tx: j.limits.max_per_tx,
@@ -933,6 +1113,16 @@ fn describe(m: &Mandate) -> Vec<(String, String)> {
     v.extend([
         ("unlisted.maxPerTx".into(), m.destinations.unlisted.max_per_tx.to_string()),
         ("unlisted.maxPerWindow".into(), m.destinations.unlisted.max_per_window.to_string()),
+    ]);
+    if let Some(p) = &m.destinations.payouts {
+        v.extend([
+            ("return.maxPerTx".into(), p.ret.max_per_tx.to_string()),
+            ("return.maxPerWindow".into(), p.ret.max_per_window.to_string()),
+            ("voucher.maxPerWindow".into(), p.voucher_max_per_window.to_string()),
+            ("voucher.key".into(), p.voucher_pk.map(hex::encode).unwrap_or_else(|| "the owner key".into())),
+        ]);
+    }
+    v.extend([
         ("limits.maxPerTx".into(), l.max_per_tx.to_string()),
         ("limits.window".into(), format!("{} blocks, maxOutflow {}", l.window_blocks, l.window_max_outflow)),
         ("limits.maxFeeAbs".into(), l.max_fee_abs.to_string()),
@@ -2499,11 +2689,14 @@ enum Cmd {
         #[arg(long)]
         print_mnemonic: bool,
     },
-    /// Derive a receive or change address of the wallet (for funding and for trusted lists).
+    /// Derive an address of the wallet. The default is the change branch (1): the place for your own money. A coin
+    /// there never goes back to its payer, so money you move in from a wallet whose key is on the server cannot be
+    /// "returned" to that key (REQ-r20). Branch 0 is the receive branch, where customers pay and refunds work.
     Address {
         #[arg(long)]
         wallet: PathBuf,
-        #[arg(long, default_value_t = 0)]
+        /// 1 = change branch (your own money; the default), 0 = receive branch (customers' payments)
+        #[arg(long, default_value_t = 1)]
         branch: u32,
         #[arg(long, default_value_t = 0)]
         index: u32,
@@ -2520,7 +2713,8 @@ enum Cmd {
         /// txid:vout of the wallet's coin
         #[arg(long)]
         utxo: String,
-        /// branch/index of the coin's address
+        /// branch/index of the coin's address. The default is the receive branch (0); a coin sent to an address
+        /// that `owner-cli address` printed without `--branch` is on the change branch: pass `--branch 1`.
         #[arg(long, default_value_t = 0)]
         branch: u32,
         #[arg(long, default_value_t = 0)]
@@ -2533,6 +2727,35 @@ enum Cmd {
         fee: u64,
         #[arg(long, default_value_t = 0)]
         change_index: u32,
+        /// REQ-r20: pay `--to` by this voucher (the hex `owner-cli voucher` printed). Checked here against the
+        /// address and the amount before the enclave sees it.
+        #[arg(long, conflicts_with = "return_to_payer")]
+        voucher: Option<String>,
+        /// REQ-r20: the payment is a RETURN of this coin to the address that paid it. The transactions that funded
+        /// the payment are fetched from the Esplora and attached; `--to` must be the address every one of them
+        /// was spent from. The coin must be on the receive branch (`--branch 0`).
+        #[arg(long)]
+        return_to_payer: bool,
+    },
+    /// REQ-r20: sign a voucher — your permission to pay ONE address, up to an amount, until a block height. Needs no
+    /// server: the enclave it is for comes from the wallet record. The enclave pays a voucher once, refuses it after
+    /// `--not-after`, and refuses one that reaches more than 2016 blocks (about two weeks) above its chain tip.
+    Voucher {
+        /// The wallet record (`init --out`): names the enclave this voucher is for.
+        #[arg(long)]
+        wallet: PathBuf,
+        /// The owner key (keyfile, `tpm:<handle>` or `piv:<slot>[@<serial>]`).
+        #[arg(long)]
+        key: String,
+        /// The address to pay.
+        #[arg(long)]
+        to: String,
+        /// The most this voucher pays, in satoshi.
+        #[arg(long)]
+        max_amount: u64,
+        /// The last block height at which the enclave accepts it.
+        #[arg(long)]
+        not_after: u32,
     },
     /// Ask signerd to judge and sign a PSBT (base64 or hex); prints the signed PSBT and the receipt.
     Sign {
@@ -2617,6 +2840,20 @@ fn submit_message(sd: &Signerd, msg: &Message) -> Result<()> {
     let r = sd.post("/v1/message", serde_json::json!({"message_hex": hex::encode(msg.encode())}))?;
     println!("{r}");
     Ok(())
+}
+
+/// A fresh P-256 signing key from the system's random source: 32 random bytes, taken again in the (2⁻³²) case
+/// that they are not a valid scalar. Written out here because `p256` 0.14 draws keys through a `rand_core`
+/// generation that this crate's `rand` does not implement; the bytes are the same either way.
+fn random_p256_key() -> p256::ecdsa::SigningKey {
+    use rand::RngCore;
+    loop {
+        let mut b = zeroize::Zeroizing::new([0u8; 32]);
+        rand::thread_rng().fill_bytes(b.as_mut());
+        if let Ok(k) = p256::ecdsa::SigningKey::from_slice(b.as_ref()) {
+            return k;
+        }
+    }
 }
 
 fn main() -> Result<()> {
@@ -3061,6 +3298,7 @@ fn main() -> Result<()> {
                 println!("  {k:<28} {v}");
             }
             print_scan_cost(&m);
+            print_payout_lines(&m);
             println!("canonical hex: {}", hex::encode(m.encode()));
         }
         Cmd::PolicyShow { json, installed_file } => {
@@ -3079,6 +3317,7 @@ fn main() -> Result<()> {
                     for (k, v) in &inst {
                         println!("  {k:<28} {v}");
                     }
+                    print_payout_lines(&installed);
                 }
                 Some(path) => {
                     let j: MandateJson = serde_json::from_str(&std::fs::read_to_string(path)?)?;
@@ -3098,6 +3337,7 @@ fn main() -> Result<()> {
                         }
                     }
                     print_scan_cost(&new);
+                    print_payout_lines(&new);
                     match compare(&installed, &new) {
                         Ok(Change::Tightening) => println!("classification: TIGHTENING (applies at once)"),
                         Ok(Change::Loosening) => println!(
@@ -3137,6 +3377,7 @@ fn main() -> Result<()> {
                 println!("  {k:<28} {v}");
             }
             print_scan_cost(&m);
+            print_payout_lines(&m);
             // WYSIWYS: what is hashed is exactly the canonical bytes shown above (hash line)
             let okey = open_locator(key)?;
             println!("signer (owner key): {}", hex::encode(okey.pk));
@@ -3508,8 +3749,57 @@ fn main() -> Result<()> {
         Cmd::Address { wallet, branch, index } => {
             let w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(wallet)?)?;
             println!("{}", psbt::address(&w.xpub, network_of(&w.network)?, *branch, *index)?);
+            if let Some(note) = address_branch_note(*branch) {
+                eprintln!("{note}");
+            }
         }
-        Cmd::PsbtBuild { wallet, esplora, prev_tx_hex, utxo, branch, index, to, amount, fee, change_index } => {
+        Cmd::Voucher { wallet, key, to, max_amount, not_after } => {
+            let w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(wallet)?)?;
+            let mut nonce = [0u8; signer_core::voucher::NONCE_LEN];
+            {
+                use rand::RngCore;
+                rand::thread_rng().fill_bytes(&mut nonce);
+            }
+            let mut v = voucher_for(&w, to, *max_amount, *not_after, nonce)?;
+            println!(
+                "voucher for enclave {}: pay up to {} sat to {to}, not after block {not_after} (once)",
+                w.enclave_id, max_amount
+            );
+            let okey = open_locator(key)?;
+            // the enclave verifies a voucher under the owner key it holds (a version 2 mandate written by this tool
+            // names no other): a voucher of another key is refused there as VOUCHER_SIG, so it is refused here
+            voucher_key_is_the_records(&okey.pk, &w)?;
+            println!("signer (the wallet record's owner key): {}", hex::encode(okey.pk));
+            v.sig = okey.sign_digest(&v.digest())?;
+            if !v.verify(&okey.pk) {
+                bail!("the signature just made does not verify under the key's public key — nothing is printed");
+            }
+            println!("voucher hex: {}", hex::encode(v.encode()));
+            println!(
+                "The enclave pays it once. \"Used\" means the enclave signed the payment, not that it confirmed: \
+                 if the server reports a failure, look for the transaction before you sign another voucher for the \
+                 same payment — both would pay."
+            );
+        }
+        Cmd::PsbtBuild {
+            wallet,
+            esplora,
+            prev_tx_hex,
+            utxo,
+            branch,
+            index,
+            to,
+            amount,
+            fee,
+            change_index,
+            voucher,
+            return_to_payer,
+        } => {
+            let extra = match (voucher, return_to_payer) {
+                (Some(h), _) => psbt::Extra::Voucher(hex::decode(h.trim()).context("--voucher is hex")?),
+                (None, true) => psbt::Extra::ReturnToPayer,
+                (None, false) => psbt::Extra::None,
+            };
             let w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(wallet)?)?;
             let b64 = psbt::build(
                 &w.xpub,
@@ -3524,6 +3814,7 @@ fn main() -> Result<()> {
                 *amount,
                 *fee,
                 *change_index,
+                &extra,
             )?;
             println!("{b64}");
         }
@@ -3644,12 +3935,18 @@ fn attest(
     Ok(())
 }
 
-/// Step 5 of the verifier (issue #78): is the card that came with the quote the card of the record? Byte-equal, or —
-/// for a wallet born with a chain — equal to the record's card with the chain's birth left out: the enclave's REPORT
-/// rebuilds the card from the sealed state, which does not hold the birth value, so the quote covers every field but
-/// that one. The birth is not lost by it: the quote binds the identity key to the measurement, and the caller verifies
-/// that key's signature of INIT over the record's card, the birth included. Nothing else may differ, and a quoted card
-/// that names a birth the record does not is refused. Returns the record's card, the one the signature is over.
+/// The one measurement whose `REPORT` returns the card of a chain-born wallet without the chain's birth (issue #78):
+/// the R18 build, deployed 2026-12-15. Every later build returns the card `INIT` signed (REQ-r19 B).
+const MRENCLAVE_WITH_THE_SHORT_REPORT_CARD: &str = "7aab5535e4b64ff74d03f2e88dd0119e9e575a1ac947aedc8070d364ad2363a9";
+
+/// Step 5 of the verifier (issue #78): is the card that came with the quote the card of the record? **Byte-equal** —
+/// the only accepted form for every build from REQ-r19 on, whose `REPORT` builds the card with the function `INIT`
+/// uses. One exception, held to one measurement by value ([`MRENCLAVE_WITH_THE_SHORT_REPORT_CARD`]): that build's
+/// `REPORT` left the chain's birth out of the card, so for a wallet born with a chain under it the quoted card is the
+/// record's card without that field. The birth is not lost by it: the quote binds the identity key to the
+/// measurement, and the caller verifies that key's signature of INIT over the record's card, the birth included.
+/// Nothing else may differ, and a quoted card that names a birth the record does not is refused. Returns the record's
+/// card, the one the signature is over. The exception goes when no wallet of that measurement is left.
 fn quoted_card_is_the_records(rec_card: &[u8], quoted: &[u8]) -> Result<IdentityCard> {
     let refuse =
         || anyhow!("step 5 refused: the enclave's card differs from the wallet record's (xpub/identity/tier changed?)");
@@ -3657,6 +3954,9 @@ fn quoted_card_is_the_records(rec_card: &[u8], quoted: &[u8]) -> Result<Identity
         IdentityCard::decode(rec_card).map_err(|_| anyhow!("step 5 refused: the record's card does not decode"))?;
     if rec_card == quoted {
         return Ok(rec);
+    }
+    if hex::encode(rec.mrenclave) != MRENCLAVE_WITH_THE_SHORT_REPORT_CARD {
+        return Err(refuse()); // any other build: byte equality or nothing
     }
     let Some(birth) = rec.chain_birth.take() else { return Err(refuse()) };
     if rec.genesis.as_ref().is_none_or(|(g, _)| g.chain.is_none()) || rec.encode() != quoted {
@@ -4679,7 +4979,8 @@ mod reaudit_r13 {
     }
 
     /// Issue #78: the card that comes with a quote of a wallet born with a chain is INIT's card without the chain's
-    /// birth (the enclave's REPORT, as built in R18). The verifier takes exactly that difference and no other.
+    /// birth (the enclave's REPORT, as built in R18). The verifier takes exactly that difference and no other, and
+    /// only under that build's measurement.
     #[test]
     fn the_quoted_card_of_a_chain_born_wallet_lacks_only_the_birth() {
         let ak = [0x04; 65];
@@ -4688,8 +4989,9 @@ mod reaudit_r13 {
         nv[1] = 0x0b;
         let mut k_pk = [0x37u8; 65];
         k_pk[0] = 0x04;
-        let card = |chain: Option<u32>, birth: bool| IdentityCard {
-            mrenclave: [7; 32],
+        let r18: [u8; 32] = hex::decode(MRENCLAVE_WITH_THE_SHORT_REPORT_CARD).unwrap().try_into().unwrap();
+        let card_of = |mrenclave: [u8; 32], chain: Option<u32>, birth: bool| IdentityCard {
+            mrenclave,
             network: 3,
             xpub: [9; 78],
             fingerprint: [1, 2, 3, 4],
@@ -4700,6 +5002,18 @@ mod reaudit_r13 {
             genesis: Some((signer_core::proto::GenesisId { ak_pk: ak, nv_name: nv, chain }, 2000)),
             chain_birth: birth.then_some((k_pk, [0x11; 32])),
         };
+        // REQ-r19 B4: the short card is the R18 build's alone. Under any other measurement — one bit away, or the
+        // next build — the same pair of cards is refused: byte equality or nothing.
+        for other in [[7u8; 32], {
+            let mut m = r18;
+            m[31] ^= 1;
+            m
+        }] {
+            let (full, short) = (card_of(other, Some(0x0180_0201), true), card_of(other, Some(0x0180_0201), false));
+            assert!(quoted_card_is_the_records(&full.encode(), &short.encode()).is_err(), "another measurement");
+            assert_eq!(quoted_card_is_the_records(&full.encode(), &full.encode()).unwrap(), full);
+        }
+        let card = |chain: Option<u32>, birth: bool| card_of(r18, chain, birth);
         let init = card(Some(0x0180_0201), true).encode();
         let quoted = card(Some(0x0180_0201), false).encode();
         assert_eq!(init.len().checked_sub(quoted.len()), Some(97), "the birth is 65 + 32 bytes");
@@ -4871,5 +5185,404 @@ mod reaudit_r13 {
         let diffs = reconcile_policy(&mut w, &v);
         assert!(diffs.iter().any(|d| d.contains("SUBSTITUTED recovery key")), "{diffs:?}");
         assert!(w.policy.is_none(), "not adopted as a first observation");
+    }
+}
+
+#[cfg(test)]
+mod address_branch_tests {
+    //! REQ-r20 addendum (2026-12-22): the address command hands out the change branch unless asked otherwise, and
+    //! says what the receive branch means for the owner's own money.
+    use super::*;
+
+    #[test]
+    fn the_default_is_the_change_branch_and_the_receive_branch_is_warned_about() {
+        let cli = Cli::try_parse_from(["owner-cli", "address", "--wallet", "w.json"]).unwrap();
+        let Cmd::Address { branch, index, .. } = cli.cmd else { panic!("not the address command") };
+        assert_eq!((branch, index), (1, 0));
+        let cli = Cli::try_parse_from(["owner-cli", "address", "--wallet", "w.json", "--branch", "0"]).unwrap();
+        let Cmd::Address { branch, .. } = cli.cmd else { panic!("not the address command") };
+        assert_eq!(branch, 0);
+        assert_eq!(address_branch_note(1), None);
+        assert!(address_branch_note(0).unwrap().contains("--branch 1"));
+        assert!(address_branch_note(2).unwrap().contains("will not spend"));
+    }
+}
+
+#[cfg(test)]
+mod payouts_r20_tests {
+    //! REQ-r20 in the owner's tool: a version 2 mandate JSON, the lines an owner reads before signing it, the
+    //! voucher command and the two ways `psbt-build` pays an address off the list — each checked against the
+    //! core's own classifier, the code the enclave runs.
+    use super::*;
+    use bitcoin::bip32::Xpriv;
+    use bitcoin::secp256k1::Secp256k1;
+    use signer_core::classify::{classify, OutputClass};
+    use signer_core::reason::Reason;
+
+    const FP: &str = "0badf00d";
+
+    fn account_xpub(seed: u8) -> Xpub {
+        let secp = Secp256k1::new();
+        let master = Xpriv::new_master(bitcoin::Network::Signet, &[seed; 32]).unwrap();
+        let path: bitcoin::bip32::DerivationPath = "84'/1'/0'".parse().unwrap();
+        Xpub::from_priv(&secp, &master.derive_priv(&secp, &path).unwrap())
+    }
+
+    fn json(version: u16, destinations: &str) -> String {
+        format!(
+            r#"{{ "version": {version}, "network": "signet",
+  "wallet": {{ "fingerprint": "{FP}", "account": "84'/1'/0'", "scriptTypes": ["p2wpkh"] }},
+  "destinations": {destinations},
+  "limits": {{ "maxPerTx": 1000000, "window": {{ "blocks": 144, "maxOutflow": 2000000 }}, "maxFeeAbs": 5000, "maxFeeRate": 50,
+             "maxFeePerWindow": 20000, "maxInputs": 16, "maxOutputs": 8, "ownIndexGap": 100, "maxReorg": 6 }},
+  "rules": {{ "sighash": "ALL", "payjoin": "none", "opReturn": "none", "rbf": true }},
+  "chain": {{ "checkpoint": {{ "hash": "{}", "height": 332499, "time": 1795274568, "bits": "1d14fcee", "periodStartTime": 1794548169, "periodBits": "1d14fcee" }} }},
+  "freshness": {{ "required": false, "witnessPubKey": null, "maxTipLag": 6 }},
+  "validity": {{ "notAfterHeight": 500000 }}, "timelockBlocks": 144 }}"#,
+            "00".repeat(32)
+        )
+    }
+
+    fn mandate(version: u16, destinations: &str) -> Result<Mandate> {
+        let j: MandateJson = serde_json::from_str(&json(version, destinations))?;
+        to_mandate(&j)
+    }
+
+    const BOTH: &str = r#"{ "trusted": [], "return": { "maxPerTx": 300000, "maxPerWindow": 600000 }, "voucher": { "maxPerWindow": 900000 } }"#;
+
+    #[test]
+    fn a_version_2_mandate_has_nothing_on_that_the_owner_did_not_write() {
+        let m = mandate(2, r#"{ "trusted": [] }"#).unwrap();
+        assert_eq!(m.validate(), Ok(()));
+        let p = m.destinations.payouts.clone().expect("version 2 carries the payouts object");
+        assert_eq!((p.ret.max_per_tx, p.ret.max_per_window, p.voucher_max_per_window), (0, 0, 0));
+        assert_eq!(p.voucher_pk, None, "this tool writes no voucher key: the owner key signs vouchers");
+        let lines = payout_lines(&m);
+        assert!(lines.iter().any(|l| l.starts_with("return: off")), "{lines:?}");
+        assert!(lines.iter().any(|l| l == "voucher: off"), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.starts_with("!!")), "nothing to warn about when both are off: {lines:?}");
+    }
+
+    #[test]
+    fn return_and_voucher_caps_are_read_shown_and_announced() {
+        let m = mandate(2, BOTH).unwrap();
+        assert_eq!(m.validate(), Ok(()));
+        let p = m.destinations.payouts.clone().unwrap();
+        assert_eq!((p.ret.max_per_tx, p.ret.max_per_window, p.voucher_max_per_window), (300_000, 600_000, 900_000));
+        let d = describe(&m);
+        for (k, v) in [
+            ("return.maxPerTx", "300000"),
+            ("return.maxPerWindow", "600000"),
+            ("voucher.maxPerWindow", "900000"),
+            ("voucher.key", "the owner key"),
+        ] {
+            assert!(d.iter().any(|(dk, dv)| dk == k && dv == v), "{k} missing in {d:?}");
+        }
+        let lines = payout_lines(&m);
+        assert!(
+            lines.iter().any(|l| l.starts_with(
+                "!! return: a compromised server can make the wallet send back up to 600000 sat per window"
+            ) && l.contains("change branch")),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.starts_with("voucher: up to 900000 sat per window") && l.contains("SIGNED")),
+            "{lines:?}"
+        );
+        // with vouchers on, the owner key is a key that pays: said before the owner signs the mandate
+        assert!(
+            lines.iter().any(|l| l.starts_with("!! voucher: with this class on, your OWNER KEY pays")
+                && l.contains("900000 sat per window")
+                && l.contains("does not wait the timelock")),
+            "{lines:?}"
+        );
+        // the mandate round-trips through the canonical bytes the owner signs
+        assert_eq!(Mandate::decode(&m.encode()).as_ref(), Ok(&m));
+    }
+
+    #[test]
+    fn a_version_1_allowance_is_called_what_it_is() {
+        let m = mandate(1, r#"{ "trusted": [], "unlisted": { "maxPerTx": 100000, "maxPerWindow": 500000 } }"#).unwrap();
+        let lines = payout_lines(&m);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("!! unlisted: a compromised server can take up to 500000 sat per window")
+                    && l.contains("not a protection")),
+            "{lines:?}"
+        );
+        let off = mandate(1, r#"{ "trusted": [], "unlisted": { "maxPerTx": 0, "maxPerWindow": 0 } }"#).unwrap();
+        let lines = payout_lines(&off);
+        assert!(!lines.iter().any(|l| l.contains("unlisted")), "an allowance of zero is not announced: {lines:?}");
+        // the fee sentence (RESP-r20 condition 7) is there for every mandate
+        assert!(
+            lines.iter().any(|l| l.starts_with("fees: a compromised server can burn up to 20000 sat per window")),
+            "{lines:?}"
+        );
+        let mut uncapped = off.clone();
+        uncapped.limits.max_fee_per_window = None;
+        assert!(
+            payout_lines(&uncapped)
+                .iter()
+                .any(|l| l.starts_with("!! fees: no cap per window") && l.contains("2000000 sat")),
+            "{:?}",
+            payout_lines(&uncapped)
+        );
+    }
+
+    #[test]
+    fn the_two_versions_do_not_mix() {
+        let e = mandate(1, BOTH).unwrap_err().to_string();
+        assert!(e.contains("need a version 2 mandate"), "{e}");
+        let e = mandate(2, r#"{ "trusted": [], "unlisted": { "maxPerTx": 1, "maxPerWindow": 1 } }"#)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("no `unlisted` allowance"), "{e}");
+        // a voucher key is not something this tool writes: the field is unknown to it
+        assert!(mandate(2, r#"{ "trusted": [], "voucher": { "maxPerWindow": 1, "key": "04" } }"#).is_err());
+    }
+
+    fn record(xpub: &Xpub) -> WalletRecord {
+        serde_json::from_value(serde_json::json!({
+            "network": "signet", "xpub": xpub.to_string(), "fingerprint": FP,
+            "identity_pk": "02".repeat(33), "enclave_id": "ab".repeat(32),
+            "card_hex": "", "card_sig_hex": "", "mrenclave": "", "tier": "T0", "recovery_blob_hex": "",
+            "owner_pk": "", "recovery_pk": ""
+        }))
+        .expect("a wallet record")
+    }
+
+    fn file_key(seed: u8) -> OpenKey {
+        let sk = p256::ecdsa::SigningKey::from_slice(&[seed; 32]).unwrap();
+        let mut pk = [0u8; 65];
+        pk.copy_from_slice(sk.verifying_key().to_sec1_point(false).as_bytes());
+        OpenKey { signer: Signer::File(sk), pk }
+    }
+
+    fn tx(inputs: Vec<bitcoin::OutPoint>, outputs: Vec<(bitcoin::ScriptBuf, u64)>) -> bitcoin::Transaction {
+        bitcoin::Transaction {
+            version: bitcoin::transaction::Version::TWO,
+            lock_time: bitcoin::absolute::LockTime::ZERO,
+            input: inputs
+                .into_iter()
+                .map(|previous_output| bitcoin::TxIn {
+                    previous_output,
+                    script_sig: bitcoin::ScriptBuf::new(),
+                    sequence: bitcoin::Sequence::MAX,
+                    witness: bitcoin::Witness::new(),
+                })
+                .collect(),
+            output: outputs
+                .into_iter()
+                .map(|(script_pubkey, v)| bitcoin::TxOut { value: bitcoin::Amount::from_sat(v), script_pubkey })
+                .collect(),
+        }
+    }
+
+    fn account(xpub: &Xpub) -> signer_core::wallet::Account {
+        signer_core::wallet::Account {
+            fingerprint: [0x0b, 0xad, 0xf0, 0x0d],
+            path: AccountPath { purpose: 84, coin: 1, account: 0 },
+            xpub: *xpub,
+        }
+    }
+
+    fn spk(addr: &str) -> bitcoin::ScriptBuf {
+        bitcoin::Address::from_str(addr).unwrap().assume_checked().script_pubkey()
+    }
+
+    /// The whole path of the voucher command: signed with a key file's key, verified by the core under that key,
+    /// carried by `psbt-build --voucher`, and classified by the core as a voucher payment of that address.
+    #[test]
+    fn a_voucher_signed_here_is_the_one_the_core_verifies_and_psbt_build_carries() {
+        let xpub = account_xpub(7);
+        let w = record(&xpub);
+        let payee = psbt::address(&account_xpub(9).to_string(), Network::Signet, 0, 3).unwrap();
+        let key = file_key(0x42);
+        let mut v = voucher_for(&w, &payee, 250_000, 340_000, [5; 16]).unwrap();
+        v.sig = key.sign_digest(&v.digest()).unwrap();
+        assert!(v.verify(&key.pk));
+        assert!(!v.verify(&file_key(0x43).pk), "another key's voucher does not verify");
+        // the command signs only with the key the record names as the owner key
+        let mut named = record(&xpub);
+        assert!(voucher_key_is_the_records(&key.pk, &named).is_err(), "a record that names no owner key");
+        named.owner_pk = hex::encode(key.pk).to_uppercase();
+        assert!(voucher_key_is_the_records(&key.pk, &named).is_ok());
+        let e = voucher_key_is_the_records(&file_key(0x43).pk, &named).unwrap_err().to_string();
+        assert!(e.contains("VOUCHER_SIG") && e.contains("nothing is signed"), "{e}");
+        assert_eq!(v.enclave_id, [0xab; 32]);
+        assert_eq!(signer_core::voucher::Voucher::decode(&v.encode()).as_ref(), Ok(&v));
+
+        let own = psbt::address(&xpub.to_string(), Network::Signet, 0, 4).unwrap();
+        let prev = tx(vec![bitcoin::OutPoint::null()], vec![(spk(&own), 1_000_000)]);
+        let prev_hex = hex::encode(bitcoin::consensus::serialize(&prev));
+        let utxo = format!("{}:0", prev.compute_txid());
+        let build = |amount: u64, to: &str| {
+            psbt::build(
+                &w.xpub,
+                FP,
+                Network::Signet,
+                "http://127.0.0.1:1",
+                Some(&prev_hex),
+                &utxo,
+                0,
+                4,
+                to,
+                amount,
+                1_000,
+                0,
+                &psbt::Extra::Voucher(v.encode()),
+            )
+        };
+        let p = psbt::parse_psbt(&build(200_000, &payee).unwrap()).unwrap();
+        let m = mandate(2, BOTH).unwrap();
+        let c = classify(&Secp256k1::new(), &p.serialize(), &account(&xpub), &m, [0, 0]).expect("classifies");
+        assert!(
+            matches!(&c.outputs[0], OutputClass::Voucher { amount: 200_000, voucher } if **voucher == v),
+            "{:?}",
+            c.outputs[0]
+        );
+        // refused here, before the enclave: above the voucher, and to another address
+        assert!(build(250_001, &payee).unwrap_err().to_string().contains("above the voucher"));
+        let other = psbt::address(&account_xpub(9).to_string(), Network::Signet, 0, 4).unwrap();
+        assert!(build(200_000, &other).unwrap_err().to_string().contains("another address"));
+        // and a voucher for an address of another network is not written at all
+        assert!(voucher_for(&w, "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", 1, 1, [0; 16]).is_err());
+        assert!(voucher_for(&w, &payee, 0, 1, [0; 16]).is_err());
+    }
+
+    /// `psbt-build --return-to-payer` without the network: the funding transactions given by hand. The core
+    /// classifies the result as a return; two payers, a wrong funder and a change-branch coin are refused here.
+    #[test]
+    fn a_return_marked_here_is_one_the_core_classifies_and_the_lies_are_refused_here() {
+        let xpub = account_xpub(7);
+        let w = record(&xpub);
+        let payer_addr = psbt::address(&account_xpub(11).to_string(), Network::Signet, 0, 0).unwrap();
+        let payer = spk(&payer_addr);
+        let stranger = spk(&psbt::address(&account_xpub(12).to_string(), Network::Signet, 0, 0).unwrap());
+        let g0 = tx(vec![bitcoin::OutPoint::null()], vec![(payer.clone(), 400_000)]);
+        let g1 = tx(vec![bitcoin::OutPoint::null()], vec![(payer.clone(), 400_001)]);
+        let own = psbt::address(&xpub.to_string(), Network::Signet, 0, 4).unwrap();
+        let paying = tx(
+            vec![
+                bitcoin::OutPoint { txid: g0.compute_txid(), vout: 0 },
+                bitcoin::OutPoint { txid: g1.compute_txid(), vout: 0 },
+            ],
+            vec![(spk(&own), 700_000)],
+        );
+        let prev_hex = hex::encode(bitcoin::consensus::serialize(&paying));
+        let utxo = format!("{}:0", paying.compute_txid());
+        let plain = psbt::build(
+            &w.xpub,
+            FP,
+            Network::Signet,
+            "http://127.0.0.1:1",
+            Some(&prev_hex),
+            &utxo,
+            0,
+            4,
+            &payer_addr,
+            600_000,
+            1_000,
+            0,
+            &psbt::Extra::None,
+        )
+        .unwrap();
+        let m = mandate(2, BOTH).unwrap();
+        let secp = Secp256k1::new();
+
+        // unmarked, the payment is to an unknown address: version 2 refuses it
+        let p0 = psbt::parse_psbt(&plain).unwrap();
+        let e = classify(&secp, &p0.serialize(), &account(&xpub), &m, [0, 0]).map(|c| c.outputs);
+        assert!(matches!(e, Ok(ref o) if matches!(o[0], OutputClass::Unlisted { .. })), "{e:?}");
+
+        let mut p = psbt::parse_psbt(&plain).unwrap();
+        psbt::mark_return(&mut p, &paying, &[g0.clone(), g1.clone()], &payer).unwrap();
+        let c = classify(&secp, &p.serialize(), &account(&xpub), &m, [0, 0]).expect("classifies");
+        assert!(matches!(c.outputs[0], OutputClass::Return { input: 0, amount: 600_000 }), "{:?}", c.outputs[0]);
+
+        // the lies, refused by this tool with words
+        let mut q = psbt::parse_psbt(&plain).unwrap();
+        let e = psbt::mark_return(&mut q, &paying, &[g0.clone(), g1.clone()], &stranger).unwrap_err().to_string();
+        assert!(e.contains("needs a voucher"), "{e}");
+        let e = psbt::mark_return(&mut q, &paying, &[g1.clone(), g0.clone()], &payer).unwrap_err().to_string();
+        assert!(e.contains("does not have the txid"), "{e}");
+        let e = psbt::mark_return(&mut q, &paying, std::slice::from_ref(&g0), &payer).unwrap_err().to_string();
+        assert!(e.contains("1 funding transactions for 2 inputs"), "{e}");
+        assert!(q.inputs[0].proprietary.is_empty() && q.outputs[0].proprietary.is_empty(), "a refusal marks nothing");
+
+        // a coin on the change branch: refused here before any network call, and by the core if marked by hand
+        let own1 = psbt::address(&xpub.to_string(), Network::Signet, 1, 4).unwrap();
+        let paying1 = tx(vec![bitcoin::OutPoint { txid: g0.compute_txid(), vout: 0 }], vec![(spk(&own1), 700_000)]);
+        let prev1 = hex::encode(bitcoin::consensus::serialize(&paying1));
+        let utxo1 = format!("{}:0", paying1.compute_txid());
+        let b = |extra: &psbt::Extra| {
+            psbt::build(
+                &w.xpub,
+                FP,
+                Network::Signet,
+                "http://127.0.0.1:1",
+                Some(&prev1),
+                &utxo1,
+                1,
+                4,
+                &payer_addr,
+                600_000,
+                1_000,
+                0,
+                extra,
+            )
+        };
+        let e = b(&psbt::Extra::ReturnToPayer).unwrap_err().to_string();
+        assert!(e.contains("never returned"), "{e}");
+        let mut by_hand = psbt::parse_psbt(&b(&psbt::Extra::None).unwrap()).unwrap();
+        psbt::mark_return(&mut by_hand, &paying1, &[g0], &payer).unwrap();
+        let r = classify(&secp, &by_hand.serialize(), &account(&xpub), &m, [0, 0]).unwrap_err();
+        assert!(r.0.contains(&Reason::ReturnChangeCoin), "{r:?}");
+    }
+
+    /// The exact forms the owner types.
+    #[test]
+    fn the_commands_parse_in_the_form_the_documents_give() {
+        let cli = Cli::try_parse_from([
+            "owner-cli",
+            "voucher",
+            "--wallet",
+            "w.json",
+            "--key",
+            "piv:9a",
+            "--to",
+            "tb1q…",
+            "--max-amount",
+            "250000",
+            "--not-after",
+            "340000",
+        ])
+        .unwrap();
+        assert!(matches!(cli.cmd, Cmd::Voucher { max_amount: 250_000, not_after: 340_000, .. }));
+        let base = [
+            "owner-cli",
+            "psbt-build",
+            "--wallet",
+            "w.json",
+            "--utxo",
+            "00:0",
+            "--to",
+            "tb1q…",
+            "--amount",
+            "1",
+            "--fee",
+            "1",
+        ];
+        let with = |extra: &[&str]| Cli::try_parse_from(base.iter().chain(extra.iter()).copied()).map(|c| c.cmd);
+        assert!(matches!(
+            with(&["--voucher", "00"]),
+            Ok(Cmd::PsbtBuild { voucher: Some(_), return_to_payer: false, .. })
+        ));
+        assert!(matches!(
+            with(&["--return-to-payer"]),
+            Ok(Cmd::PsbtBuild { voucher: None, return_to_payer: true, .. })
+        ));
+        assert!(with(&["--voucher", "00", "--return-to-payer"]).is_err(), "one output is one class");
     }
 }

@@ -26,6 +26,10 @@ pub struct Summary {
     pub net_outflow: u64,
     /// Σ unlisted.
     pub unlisted: u64,
+    /// REQ-r20: Σ returns.
+    pub ret: u64,
+    /// REQ-r20: Σ voucher payments.
+    pub voucher: u64,
     /// Σ per trusted label.
     pub trusted: Vec<(String, u64)>,
     /// Fee (Σ all in − Σ all out).
@@ -220,6 +224,11 @@ fn judge_checks(
     let mut own_out = 0u64;
     let mut all_out = 0u64;
     let mut unlisted = 0u64;
+    let mut unknown_dest = false;
+    let mut ret = 0u64;
+    let mut ret_present = false;
+    let mut voucher = 0u64;
+    let mut vouchers: Vec<&crate::voucher::Voucher> = Vec::new();
     let mut trusted: Vec<(String, u64)> = Vec::new();
     let mut new_bound = s.own_index_bound;
     for o in &c.outputs {
@@ -252,6 +261,17 @@ fn judge_checks(
             OutputClass::Unlisted { amount } => {
                 all_out = add(all_out, *amount).map_err(|r| (r, false))?;
                 unlisted = add(unlisted, *amount).map_err(|r| (r, false))?;
+                unknown_dest = true;
+            }
+            OutputClass::Return { amount, .. } => {
+                all_out = add(all_out, *amount).map_err(|r| (r, false))?;
+                ret = add(ret, *amount).map_err(|r| (r, false))?;
+                ret_present = true;
+            }
+            OutputClass::Voucher { amount, voucher: v } => {
+                all_out = add(all_out, *amount).map_err(|r| (r, false))?;
+                voucher = add(voucher, *amount).map_err(|r| (r, false))?;
+                vouchers.push(v);
             }
             OutputClass::OpReturn => {}
         }
@@ -281,8 +301,67 @@ fn judge_checks(
     if net_outflow > l.max_per_tx {
         reasons.push(Reason::CapTx);
     }
-    if unlisted > m.destinations.unlisted.max_per_tx {
+    if m.version == crate::mandate::MANDATE_VERSION_2 {
+        // REQ-r20: version 2 has no class for a script nobody vouched for. The refusal is by the output's
+        // presence, not by its amount: zero caps alone would let a zero-value output through.
+        if unknown_dest {
+            reasons.push(Reason::DestUnknown);
+        }
+    } else if unlisted > m.destinations.unlisted.max_per_tx {
         reasons.push(Reason::CapUnlistedTx);
+    }
+    // REQ-r20 §3.4: the return class is judged only when a return is present (a lowered cap never refuses a
+    // payment that returns nothing), and then by presence too: a zero cap is "class off", which a zero-value
+    // return must not slip under. No `payouts` at all with a return present cannot come from `classify`; refused.
+    let ret_caps = m.destinations.payouts.as_ref().map(|p| p.ret);
+    if ret_present {
+        match ret_caps {
+            Some(c) if c.max_per_tx > 0 && ret <= c.max_per_tx => {}
+            _ => reasons.push(Reason::CapReturnTx),
+        }
+    }
+    // REQ-r20 §3.2: each voucher is the owner's word for this enclave, in time and not yet used. The key is the
+    // one the mandate names for vouchers, else the owner key; the height is the enclave's own best header; the
+    // nonce is looked up in the sealed list, and two outputs of one transaction cannot share a voucher.
+    //
+    // An entry leaves the list when the chain view has passed its height, in any accepted payment, with a voucher
+    // or without. The floor is one above the highest height that ever left the list, and a voucher below the floor
+    // is expired for good: the chain view can go back (a reorg, the owner's re-pin of a frozen chain), the floor
+    // cannot, so a voucher that paid and was dropped is never in time again. Only a voucher the owner signed can
+    // raise the floor; a host that pushes the chain view up cannot. The list is bounded where it grows: the payment
+    // that would overfill it is refused and not charged, and `MAX_AHEAD` bounds how long an entry can stay.
+    let mut floor = s.voucher_floor;
+    let mut used: Vec<crate::voucher::Used> = Vec::with_capacity(s.vouchers_used.len());
+    for u in &s.vouchers_used {
+        if u.not_after < best.height {
+            floor = floor.max(u.not_after.saturating_add(1));
+        } else {
+            used.push(*u);
+        }
+    }
+    if !vouchers.is_empty() {
+        let pk = m.destinations.payouts.as_ref().and_then(|p| p.voucher_pk).unwrap_or(s.owner_pk);
+        for v in &vouchers {
+            if v.enclave_id != s.enclave_id {
+                reasons.push(Reason::VoucherEnclave);
+            }
+            if !v.verify(&pk) {
+                reasons.push(Reason::VoucherSig);
+            }
+            if best.height > v.not_after || v.not_after < floor {
+                reasons.push(Reason::VoucherExpired);
+            }
+            if v.not_after > best.height.saturating_add(crate::voucher::MAX_AHEAD) {
+                reasons.push(Reason::VoucherTooFar);
+            }
+            if used.iter().any(|u| u.nonce == v.nonce) {
+                reasons.push(Reason::VoucherUsed);
+            } else if used.len() >= crate::voucher::MAX_USED {
+                reasons.push(Reason::VoucherListFull);
+            } else {
+                used.push(crate::voucher::Used { nonce: v.nonce, not_after: v.not_after });
+            }
+        }
     }
     for (label, v) in &trusted {
         if let Some(d) = m.destinations.trusted.iter().find(|d| &d.label == label) {
@@ -309,6 +388,8 @@ fn judge_checks(
     let w_outflow = add(w.outflow_sum().ok_or_else(overflow)?, net_outflow).map_err(|r| (r, false))?;
     let w_unlisted = add(w.unlisted_sum().ok_or_else(overflow)?, unlisted).map_err(|r| (r, false))?;
     let w_fees = add(w.fees_sum().ok_or_else(overflow)?, fee).map_err(|r| (r, false))?;
+    let w_ret = add(w.ret_sum().ok_or_else(overflow)?, ret).map_err(|r| (r, false))?;
+    let w_voucher = add(w.voucher_sum().ok_or_else(overflow)?, voucher).map_err(|r| (r, false))?;
     #[cfg(feature = "hollow-test")]
     let window_caps = g.window_caps;
     #[cfg(not(feature = "hollow-test"))]
@@ -317,8 +398,22 @@ fn judge_checks(
         if w_outflow > l.window_max_outflow {
             reasons.push(Reason::CapWindow);
         }
-        if w_unlisted > m.destinations.unlisted.max_per_window {
+        // Version 2 has no unlisted class (an output of that kind is refused above as DEST_UNKNOWN). Its zero caps
+        // are not a window cap: usage that a version 1 mandate left in the window must not refuse every later
+        // payment until the window rolls.
+        if m.version != crate::mandate::MANDATE_VERSION_2 && w_unlisted > m.destinations.unlisted.max_per_window {
             reasons.push(Reason::CapUnlistedWindow);
+        }
+        // By presence, as the per-transaction cap above: a zero window cap is "class off" too, and a zero-value
+        // return against an empty counter must not slip under it.
+        if ret_present && !matches!(ret_caps, Some(c) if c.max_per_window > 0 && w_ret <= c.max_per_window) {
+            reasons.push(Reason::CapReturnWindow);
+        }
+        // the voucher class, by presence as well: a zero cap is the class off, a zero-value payment included
+        let voucher_cap = m.destinations.payouts.as_ref().map(|p| p.voucher_max_per_window).unwrap_or(0);
+        let within = voucher_cap > 0 && w_voucher <= voucher_cap;
+        if !vouchers.is_empty() && !within {
+            reasons.push(Reason::CapVoucherWindow);
         }
         if let Some(cap) = l.max_fee_per_window {
             if w_fees > cap {
@@ -371,6 +466,10 @@ fn judge_checks(
         s.window.outflow[h] = add(s.window.outflow[h], net_outflow).map_err(|r| (r, false))?;
         s.window.unlisted[h] = add(s.window.unlisted[h], unlisted).map_err(|r| (r, false))?;
         s.window.fees[h] = add(s.window.fees[h], fee).map_err(|r| (r, false))?;
+        s.window.ret[h] = add(s.window.ret[h], ret).map_err(|r| (r, false))?;
+        s.window.voucher[h] = add(s.window.voucher[h], voucher).map_err(|r| (r, false))?;
+        s.vouchers_used = used;
+        s.voucher_floor = floor;
         s.window.trusted = w_trusted;
         s.own_index_bound = new_bound;
         s.seq = seq;
@@ -381,6 +480,8 @@ fn judge_checks(
         txid: c.txid,
         net_outflow,
         unlisted,
+        ret,
+        voucher,
         trusted,
         fee,
         height: best.height,

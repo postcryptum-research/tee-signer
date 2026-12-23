@@ -1,6 +1,31 @@
 # Threat model
 
-**Status:** draft for the first audit round (2026-11-03). Nothing here is enforced by code yet.
+**Status:** first written for the first audit round (2026-11-03) and kept in step with the code since; each row
+names the tier it holds in.
+
+## 0. The policy is the attack surface
+
+The signer protects funds **by policy**. The seed never leaves the enclave, so what an attacker with the server
+can get is exactly what the mandate lets the enclave sign. A mandate that is wrong protects nothing, however sound
+the enclave is. So the first question of this model is not "can the guard be bypassed" but "is the rule itself
+sound", and the test is one sentence:
+
+> **Name the policy, then exhibit the input that satisfies it and still drains funds.**
+
+Five properties, and where this signer stands on each **today** (the build of 2026-12-15) and after REQ-r20
+(designed and reviewed, `docs/audit/REQ-r20-…` and `RESP-r20-…`; written in the R20 change — `core/src/ret.rs`,
+`voucher.rs`, `classify.rs`, `judge.rs` — and **not deployed**: the running enclave knows version 1 mandates only):
+
+| Property | What it asks | Today | After REQ-r20 |
+|---|---|---|---|
+| **Non-vacuity** | no rule admits effectively everything | **fails for `unlisted`**: "any address up to a cap" bounds the amount and leaves the destination free. A server's root, with no rollback and no fault in the enclave, takes `unlisted.maxPerWindow` in every window until the owner freezes (issue #94). The fee is a weaker residual of the same family: one transaction's fee is bounded twice (`maxFeeAbs`, and `maxFeeRate` × a lower bound of the size, both required), but the total per window is bounded only by the window's outflow unless `limits.maxFeePerWindow` is set; it goes to whoever mines, a burn, not to an address the attacker names | a version-2 mandate cannot say "any address": a payout is own, trusted, a `return` to an address that funded the coin being spent, or a `voucher` the owner signed; anything else is refused. `maxFeePerWindow` required |
+| **Completeness** | every path that releases value is judged | every output of every transaction gets exactly one class and is counted (`core/src/classify.rs`, `judge.rs`); signing a PSBT is the only path that moves coins; the seed leaves only inside the recovery blob, to the recovery key pinned at init | unchanged |
+| **Consistency** | no two rules together permit what each forbids; no change loosens silently | a change that widens any allowance is a loosening and waits the timelock, including the removal of a trusted entry whose addresses would fall under `unlisted` (R17, `POLICY.md` §6) | class precedence fixed (own, trusted, `return`, `voucher`, else refuse); removing a class refuses its outputs, a tightening |
+| **Enforceability** | enforced at the point of release, over what the enclave holds, fail-closed | judged inside the enclave over sealed state; nothing the host asserts decides a signature (§4, I1 to I3); unknown or missing data refuses. Freshness of the sealed state is its own rows below (rollback, fork) | `return` rests on transactions the enclave re-hashes down from the outpoint it signs for; a spend of a coin that was never mined is worthless, the property every own input already rests on |
+| **Authority** | who can change the policy, and can it be silent | only the owner key pinned at init, by a signed update with the next nonce; loosening waits the timelock, in which the owner or the recovery key cancels (V5) | the same; a voucher is signed under its own domain tag and can never pass as a mandate, with a slot reserved for a weaker approval key |
+
+The invariants of §4 and the residual risks of §5 are this table's consequences in detail. Where a row and this section disagree, that is a defect
+against the document.
 
 ## 1. Assets
 
@@ -9,7 +34,7 @@
 | **A1 — the wallet seed** (BIP39 → BIP32 master) | inside the enclave, sealed at rest | total loss of the hot wallet, forever |
 | **A2 — signing authority** (the ability to obtain a valid signature) | the enclave's ecall surface, reachable through `signerd` | loss bounded by the mandate |
 | **A3 — the mandate** (policy + the owner's public key + nonce) | sealed state, installed by owner signature | an attacker who can change it owns A2 |
-| **A4 — the owner key** | the merchant's separate device (YubiKey / TPM / Secure Enclave / phone) | attacker can rewrite the mandate (after the timelock) |
+| **A4 — the owner key** | the merchant's separate device (YubiKey / TPM / Secure Enclave / phone) | attacker can rewrite the mandate (after the timelock); under a version 2 mandate with the `voucher` class on, and with access to the server, pays at once up to `voucher.maxPerWindow` per window (V5) |
 | **A5 — the recovery blob** (seed encrypted to the recovery key) and **the recovery key** | offline, merchant's custody | blob + key together = A1 |
 | **A6 — budget/sequence state** (window usage, sequence, last header) | sealed state | rollback = one extra budget window |
 
@@ -17,7 +42,7 @@
 
 | Id | Adversary | Capabilities | Tier that excludes them |
 |---|---|---|---|
-| **V1 — BTCPay admin** | the November 2026 attacker: valid admin credentials, full BTCPay UI/API, can upload plugins (= code execution inside the BTCPay process/container) | T1, T2 |
+| **V1 — BTCPay admin** | the November 2026 attacker as reported (the press, quoting BTCPay's founder: logged in as an administrator, how is not known; BTCPay's own statement says a vulnerability fixed in 2.4.2 was exploited and names no login): admin access, full BTCPay UI/API, can upload plugins (= code execution inside the BTCPay process/container) | T1, T2 |
 | **V2 — non-root host user / container escapee** | arbitrary code on the host as an unprivileged user; can talk to `signerd`; can read any file that user can read; **cannot** `ptrace` `signerd` (`kernel.yama.ptrace_scope ≥ 2`) | T1, T2 |
 | **V3 — host root** | everything on the host: can read a *debug* enclave's memory through the SGX debug interface, can roll sealed state back, can replace binaries, can withhold or replay anything | **T2 only** |
 | **V4 — the host's time and chain view** | V2 or V3 can set the host clock arbitrarily and feed any block headers they can obtain or mine | T1, T2 (windows run on PoW time) |
@@ -50,6 +75,14 @@ freeze is ≤ `limits.window.maxOutflow` per 144 blocks, of which unlisted desti
 `unlisted.maxPerWindow`; trusted destinations are the merchant's own cold storage, so outflow
 there is not a loss. With a typical merchant mandate (unlisted: 0.01 BTC/tx, 0.05 BTC/day;
 trusted: cold descriptor only) the attacker's take is 0.05 BTC/day instead of the whole wallet.
+
+**Under a version 2 mandate (REQ-r20; in the source, not deployed)** there is no address of the attacker's choice
+to pay. What a compromised server can still make the enclave sign, per window: returns of received coins to the
+addresses that paid them, up to `return.maxPerWindow` (the customers get their money back, the merchant loses the
+sales; see the residual "a return goes to whoever can spend the paying address" in §5); payments by vouchers the
+owner already signed and that are not yet paid, to the addresses the owner named; trusted destinations; and fees up
+to `maxFeePerWindow`. With `return` off and no voucher outstanding, the take at an address the attacker controls is
+zero.
 
 ### V3 — host root
 
@@ -96,6 +129,21 @@ a thief tightening the mandate is a DoS, not a theft.
 
 Cannot: shorten the timelock without waiting the current timelock; apply a loosening change
 before the timelock; sign transactions (the owner key never signs transactions).
+
+**With the `voucher` class on (a version 2 mandate, `destinations.voucher.maxPerWindow` above zero; written, not
+deployed) the owner key is a key that pays.** A voucher is the owner key's signature over an address and an
+amount, and it does not wait: a thief who holds the owner key **and** can submit a transaction to the signer (the
+server's token: V1 or V3) pays any address, up to `voucher.maxPerWindow` in every window, until the owner
+replaces the owner key with the recovery key (`Recover`: at once, and it voids whatever is pending). Nothing less
+holds: a freeze is undone by the owner key itself (`Unfreeze` takes it alone), and the cap set to zero is refused
+while the thief keeps a loosening pending (`POLICY_PENDING`). The recovery key cannot cancel a voucher, and a
+thief who is also root can withhold the `Recover` from the enclave, as V3 can withhold anything. The owner key alone still moves nothing — a voucher is not a transaction and
+the thief needs the server — and the two together are bounded by that cap, not by the wallet. With the class off
+(every version 1 mandate, and a version 2 mandate without it) the paragraph above holds as written. **A separate
+voucher key in the mandate takes this power away from the owner key:** the owner key's vouchers are refused, and
+the removal of the voucher key is a loosening (REQ-r20, RESP condition 6) — it waits the timelock and the recovery
+key cancels it. The owner key's thief is then back to the promise above, and the power to pay at once sits with
+whoever holds the voucher key. `owner-cli` writes no separate key today.
 
 **Residual — V5 ∧ frozen (RESP-r10-F01, 2026-11-21).** While the chain is frozen by a reorg deeper than
 `maxReorg`, the owner's signature is the irreducible root of trust for recovery: the deep reorg invalidated
@@ -152,10 +200,13 @@ the mandate. "`signerd` checked it" or "BTCPay only sends valid PSBTs" is never 
 | Fee burn and budget exhaustion by V1 | all | fee ∈ net outflow and every class counts toward `window.maxOutflow`, so the burn is bounded by the window budget (not by `maxFeeAbs`); `maxFeePerWindow` lowers it; exhaustion delays legitimate payouts to the next window (auditor R5) | labeled |
 | Seq-fork of a sealed blob (two judges from one base) | T1; T2 by replay | needs control of `signerd`'s process or storage (not V1); in-enclave session high-water mark forces an enclave restart; `session_id` in status and receipts; the monitor alarms on seq duplication and on chain spends without receipts; bound = k forked txs × remaining window until detection (`ENCLAVE.md §4a`) | labeled |
 | Rollback with a replayed witness token | all | a token whose `last_seen_seq` equals the rolled-back sequence passes on **every** cycle, not once (`judge.rs` disarms only on a token *ahead* of the enclave), and a pinned header feed keeps its tip fresh indefinitely; the R13 wording "passes once" was wrong and is withdrawn (auditor, 2026-11-05) | re-labeled 2026-11-05 |
-| Owner key as an encrypted file (D3) | all | permitted floor, only off the BTCPay box. Label (auditor): a file-based owner key is extractable on a compromised owner signing machine, so a persistent compromise there can forge future owner signatures silently; hardware with touch requires per-use presence. Bounded by the timelock + the cold recovery key either way | labeled |
+| Owner key as an encrypted file (D3) | all | permitted floor, only off the BTCPay box. Label (auditor): a file-based owner key is extractable on a compromised owner signing machine, so a persistent compromise there can forge future owner signatures silently; hardware with touch requires per-use presence. For a mandate without the `voucher` class: bounded by the timelock + the cold recovery key either way. **With the `voucher` class on (version 2, REQ-r20) that bound does not hold:** the stolen file key, together with access to the server, signs vouchers that the enclave pays at once, up to `voucher.maxPerWindow` per window, with no timelock and no cancel; what ends it is `owner-cli recover` with the recovery key (V5). The owner's decision of 2026-12-23 (`RESP-r20-impl-2026-12-23.md`): a file-based key stays the permitted floor for such a mandate too, with that cap as the ceiling; the class is off unless the mandate names it, and `owner-cli` prints this before it signs | labeled; accepted by the owner 2026-12-23 for mandates with vouchers on |
 | Owner key and recovery key on the same medium or machine | all | one compromise would take both and the timelock backstop collapses (a thief loosens and cancels the cancel). Two things, kept apart (auditor): **(1) code-enforced** — `owner-cli init` refuses `owner_pk == recovery_pk`, which catches only the trivial collapse; **(2) operational, NOT code-enforced** — the two keys are held on separate media and separate machines. The equal-key refusal does not and cannot verify (2); (2) is a stated custody assumption the merchant carries (C-D3b) | rule + labeled custody assumption |
 | secp256k1 side channels | T2 | constant-time library; no claim beyond that | labeled |
 | Every key is classical (2026-12-16) | all | nothing in the signer is post-quantum today: the wallet keys and the identity key are secp256k1, the owner's key, the recovery blob's exchange and the TPM's keys are P-256, and the processor's attestation is Intel's ECDSA chain. A break of those curves breaks the corresponding guarantee, and a recorded recovery blob is exposed retroactively. `REQ-pq1` (design, not built) proposes an ML-DSA-87 **wallet** key on one test network; it would show a post-quantum spend under an enforced policy, not a post-quantum signer — the policy's own keys stay classical until their own rounds | labeled |
+| P-256 timing in the enclave: the chain key K and the recovery blob's one-time scalar (2026-12-17) | T2 | The builds up to `7aab5535…` (the deployed one) carry `crypto-bigint` 0.5.5, which has a timing advisory (RUSTSEC-2026-0387; issue #76). What a leak would cost: the one-time scalar opens the host-held recovery blob to the seed, in one run at `INIT`; K returns the wallet to the counter-only tier (issue #63) and exposes no wallet key. What is likelier to be reached is the reverse: K signs at every seal with root present, the scalar exists once. **Established for `7aab5535…`:** a function-by-function check of the measured object code (`tools/ct-check`, a symbolic-execution tool) finds no secret-dependent branch or memory address in the 43 functions of the curve stack that take a secret, with no assumption, and no `div` in any of them. **Not established:** whole operations from entry to return; instructions whose time depends on their operands (the stack multiplies secrets with `mul`, whose timing guarantee on the node's processor class depends on a processor mode that a guest cannot confirm: the node's capability register, read 2026-12-17, does not show it to the guest); speculation; power or electromagnetic channels. The build that moves the stack off that version (REQ-r19, `b4a68619…`) is reviewed and merged, **not deployed**: until it is, the node carries the advisory, and real funds wait for that deployment. Its check has more caveats, recorded with it (`docs/audit/RESP-r19-impl-2026-12-19.md`): nine functions are constant-time under the accepted assumption that the compiler's overflow checks do not fire, and the recovery blob's key agreement is checked in two parts because the tool cannot hold the whole function in memory. No claim of side-channel freedom is made for either. | labeled |
+| `return` goes to whoever can spend the paying address (REQ-r20 and its addendum of 2026-12-22; in the source, not deployed) | all | The enclave binds a return to the script that funded the coin, not to a person. (a) A customer who paid from an exchange is returned to the exchange's address. (b) The merchant's own coin, sent to a **receive** address from a wallet whose key is on the server, can be "returned" to that key by root, within `return.maxPerTx` / `maxPerWindow`. Narrowed, not closed: a coin on the change branch is never returned (`RETURN_CHANGE_COIN`), `owner-cli address` prints a change address by default and warns on the receive branch, the class is off unless the mandate names it, and receipts and the owner's monitor report returns as their own figure, each new one with its txid. The residual is a server-held key paying a receive address. (c) The enclave does not check that the paying script is not the wallet's own (the check was dropped with the auditor's agreement, addendum §3): a return of a coin the wallet paid to its own receive address moves money to a wallet address, with no loss, and at most uses up the return cap | labeled; narrowed in code |
+| A voucher is recorded when the payment is signed, not when it confirms (REQ-r20; in the source, not deployed) | all | A server can hold a signed voucher payment back and report a failure; an owner who then signs a second voucher for the same payment pays twice, both times to an address the owner named. The receipt and the monitor name the txid of the first; `owner-cli voucher` and the mandate display say so before the signature. And "used" is a fact of the latest state only: an enclave that accepts an older state (the rollback rows above, by tier) no longer has the voucher in its list and pays it again, to the same address, while its height allows | labeled |
 | Enclave bugs (parser, arithmetic) | all | pure-module tests + negative vectors + audit | the project's own job |
 | Passphrase hints on owner secrets (2026-11-12) | all | a keyfile's `hint`, the wallet record's `owner_pin_hint` and the ceremony key's `Hint:` line are **at-rest plaintext**: whoever exfiltrates the file reads the hint too, and a hint's purpose is to narrow the passphrase space — so a hint that says *what* the passphrase is or looks like ("4 digits", "same as the PIN", "my usual pattern") shrinks the offline search the scrypt N=2^18 / AES-256 bound relies on (10⁴ candidates ≈ one hour), while a pure *where* hint ("password manager, entry tee-recovery") adds nothing an attacker can use. **WHERE-not-WHAT is therefore a security control, not hygiene** (auditor). The tools refuse a hint that contains the passphrase (or vice versa, case-insensitive) — necessary, not sufficient: semantic narrowing is the owner's responsibility (FAQ "I forget passphrases", C-SEC-1). The hint is unauthenticated: a file-writer can alter it, which can only confuse or lock out the owner, never reveal anything. **Owner's weighting (2026-11-12):** a forgotten passphrase is the more real loss — the recovery key is the backstop for a lost owner key, and a lost ceremony passphrase means a new MRSIGNER and every verifier's record changes — so the owner may write a hint as descriptive as they need, in plaintext, and carries the stated residual (an exfiltrated file's offline search narrows by whatever the hint gives away); the tools refuse only the literal passphrase | labeled; owner's call |
 | TPM identity at anchor time (2026-11-17) | T2 with a TPM (R9) | the enclave pins the AK's public key and the counter's Name (`core/src/tpm_attest.rs`) and never parses a certificate; **which TPM holds that AK is trust-on-first-use at `tpm-setup`/`anchor`**: a VM-root who substitutes a software TPM behind `/dev/tpmrm0` *before* setup gets their AK pinned and can then certify any counter value; one who substitutes *after* is caught (REQ-r9 scenario 3: `TPM_SIG` → `STATE_STALE`). The documented manual check (read the EK certificate's issuer on the node) does not bind *our* AK to that TPM, and on an Azure Trusted Launch vTPM there is reportedly no EK certificate at all (Azure's own AK certificate sits at NV `0x01C101D0`, key `0x81000003`, under Microsoft's "Azure Virtual TPM Root CA 2023" — to confirm on a throwaway TL VM, never an SGX node). Remedy on the product path: `TPM2_Certify` of our AK by the provider-certified key, verified on the owner's laptop against the provider's root, before the AK is pinned; `tpm-anchor-prepare` (REQ-r9 step 9) was never implemented. Against the provider class (V7) this changes nothing | **labeled residual** (auditor, 2026-11-17: the counter is defense-in-depth against rollback, not the custody root — the seed stays SGX-sealed and signs only under an owner-signed mandate, so a substituted TPM buys the rollback-within-a-window residual already tracked, bounded by R7's attended `arm`, the mandate window and sweep-to-cold); **hardening SHOULD**: `TPM2_Certify` of our AK by the provider-certified key before pinning — cheap, closes the last TOFU, never a precondition custody leans on and never a mainnet gate (REQ-r9 impl §10) |

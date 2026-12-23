@@ -5,6 +5,8 @@
 # core/ is clean at the end. Nothing is committed; nothing here ever reaches main.
 #   fuzz/injected-defects.sh            run every case
 #   ONLY='R17' fuzz/injected-defects.sh run the cases whose name matches the regex (a round's own cases)
+#   DRY=1 SKIP_BASELINE=1 fuzz/injected-defects.sh   apply and restore every edit without running the gate (no build)
+#   SHARD=2/8 fuzz/injected-defects.sh  run every eighth case from the third (CI: .github/workflows/injected-defects.yml)
 # The auditor re-runs this in a decorrelated clone (RESP-r10 C7). Cases are phase 1 (decoders); phase 2
 # adds the Σ-overflow guard (F7) and the C-R9-C freshness gate (F10); R12 adds the override bindings.
 set -uo pipefail
@@ -12,22 +14,59 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 [ -z "$(git status --porcelain core/ enclave/rcore/src/)" ] || { echo "core/ or enclave/rcore/src/ is not clean; refusing to edit them"; exit 2; }
 rc=0
+# The gate is the replay of the corpus through the oracles. The test that compares seeds/ with what the code writes
+# is left out of it: an edit that only changes the written bytes would turn the run red with no oracle fired, and
+# the script would call that a catch. And no `echo … | grep -q` under pipefail anywhere below: grep leaves at its
+# first match, echo then fails on the closed pipe, and the pipe's status says "no match" (seen: FAILED printed and
+# NOT CAUGHT under it).
 gate() {
-  (cd fuzz && cargo test -q --no-default-features --test replay 2>&1 \
-    | grep -E 'test result|fails its oracle|C-R10|C-R9|F10|Dec::|not reflexive|STATE_INVALID|POLICY_TOO_EXPENSIVE|R11|R12|R17|ops|ARM_' | sed 's/^thread.*panicked at //' | sort -u | head -6)
+  (cd fuzz && cargo test -q --no-default-features --test replay -- --skip the_committed_seeds 2>&1 \
+    | grep -E 'test result|fails its oracle|C-R10|C-R9|F10|Dec::|not reflexive|STATE_INVALID|POLICY_TOO_EXPENSIVE|R11|R12|R17|R20|ops|ARM_|P[1-6]: ' | sed 's/^thread.*panicked at //' | sort -u)
 }
+# RED means the gate FAILED: cargo's own failure line, or the replay test naming an input that fails its oracle.
+# A green summary also contains the word "failed" ("8 passed; 0 failed"), so the word alone proves nothing.
+red() { grep -qE 'test result: FAILED|fails its oracle' <<<"$1"; }
+# The gate RAN: cargo printed a result line. An edit that does not build prints none — that is a broken case, not a
+# defect the oracles caught.
+ran() { grep -q 'test result' <<<"$1"; }
+# The core's own tests of the two classes of a version 2 mandate: they assert each refusal BY NAME, so a guard whose
+# removal leaves another refusal in its place is still caught (REQ-r20; `case_core` below).
+gate_core() {
+  (cd core && cargo test -q --test return_r20 --test voucher_r20 --test payouts_r20 2>&1 \
+    | grep -E 'test result|panicked|left:|right:' | sed 's/^thread.*panicked at //' | sort -u)
+}
+case_core() { GATE=gate_core case_ "$@"; }
+# SHARD=i/n runs every n-th case starting at the i-th (0-based), counted over ALL cases in file order — for the CI
+# workflow, which runs the shards side by side; every case is in exactly one shard whatever its name.
+idx=0; ran_cases=0
 case_() { # <name> <file> <sed-expr> <text that must be present after the edit>
   local name=$1 file=$2 expr=$3 must=$4 out
+  local mine=$idx; idx=$((idx + 1))
+  if [ -n "${SHARD:-}" ] && [ $((mine % ${SHARD#*/})) != "${SHARD%/*}" ]; then return; fi
   if [ -n "${ONLY:-}" ] && ! [[ $name =~ $ONLY ]]; then return; fi
+  ran_cases=$((ran_cases + 1))
   echo "== $name"
   sed -i -E "$expr" "$file"
-  if ! grep -qF -- "$must" "$file"; then echo "   the edit did not apply (expected: $must)"; git checkout -- core/ enclave/rcore/src/; rc=3; return; fi
+  if ! grep -qF -- "$must" "$file"; then echo "   the edit did not apply (expected: $must)"; git checkout -- core/ enclave/rcore/src/; [ "$rc" = 1 ] || rc=3; return; fi
   git --no-pager diff --stat core/ enclave/rcore/src/ | tail -1 | sed 's/^/   /'
-  out=$(gate)
-  echo "$out" | sed 's/^/   /'
-  if echo "$out" | grep -q 'failed'; then echo "   → CAUGHT by the replay gate"; else echo "   → NOT CAUGHT — a hollow oracle"; rc=1; fi
+  if [ -n "${DRY:-}" ]; then git checkout -- core/ enclave/rcore/src/; return; fi
+  local by="the replay gate"; [ -z "${GATE:-}" ] || by="the tests of the core"
+  out=$(${GATE:-gate})
+  echo "$out" | head -6 | sed 's/^/   /'
+  if ! ran "$out"; then echo "   → the gate did not run after the edit (it does not build?) — a broken case"; [ "$rc" = 1 ] || rc=3
+  elif red "$out"; then echo "   → CAUGHT by $by"
+  else echo "   → NOT CAUGHT — a hollow oracle"; rc=1; fi
   git checkout -- core/ enclave/rcore/src/
 }
+
+if [ -z "${SKIP_BASELINE:-}" ]; then
+  echo "== baseline: the replay gate on the untouched tree"
+  base=$(gate); echo "$base" | head -6 | sed 's/^/   /'
+  if red "$base" || ! grep -q 'test result: ok' <<<"$base"; then echo "   the gate is not green before any edit; no verdict would mean anything"; exit 4; fi
+  echo "== baseline: the core's own tests of the version 2 classes on the untouched tree"
+  base=$(gate_core); echo "$base" | head -6 | sed 's/^/   /'
+  if red "$base" || ! grep -q 'test result: ok' <<<"$base"; then echo "   the core's tests are not green before any edit; no verdict would mean anything"; exit 4; fi
+fi
 
 case_ "C-R10-2: Mandate::decode without finish() (trailing bytes accepted)" \
   core/src/mandate.rs 's/^(\s+)d\.finish\(\)\?;$/\1let _ = d.remaining();/' 'let _ = d.remaining();'
@@ -100,7 +139,7 @@ case_ "C-R9-C: a Fresh op without a deposited proof proceeds (TPM_REQUIRED dropp
 case_ "C-R9-C: the counter equality dropped (any certified value is fresh)" \
   core/src/tpm_attest.rs 's/if counter != anchor\.expected \{/if false {/' 'if false {'
 case_ "REQ-r9a: the Anchor pins a value other than the live certified counter" \
-  enclave/rcore/src/ops.rs 's/s\.apply_anchor\(&msg, &session::challenge\(\), live\)/s.apply_anchor(\&msg, \&session::challenge(), live.saturating_add(1))/' 'live.saturating_add(1))'
+  enclave/rcore/src/ops.rs 's/s\.apply_anchor\(&msg, &session::challenge\(\), live, chain\)/s.apply_anchor(\&msg, \&session::challenge(), live.saturating_add(1), chain)/' 'live.saturating_add(1), chain)'
 case_ "C-R7-3: the mark no longer ratchets on an accepted owner message" \
   enclave/rcore/src/ops.rs 's/^(\s+)session::raise\(ns\.seq\);$/\1let _ = ns.seq;/' 'let _ = ns.seq;'
 case_ "F10: INSTALL skips the wallet check (a mandate for another wallet installs)" \
@@ -144,13 +183,13 @@ case_ "R13 F-2026-12-02-04: the status attestation signs a subset again (the fro
 # state is born bound, the card names the genesis, and the envelope/state identity is re-checked on every open and seal
 # (C-R14-1). The dispatch seeds S23–S25 reach each ---
 case_ "R14: INIT takes the genesis counter without verifying the proof" \
-  enclave/rcore/src/ops.rs 's/    let born = verify_deposited\(deposited, &g\.ak_pk, &g\.nv_name, None\)\?;/    let _ = deposited; let born = 0;/' 'let _ = deposited; let born = 0;'
+  enclave/rcore/src/ops.rs 's/    let born = verify_deposited\(deposited, &g\.ak_pk, &g\.nv_name, None, None\)\?;/    let _ = deposited; let born = 0;/' 'let _ = deposited; let born = 0;'
 case_ "R14: INSTALL of a born-bound blob ignores the expectation (the retained INIT blob installs after the lineage wrote)" \
-  enclave/rcore/src/ops.rs 's/verify_deposited\(deposited, &g\.ak_pk, &g\.nv_name, Some\(want\)\)/verify_deposited(deposited, \&g.ak_pk, \&g.nv_name, None)/' 'verify_deposited(deposited, &g.ak_pk, &g.nv_name, None)'
+  enclave/rcore/src/ops.rs 's/verify_deposited\(deposited, &g\.ak_pk, &g\.nv_name, Some\(want\), chain\)/verify_deposited(deposited, \&g.ak_pk, \&g.nv_name, None, chain)/' 'verify_deposited(deposited, &g.ak_pk, &g.nv_name, None, chain)'
 case_ "R14: the state is not born bound (INSTALL drops the genesis anchor)" \
   enclave/rcore/src/ops.rs 's/^        state\.tpm = Some\(signer_core::tpm_attest::TpmAnchor \{ expected: want, \.\.g\.clone\(\) \}\);/        let _ = want;/' '        let _ = want;'
 case_ "R14: the card does not name the genesis anchor" \
-  enclave/rcore/src/ops.rs 's/^        genesis: genesis\.as_ref\(\)\.map\(card_genesis\),/        genesis: None,/' '        genesis: None,'
+  enclave/rcore/src/ops.rs 's/^        genesis: env\.genesis\(\)\.map\(card_genesis\),/        genesis: None,/' '        genesis: None,'
 case_ "R14 C-R14-1: the envelope/state identity re-check dropped" \
   enclave/rcore/src/ops.rs 's/^        Some\(t\) if t\.identity_digest\(\) == g\.identity_digest\(\) => Ok\(\(\)\),/        Some(_) | None => Ok(()),/' 'Some(_) | None => Ok(()),'
 case_ "R15: the ring holds N buckets, not N + 1 (REQ-r14 part C's mistake: 2 x cap within W blocks)" \
@@ -182,7 +221,71 @@ case_ "R17 F4: the frozen check on activation dropped (a pending mandate activat
   core/src/state.rs 's/self\.pending\.as_ref\(\)\.filter\(\|_\| !self\.chain\.frozen\)/self.pending.as_ref().filter(|_| true)/' 'self.pending.as_ref().filter(|_| true)'
 case_ "R17 S1: SIGN no longer compares the judged mandate (a payout judged before a tightening is signed after it)" \
   enclave/rcore/src/ops.rs 's/if lj\.mandate_hash != s\.mandate\.hash\(\) \{/if false \&\& lj.mandate_hash != s.mandate.hash() {/' 'if false && lj.mandate_hash != s.mandate.hash() {'
+# --- REQ-r20: the payouts target (P1–P6) — the guards of the two classes of a version 2 mandate that its scripts
+# reach; the others are judged by the core's own tests (`case_core`, at the end) ---
+case_ "R20 compare: the removal of the voucher key counted as a tightening (the owner key gains the power to sign vouchers at once)" \
+  core/src/mandate.rs 's/clear\(n\.voucher_pk == o\.voucher_pk\);/clear(n.voucher_pk.is_none() || n.voucher_pk == o.voucher_pk);/' 'n.voucher_pk.is_none() ||'
+case_ "R20 return: the funding transaction's txid check dropped (a forged funder names the payer)" \
+  core/src/ret.rs 's/if g\.compute_txid\(\) != txin\.previous_output\.txid \{/if false {/' 'if false {'
+case_ "R20 return: several paying scripts tolerated (the first one is taken as the payer)" \
+  core/src/ret.rs 's/Some\(_\) => return Err\(NotReturnable::SeveralScripts\),/Some(_) => {}/' 'Some(_) => {}'
+case_ "R20 return: the output's script no longer compared with the payer's" \
+  core/src/classify.rs 's/^        if script\.as_script\(\) != tx\.output\[i\]\.script_pubkey\.as_script\(\) \{$/        if false {/' '        if false {'
+case_ "R20 return: a return above the coin accepted" \
+  core/src/classify.rs 's/if amount > \*coin \{/if false {/' 'if false {'
+case_ "R20 voucher: the script on the voucher no longer compared with the output's" \
+  core/src/classify.rs 's/if voucher\.script\.as_slice\(\) != tx\.output\[i\]\.script_pubkey\.as_bytes\(\) \{/if false {/' 'if false {'
+case_ "R20 voucher: a payment above the voucher's amount accepted" \
+  core/src/classify.rs 's/if amount > voucher\.max_amount \{/if false {/' 'if false {'
+case_ "R20 voucher: the signature not verified" \
+  core/src/judge.rs 's/if !v\.verify\(&pk\) \{/if false {/' 'if false {'
+case_ "R20 voucher: a voucher for another enclave accepted" \
+  core/src/judge.rs 's/if v\.enclave_id != s\.enclave_id \{/if false {/' 'if false {'
+case_ "R20 voucher: an expired voucher accepted" \
+  core/src/judge.rs 's/if best\.height > v\.not_after \|\| v\.not_after < floor \{/if v.not_after < floor {/' 'if v.not_after < floor {'
+case_ "R20 voucher: the floor dropped (a voucher below it pays)" \
+  core/src/judge.rs 's/if best\.height > v\.not_after \|\| v\.not_after < floor \{/if best.height > v.not_after {/' 'if best.height > v.not_after {'
+case_ "R20 voucher: the reach dropped (a voucher far ahead of the tip pays)" \
+  core/src/judge.rs 's/if v\.not_after > best\.height\.saturating_add\(crate::voucher::MAX_AHEAD\) \{/if false {/' 'if false {'
+case_ "R20 voucher: a used voucher pays again" \
+  core/src/judge.rs 's/if used\.iter\(\)\.any\(\|u\| u\.nonce == v\.nonce\) \{/if false {/' 'if false {'
+case_ "R20 voucher: the list's bound dropped" \
+  core/src/judge.rs 's/\} else if used\.len\(\) >= crate::voucher::MAX_USED \{/} else if false {/' '} else if false {'
+case_ "R20 voucher: the window cap dropped (a class switched off pays)" \
+  core/src/judge.rs 's/if !vouchers\.is_empty\(\) \&\& !within \{/if false {/' 'if false {'
+case_ "R20 voucher: the floor does not rise when an entry leaves the list" \
+  core/src/judge.rs 's/floor = floor\.max\(u\.not_after\.saturating_add\(1\)\);/let _ = floor.max(u.not_after.saturating_add(1));/' 'let _ = floor.max('
+case_ "R20 voucher: the raised floor is not saved" \
+  core/src/judge.rs 's/^        s\.voucher_floor = floor;$/        let _ = floor;/' 'let _ = floor;'
+case_ "R20 return: a return is not charged to its window" \
+  core/src/judge.rs 's/s\.window\.ret\[h\] = add\(/let _ = add(/' 'let _ = add(s.window.ret[h], ret)'
+case_ "R20 voucher: a payment is not charged to its window" \
+  core/src/judge.rs 's/s\.window\.voucher\[h\] = add\(/let _ = add(/' 'let _ = add(s.window.voucher[h], voucher)'
+case_ "R20 voucher: Voucher::decode without finish()" \
+  core/src/voucher.rs 's/^(\s+)d\.finish\(\)\?;$/\1let _ = d.remaining();/' 'let _ = d.remaining();'
+# --- REQ-r20, by the core's own tests: the refusals the scripted fuzz model does not reach, and the one with a second guard behind it ---
+case_core "R20 return: the count of attached funding transactions unbounded" \
+  core/src/classify.rs 's/if fields\.len\(\) > crate::ret::RETURN_MAX_FUNDING_INPUTS \|\| prev/if prev/' 'if prev.input.len() > crate::ret::RETURN_MAX_FUNDING_INPUTS'
+case_core "R20 return: two returns on one coin accepted" \
+  core/src/classify.rs 's/^        if \*used \{$/        if false {/' '        if false {'
+case_core "R20 return: a coin on the change branch reaches the next check (another refusal, or none)" \
+  core/src/classify.rs 's/if change_coin\.get\(input\)\.copied\(\)\.unwrap_or\(false\) \{/if false {/' 'if false {'
+case_core "R20 return: the count of coins offered as returnable unbounded" \
+  core/src/classify.rs 's/\.count\(\) > crate::ret::RETURN_MAX_COINS \{/.count() > crate::ret::RETURN_MAX_COINS.saturating_mul(1000) {/' 'RETURN_MAX_COINS.saturating_mul(1000) {'
+case_core "R20 voucher: the count of voucher outputs unbounded" \
+  core/src/classify.rs 's/if returns_on \&\& vouchers > crate::voucher::MAX_PER_TX \{/if false {/' 'if false {'
+case_core "R20 voucher: a voucher looked up in the sealed list only (one voucher pays two outputs of one transaction)" \
+  core/src/judge.rs 's/if used\.iter\(\)\.any\(\|u\| u\.nonce == v\.nonce\) \{/if s.vouchers_used.iter().any(|u| u.nonce == v.nonce) {/' 'if s.vouchers_used.iter().any(|u| u.nonce == v.nonce) {'
+case_core "R20: an unknown destination no longer refused under version 2" \
+  core/src/judge.rs 's/^        if unknown_dest \{$/        if false {/' '        if false {'
+case_core "R20 return: the per-transaction cap dropped" \
+  core/src/judge.rs 's/_ => reasons\.push\(Reason::CapReturnTx\),/_ => {}/' '_ => {}'
+case_core "R20 return: the window cap dropped" \
+  core/src/judge.rs 's/if ret_present \&\& !matches!\(ret_caps, Some\(c\) if c\.max_per_window > 0 \&\& w_ret <= c\.max_per_window\) \{/if false {/' 'if false {'
 
 echo "== core/ and enclave/rcore/src/ restored: $([ -z "$(git status --porcelain core/ enclave/rcore/src/)" ] && echo clean || echo 'DIRTY — check git status')"
-[ "$rc" = 0 ] && echo "== every injected defect was caught" || echo "== rc=$rc (1 = a defect was NOT caught; 3 = an edit did not apply)"
+echo "== $ran_cases of $idx cases run${SHARD:+ (shard $SHARD)}${ONLY:+ (ONLY=$ONLY)}"
+[ "$ran_cases" -gt 0 ] || { echo "== no case ran: nothing was proven"; exit 5; }
+if [ -n "${DRY:-}" ]; then [ "$rc" = 0 ] && echo "== dry run: every edit applies; no gate was run, so no defect was judged" || echo "== dry run: rc=$rc (an edit did not apply)"; exit $rc; fi
+[ "$rc" = 0 ] && echo "== every injected defect was caught" || echo "== rc=$rc (1 = a defect was NOT caught; 3 = an edit did not apply, or the gate did not run after it)"
 exit "$rc"

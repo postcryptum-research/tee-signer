@@ -80,7 +80,7 @@ pub fn p256_key(seed_byte: u8) -> P256Key {
     bytes[0] = 0x01; // keep the scalar in range
     let sk = p256::ecdsa::SigningKey::from_bytes((&bytes).into()).unwrap();
     let vk = sk.verifying_key();
-    let point = vk.to_encoded_point(false);
+    let point = vk.to_sec1_point(false);
     let mut pk = [0u8; 65];
     pk.copy_from_slice(point.as_bytes());
     P256Key { sk, pk }
@@ -133,6 +133,7 @@ pub fn base_mandate(w: &Wallet, cold: &Wallet) -> Mandate {
                 max_per_window: 5 * BTC,
             }],
             unlisted: ClassCaps { max_per_tx: 1_000_000, max_per_window: 5_000_000 },
+            payouts: None,
         },
         limits: Limits {
             max_per_tx: BTC,

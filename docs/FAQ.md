@@ -371,8 +371,7 @@ Written the way an attacker thinks: who they are, what they do, what they get. T
 the example mandate in [`POLICY.md`](POLICY.md): unlisted payouts capped at 0.01 BTC per
 transaction and 0.05 BTC per window of 144 blocks.
 
-1. **Logged in as your BTCPay admin, or running a plugin they planted** (the November 2026
-   attack). They make the enclave pay to their own addresses: 0.01 BTC per transaction, 0.05 BTC
+1. **Logged in as your BTCPay admin, or running a plugin they planted** (the November 2026 attack, as the press reported it). They make the enclave pay to their own addresses: 0.01 BTC per transaction, 0.05 BTC
    per window, then nothing until the next window — whether or not you are awake. They cannot take the rest
    and cannot take the seed. *Closed down to the window budget, on both tiers.* What no enclave
    closes: a BTCPay admin can also swap the store's wallet for an xpub of their own, and customers
@@ -397,7 +396,12 @@ transaction and 0.05 BTC per window of 144 blocks.
 4. **Your laptop stolen or controlled.** Routine payouts need no laptop, so nothing changes
    there. With your owner key in hand — the keyfile and its passphrase, or the YubiKey and its PIN
    while you are not there — they can submit a *loosening* (a bigger budget, their address as
-   trusted), which waits the timelock and which you cancel with the recovery key. A controlled
+   trusted), which waits the timelock and which you cancel with the recovery key. **If your mandate
+   has vouchers on (version 2), the owner key also signs payments:** with the key *and* access to
+   the server they pay any address up to `voucher.maxPerWindow` per window at once — no timelock, no
+   cancel. Your answer is `owner-cli recover` with the recovery key: it replaces the owner key at once
+   and voids whatever is pending. A `freeze` does not hold (the stolen owner key unfreezes), and the
+   zero cap is refused while the thief has a change pending. A controlled
    laptop can also show you one mandate and have the device sign another; a device with its own
    display is a later round.
 5. **The recovery key and the recovery blob, stolen together.** That is the seed: the whole hot
@@ -415,7 +419,9 @@ BTCPay — the attack that happened — the mandate is the hard bound: the encla
 beyond it, at 3 a.m. or at noon, and by the time you look in the morning the loss is one
 window's budget, not the wallet. A thief with your *owner* key can change nothing before the
 mandate's timelock runs out; the timelock is yours to set (`timelockBlocks`: a day, a week —
-longer than your longest absence), and the recovery key cancels. Against root on the server: a
+longer than your longest absence), and the recovery key cancels. (One exception, yours to choose:
+a version 2 mandate with vouchers on. There the owner key signs payments, and a thief who has it
+and the server pays up to the voucher cap per window without waiting.) Against root on the server: a
 rollback needs a restart, and a restarted enclave signs nothing until you approve that start with
 your key — at 3 a.m. it simply waits (scenario 3; pause build only, `AUTO_ARM` forfeits it).
 
@@ -468,6 +474,80 @@ touch the enclave (the sidecar keeps running, no `arm` is needed); restarting th
 A payout is never signed twice: when the node refuses the broadcast, the signed transaction is
 kept and rebroadcast; the enclave is not asked again.
 
+### How do I pay an address that is not on my list — a refund, a new supplier — without an "any address" budget?
+
+*Version 2 mandates (REQ-r20). In the source from the R20 change; the deployed build of 2026-12-15 knows version 1
+only, so nothing here applies to it yet.*
+
+A version 2 mandate has no `unlisted` budget. An address you did not list is paid in one of two ways
+([`POLICY.md`](POLICY.md), "`destinations`, version 2"):
+
+- **A return.** A coin a customer paid goes back to the address it was paid from. Turn it on with
+  `"return": { "maxPerTx": …, "maxPerWindow": … }` in the mandate. No signature of yours per refund; the caps are what
+  a compromised server could send back in a window.
+- **A voucher.** Your signature on one payment: one address, a maximum amount, a last block height. The class is on
+  with `"voucher": { "maxPerWindow": … }`.
+
+Neither is on unless you write it; `owner-cli policy-build`, `policy-show` and `policy-sign` print what each class
+gives away before you sign the mandate.
+
+**What turning vouchers on costs you: your owner key becomes a key that pays.** Without vouchers a stolen owner key
+can only submit a change that waits the timelock, and you cancel it. With vouchers on, whoever holds the owner key
+*and* can reach the signer (the server) pays any address up to `voucher.maxPerWindow` per window, at once: a voucher
+does not wait and the recovery key cannot cancel it. So set that cap to what you can lose in one window, keep the
+owner key on a YubiKey (touch for every signature). If the key is gone, the one answer that holds is
+`owner-cli recover` with the recovery key: it replaces the owner key at once and voids whatever is pending, and
+vouchers of the old key are refused from then on. `freeze` does not hold against this thief (the owner key
+unfreezes), and a zero cap is refused while a change of theirs is pending (`POLICY_PENDING`).
+
+**Signing a voucher** (on your machine; no connection to the server is made):
+
+```bash
+owner-cli voucher --wallet wallet.json --key piv:9a \
+    --to tb1q… --max-amount 250000 --not-after 340000
+```
+
+`wallet.json` is your wallet record (it names the enclave the voucher is for). `--not-after` is a block height: the
+enclave refuses the voucher after it, and refuses one that reaches more than 2 016 blocks (about two weeks) above its
+chain tip. You enter the PIN and touch the key as for any owner signature. The command prints `voucher hex: …`; that
+line is what pays. It is not a secret — it pays only the address in it — and the enclave pays it once.
+
+**Paying with it, and returning a coin, from your machine:**
+
+```bash
+owner-cli psbt-build --wallet wallet.json --utxo <txid>:<vout> --index <n> \
+    --to tb1q… --amount 200000 --fee 500 --voucher <the hex>
+owner-cli psbt-build --wallet wallet.json --utxo <txid>:<vout> --index <n> \
+    --to <the address that paid> --amount 200000 --fee 500 --return-to-payer
+```
+
+then `owner-cli sign`, `finalize` and `broadcast` as for any payment. With `--return-to-payer` the tool fetches the
+transactions that funded the customer's payment from the block explorer and attaches them; the enclave hashes them
+itself and trusts none of it. The tool refuses here, in words, what the enclave would refuse: a payment that came
+from several addresses (that refund needs a voucher), a coin on the change branch, an amount above the voucher.
+
+**What the BTCPay plugin does today:** it does not yet attach return marks or vouchers to the payouts it builds.
+Under a version 2 mandate its automated payouts to an address off your list are refused with `DEST_UNKNOWN`; sweeps to
+trusted destinations work as before.
+
+**Three things to know.**
+
+1. *Keep your own money on the change branch.* A return goes to whoever can spend the paying address. If you top the
+   wallet up from another wallet whose key is on the server, and send to a **receive** address, root on the server
+   can "return" that coin to the other wallet, within the return caps. `owner-cli address --wallet wallet.json`
+   prints a change address by default; a coin there is never returned. BTCPay's own *Receive* page hands out
+   receive-branch addresses, like invoices.
+2. *"Used" means the enclave signed, not that the payment confirmed.* If the server reports a failure after a
+   voucher payment was signed, look for the transaction (the receipt and `owner-cli monitor` name its txid) before
+   you sign a second voucher for the same payment: both would pay.
+3. *At most 256 vouchers can be paid and unexpired at once* (`VOUCHER_LIST_FULL` after that). Short lifetimes keep
+   the list short.
+
+`owner-cli monitor` reports every new return and every new voucher payment with its txid, and the totals of both.
+
+**Upgrade order:** move to an `owner-cli` of the R20 change before the enclave is upgraded — the newer tool reads
+the receipts of both builds, the older one does not read the newer receipts.
+
 ### Why does a mandate change wait a day? Which changes apply at once?
 
 A **tightening** — every field moving in the restrictive direction (lower caps, a shorter
@@ -487,7 +567,8 @@ immediately, and every payout to the destination is refused `CAP_TRUSTED_TX(labe
 entry afterwards if you wish; that update waits the timelock like any other change of the list.
 
 The point: a thief with your owner key can only submit a loosening, and during the timelock you
-(or the recovery key) **cancel** it. One change in flight at a time: while one is pending, every
+(or the recovery key) **cancel** it. (With vouchers on in a version 2 mandate the owner key also signs
+payments, which do not wait: see "How do I pay an address that is not on my list" above.) One change in flight at a time: while one is pending, every
 further update is refused (`POLICY_PENDING`), tightening included — your answer to a change you
 did not make is `freeze` + `cancel`, never a tightening over it. `status` shows the pending hash
 and height; so does every receipt.
@@ -748,18 +829,24 @@ an earlier build the repeat is the procedure.)
 
 ### After a restart with the TPM the status shows `boot_armed: false`. Is the auto-arm broken?
 
-Not decided yet — nothing has asked. The enclave arms a new load at its **first** state-changing
-call after the restart, when the counter proof that comes with that call checks out: on a quiet node
-that is the next block fed to the enclave (minutes), or your next owner operation. A status read is
-not such a call; it only reports. Read the status again after the next block (`best_height` moved):
-`boot_armed` turns `true` with nobody touching a key. Count only a block fed **after** the restart: a header the
-feed accepted seconds before it moves `best_height` too and proves nothing about the new load (the 2026-11-25
-drill read one that way and called a false alarm). If it stays `false` after a block fed in the new load, look at
-the daemon's log for `STATE_STALE` or `TPM_…` — then the pause is real and the four anchor steps are the answer.
-**What a restart costs:** up to one block interval of signing — from the restart to the first fresh block the
-signer refuses payouts `NOT_ARMED` and the plugin retries them (11 minutes on the project's T2 node on 2026-11-25:
-restart 23:26:38Z, first block 23:37:39Z, armed at once). That is the lazy auto-arm's trade-off, fail-closed by
-design: no signature until a fresh proof that the counter did not roll back.
+Not decided yet — nothing has asked. The enclave arms a new load at its **first** call after the restart that
+comes with a counter proof, when that proof checks out. Four calls do: a payout sent for judgement, a block fed
+to the enclave, an owner operation, and a freeze (which needs no signature). A status read is not such a call; it only reports. So on a quiet node with no
+payout waiting, `boot_armed` stays `false` until the next block (minutes): read the status again after it
+(`best_height` moved) and `boot_armed` is `true` with nobody touching a key. Count only a block fed **after** the
+restart: a header the feed accepted seconds before it moves `best_height` too and proves nothing about the new load
+(the 2026-11-25 drill read one that way and called a false alarm). If it stays `false` after a block fed in the new
+load, look at the daemon's log for `STATE_STALE` or `TPM_…` — then the pause is real and the four anchor steps are
+the answer.
+**What a restart costs:** no payout waits for a block. A payout sent right after the restart carries its own
+counter proof, and the enclave arms on that proof before it judges the payout (`judge_op` in
+`enclave/rcore/src/ops.rs`; the test `r18_of_eight_siblings_one_signs` in `enclave/rcore/tests/replay.rs` judges
+eight payouts, each right after a simulated restart with no block fed, and all eight are accepted). The 11 minutes
+read on the project's T2 node on 2026-11-25 (restart 23:26:38Z, first block 23:37:39Z, armed at once) were the
+wait of an idle node for a block, with no payout sent; an earlier version of this answer called them the cost of a
+restart, which was wrong. Measured on the node so far: arming by a block. Arming by a payout is shown by the code
+and that test, not yet by a payout on the node. What stays fail-closed: no signature without a fresh proof that the
+counter did not roll back.
 
 ### Before I re-arm or re-anchor, the tool now shows counts and a policy, and sometimes refuses. What is it checking?
 
@@ -919,7 +1006,9 @@ Which to use: a YubiKey for anything that holds value — the touch is physical 
 signature, and a compromised laptop cannot sign without you. A TPM key is bound to the laptop
 and sealed only by its passphrase (not to the boot state, labeled): malware with your rights on
 that laptop could use it while plugged in — bounded, as always, by the timelock and the recovery
-key. The owner key is never a theft-capable key by itself.
+key. The owner key is never a theft-capable key by itself: it signs no transaction. With vouchers on
+in a version 2 mandate it does sign payments, and together with access to the server it pays up to the
+voucher cap per window at once — for such a mandate keep it on a YubiKey.
 
 ### What does root on the server see? What is the real difference between T1 and T2?
 

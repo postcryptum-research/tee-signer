@@ -39,8 +39,11 @@ automatic, for a merchant with one BTCPay box, no operators and no security team
 - **No seed file.** The seed is generated inside the enclave and sealed to it. BTCPay keeps a watch-only
   xpub; the only other copy is a recovery blob encrypted to the merchant's offline recovery key.
 - **Every payout judged inside the enclave.** Inputs must be the wallet's own, proven by derivation and the
-  full previous transaction. Destinations are *trusted* (cold storage, an exchange) or *unlisted* (customer payouts), each
+  full previous transaction. Destinations are *trusted* (cold storage, an exchange) or *unlisted* (any other address), each
   class with a cap per transaction and a budget per window; fees are bounded. Anything else is refused, by name.
+  The *unlisted* budget is an allowance, not a protection: a compromised server can take that much per window. A
+  version 2 mandate has no such class — an address off the list is paid only as a return to the address that paid, or
+  by a voucher the owner signed (in the source, not in the deployed build; [`docs/POLICY.md`](docs/POLICY.md)).
 - **Rules that change only from the owner's device.** The owner key (a YubiKey 5, a TPM 2.0, or a keyfile
   kept off the server) signs the mandate. A loosening waits a timelock the owner can cancel. Routine
   payouts need nobody.
@@ -126,7 +129,7 @@ on a cheap SGX1 box or on Azure DCsv3 with a YubiKey: the two worked setups in [
 
 | What happens | A BTCPay hot wallet | tee-signer |
 |---|---|---|
-| The admin login is stolen (the November 2026 attack) | the whole wallet is swept | at most the current window's budget; the merchant freezes |
+| The attacker logs in as BTCPay admin (the November 2026 attack, as reported) | the whole wallet is swept | at most the current window's budget; the merchant freezes |
 | A malicious plugin, or code execution inside the BTCPay container | same | same: the plugin can only *ask* the enclave |
 | Root on the server | same | **T2:** the seed stays out of reach. A rollback needs a restart, and a restarted enclave signs nothing until the owner arms it or the TPM proves the state is the latest; with the TPM's chain index (R18) only one copy of a state can sign, while a wallet on the counter alone keeps [issue #63](https://github.com/postcryptum-research/tee-signer/issues/63). **T1:** no better than today |
 | The owner's device is stolen | — | a loosening waits the timelock; the recovery key cancels it |
@@ -142,7 +145,7 @@ What an attacker can still steal, scenario by scenario: [`docs/HOW_IT_WORKS.md`]
 | **T1** | SGX1 without Flexible Launch Control (cheap bare metal, e.g. Xeon E3 v5/v6) | **Build and test, not for money.** Closes every non-root compromise of the host (with `ptrace_scope ≥ 2`), but launches only in debug mode, which root can read; no remote attestation |
 | **T0** | software signer, no TEE | dev and CI only |
 
-Both T1 and T2 close the November 2026 attack; physical and Intel-level attackers are out of scope on every
+Both T1 and T2 close the November 2026 attack as reported (an attacker acting as the BTCPay admin); physical and Intel-level attackers are out of scope on every
 tier. Why T1 launches only in debug: [`docs/ENCLAVE.md`](docs/ENCLAVE.md#7-build-gates-enclavemakefile-each-a-hard-failure);
 adversaries, invariants and residual risks: [`docs/THREAT-MODEL.md`](docs/THREAT-MODEL.md).
 
@@ -172,7 +175,7 @@ is closed for this wallet. The same measurement is built on a GitHub runner by t
 a machine that is neither the project's nor a developer's. Two things are open on it and are current work: the
 enclave's quote covers the wallet's card without the chain's birth, which the owner's tool checks through the
 identity signature instead (issue #78), and a timing advisory in a dependency of the chain key's signature (issue
-#76). Deployments and their record: [`deploy/README.md`](deploy/README.md); the
+#76: the build that replaces the dependency is reviewed and merged, and is not deployed yet). Deployments and their record: [`deploy/README.md`](deploy/README.md); the
 open conditions of the audit rounds: [`docs/audit/CONDITIONS.md`](docs/audit/CONDITIONS.md).
 
 ## Docs

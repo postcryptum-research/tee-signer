@@ -1,0 +1,41 @@
+name: injected-defects
+
+# The hollow-harness guard (C-R10-7(b)): each case of fuzz/injected-defects.sh removes ONE guard of core/ or
+# enclave/rcore/src/ and the replay gate must fail. It ran by hand only, and its verdict could not say "not caught"
+# (issue #109). Here it runs on every change to the guarded code, the harness or the script, split into shards that
+# run side by side; a case that is not caught, an edit that no longer applies, or a gate that is not green before
+# any edit fails the check.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "core/src/**"
+      - "enclave/rcore/src/**"
+      - "fuzz/**"
+      - ".github/workflows/injected-defects.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: injected-defects-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  RUST_TOOLCHAIN: "1.92.0"   # the toolchain the enclave image pins (docker/Dockerfile.enclave-build)
+
+jobs:
+  shard:
+    name: injected defects, shard ${{ matrix.shard }} of 12
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN"
+      - name: every case of this shard must turn the gate red
+        run: SHARD=${{ matrix.shard }}/12 fuzz/injected-defects.sh

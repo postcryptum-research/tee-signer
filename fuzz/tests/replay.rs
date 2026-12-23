@@ -1137,7 +1137,46 @@ fn write_seeds() {
         eprintln!("TEE_FUZZ_SEEDS_OUT not set; nothing written");
         return;
     };
-    let out = root().join(out);
+    seeds_into(&root().join(out));
+}
+
+/// The committed `seeds/` are the ones this code writes: the same files, the same bytes. A seed written for an older
+/// encoding is refused at its first field and exercises nothing — the state's seeds stayed at version 4 through R18
+/// and the trailing-byte seed stopped proving that `State::decode` reads to the end (issue #109). After a change of
+/// an encoding or of the seed set: `write_seeds` (above), delete what this test names as stale, commit.
+#[test]
+fn the_committed_seeds_are_the_ones_this_code_writes() {
+    let fresh = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("seeds-fresh");
+    let _ = fs::remove_dir_all(&fresh);
+    seeds_into(&fresh);
+    let list = |base: &std::path::Path| -> std::collections::BTreeMap<String, Vec<u8>> {
+        let mut m = std::collections::BTreeMap::new();
+        for (name, _) in TARGETS {
+            for p in files(&base.join(name)) {
+                let file = p.file_name().unwrap().to_string_lossy().into_owned();
+                m.insert(format!("{name}/{file}"), fs::read(&p).unwrap());
+            }
+        }
+        m
+    };
+    let (want, have) = (list(&fresh), list(&root().join("seeds")));
+    // one seed is not a function of the code alone: the honest Arm request carries the challenge of the load that
+    // wrote it (random per load), so its bytes differ from run to run; its presence is still required
+    const PER_LOAD: &[&str] = &["dispatch/seed-06"];
+    let stale: Vec<&String> = have.keys().filter(|k| !want.contains_key(*k)).collect();
+    let missing: Vec<&String> = want.keys().filter(|k| !have.contains_key(*k)).collect();
+    let differ: Vec<&String> = want
+        .iter()
+        .filter(|(k, v)| !PER_LOAD.contains(&k.as_str()) && have.get(*k).is_some_and(|h| h != *v))
+        .map(|(k, _)| k)
+        .collect();
+    assert!(
+        stale.is_empty() && missing.is_empty() && differ.is_empty(),
+        "seeds/ is not what write_seeds writes — stale (delete): {stale:?}; missing: {missing:?}; other bytes: {differ:?}"
+    );
+}
+
+fn seeds_into(out: &std::path::Path) {
     let h = honest();
     let put = |target: &str, name: &str, bytes: &[u8]| {
         let dir = out.join(target);
@@ -1229,6 +1268,10 @@ fn write_seeds() {
     }
     for (i, s) in judge_seeds().into_iter().enumerate() {
         put("judge", &format!("seed-{i:02}"), &s);
+    }
+    // REQ-r20: the two classes of a version 2 mandate
+    for (i, s) in tee_signer_fuzz::payouts::seeds().into_iter().enumerate() {
+        put("payouts", &format!("seed-{i:02}"), &s);
     }
     // phase 2, pass (iii)
     for (i, s) in dispatch_seeds().into_iter().enumerate() {
@@ -1325,8 +1368,8 @@ fn write_seeds() {
 fn validate_on_open_refuses_a_mangled_state_and_keeps_the_proof() {
     use signer_core::proto::{op, InitRequest, InitResponse, TestInitRequest};
     use signer_core::tpm_attest::TpmAnchor;
-    use tee_signer_fuzz::dispatch::raw;
     let h = honest();
+    let raw = tee_signer_fuzz::dispatch::raw_session();
     assert!(raw(op::TEST_RESET_SESSION, &[]).ok);
     let mut bad = h.state.clone();
     bad.mandate.limits.own_index_gap = signer_core::mandate::bounds::MAX_OWN_INDEX_GAP + 1;

@@ -16,14 +16,14 @@ fn ak(seed: u8) -> Ak {
     b[0] = 7;
     let sk = p256::ecdsa::SigningKey::from_bytes((&b).into()).unwrap();
     let mut pk = [0u8; 65];
-    pk.copy_from_slice(sk.verifying_key().to_encoded_point(false).as_bytes());
+    pk.copy_from_slice(sk.verifying_key().to_sec1_point(false).as_bytes());
     Ak { sk, pk }
 }
 
 fn sign(ak: &Ak, attest: &[u8]) -> [u8; 64] {
     let d = signer_core::sha256(attest);
     let sig: p256::ecdsa::Signature = ak.sk.sign_prehash(&d).unwrap();
-    let sig = sig.normalize_s().unwrap_or(sig);
+    let sig = sig.normalize_s();
     let mut out = [0u8; 64];
     out.copy_from_slice(&sig.to_bytes());
     out

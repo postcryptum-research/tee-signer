@@ -1604,6 +1604,20 @@ async fn h_health(AxState(s): AxState<Shared>) -> (StatusCode, String) {
 
 // ---------------------------------------------------------------- main
 
+/// A fresh P-256 signing key from the system's random source: 32 random bytes, taken again in the (2⁻³²) case
+/// that they are not a valid scalar. Written out here because `p256` 0.14 draws keys through a `rand_core`
+/// generation that this crate's `rand` does not implement; the bytes are the same either way.
+fn random_p256_key() -> p256::ecdsa::SigningKey {
+    use rand::RngCore;
+    loop {
+        let mut b = [0u8; 32];
+        rand::thread_rng().fill_bytes(b.as_mut());
+        if let Ok(k) = p256::ecdsa::SigningKey::from_slice(b.as_ref()) {
+            return k;
+        }
+    }
+}
+
 // One runtime thread: every ecall comes from the same OS thread, the mutex serializes them, and
 // the enclave's single unbound TCS is never contended.
 #[tokio::main(flavor = "current_thread")]
@@ -1940,7 +1954,7 @@ mod chain_tests {
 
     fn pk(sk: &p256::ecdsa::SigningKey) -> [u8; 65] {
         let mut pk = [0u8; 65];
-        pk.copy_from_slice(sk.verifying_key().to_encoded_point(false).as_bytes());
+        pk.copy_from_slice(sk.verifying_key().to_sec1_point(false).as_bytes());
         pk
     }
 
@@ -1982,10 +1996,7 @@ mod chain_tests {
             chain: info.chain_handle,
         };
         assert!(genesis.chain.is_some(), "the transport names a chain index");
-        let (owner, recovery) = (
-            p256::ecdsa::SigningKey::random(&mut rand::thread_rng()),
-            p256::ecdsa::SigningKey::random(&mut rand::thread_rng()),
-        );
+        let (owner, recovery) = (crate::random_p256_key(), crate::random_p256_key());
         let req =
             proto::InitRequest { network: 3, owner_pk: pk(&owner), recovery_pk: pk(&recovery), genesis: Some(genesis) };
         let r = d.call_fresh(op::INIT, &req.encode()).unwrap();
@@ -2107,6 +2118,7 @@ mod chain_tests {
             destinations: Destinations {
                 trusted: vec![],
                 unlisted: ClassCaps { max_per_tx: 1_000_000, max_per_window: 5_000_000 },
+                payouts: None,
             },
             limits: Limits {
                 max_per_tx: 100_000_000,

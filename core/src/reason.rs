@@ -41,6 +41,63 @@ pub enum Reason {
     CapUnlistedTx,
     /// Unlisted outputs would exceed `destinations.unlisted.maxPerWindow`.
     CapUnlistedWindow,
+    /// REQ-r20: a version 2 mandate has no `unlisted` class, and the transaction pays a script that is neither the
+    /// wallet's own, nor listed, nor a `return`, nor covered by a `voucher`. Any amount, zero included.
+    DestUnknown,
+    /// REQ-r20 §10: an input offered as returnable lacks a funding transaction, carries one whose txid is not the
+    /// outpoint its previous transaction spends, or carries a malformed one.
+    ReturnGrandparent,
+    /// REQ-r20 §10: the inputs of the transaction that paid the coin spend more than one script (several payers, or a
+    /// payjoin with the wallet's own input): the coin is not returnable, such a refund needs a voucher.
+    ReturnSeveralPayers,
+    /// REQ-r20 §10: the transaction that paid the coin has more inputs than the bound, or none that spends anything.
+    ReturnFunding,
+    /// REQ-r20 (the auditor's Q3): more inputs are offered as returnable than `ret::RETURN_MAX_COINS`.
+    ReturnTooMany,
+    /// REQ-r20 §10: an output marked as a return names an input that is not a returnable own input, or pays a script
+    /// other than the one that funded that coin.
+    ReturnScript,
+    /// REQ-r20 §10: a return above the value of the coin it returns.
+    ReturnAboveCoin,
+    /// REQ-r20 §10: two return outputs on one coin.
+    ReturnTwice,
+    /// REQ-r20 addendum of 2026-12-22: an output marked as the return of a coin on the wallet's change branch.
+    /// The change branch is where the owner's own money goes; nothing on it goes back to a payer.
+    ReturnChangeCoin,
+    /// REQ-r20 §3.4: returns exceed `destinations.return.maxPerTx`, or the class is off (a zero cap) and a return
+    /// output is present, whatever its amount.
+    CapReturnTx,
+    /// REQ-r20 §3.4: returns would exceed `destinations.return.maxPerWindow`.
+    CapReturnWindow,
+    /// REQ-r20 §3.2: more outputs carry a voucher than `voucher::MAX_PER_TX`. Refused before any is decoded.
+    VoucherTooMany,
+    /// REQ-r20 §3.2: a voucher that does not decode (length, shape, an empty or oversized script).
+    VoucherParse,
+    /// REQ-r20 §3.2: the voucher names another script than the output pays.
+    VoucherScript,
+    /// REQ-r20 §3.2: the output pays more than the voucher allows.
+    VoucherAmount,
+    /// REQ-r20 §3.2: the voucher is for another enclave.
+    VoucherEnclave,
+    /// REQ-r20 §3.2: the voucher's signature does not verify under the mandate's voucher key (the owner key when
+    /// the mandate names none).
+    VoucherSig,
+    /// REQ-r20 §3.2: the enclave's header chain is past the voucher's `not_after`, or the voucher is below the
+    /// sealed floor (a used voucher of that height or a later one has already left the list): such a height does
+    /// not come back for a voucher, whatever the chain view is re-pinned to.
+    VoucherExpired,
+    /// REQ-r20 §3.2: the voucher's `not_after` is more than `voucher::MAX_AHEAD` blocks past the enclave's best
+    /// height.
+    VoucherTooFar,
+    /// REQ-r20 §3.2: the voucher has paid already (its nonce is in the sealed state), or two outputs of this
+    /// transaction carry the same voucher.
+    VoucherUsed,
+    /// REQ-r20 §3.2: the sealed list of used vouchers is full (`voucher::MAX_USED`). Heals as their heights pass,
+    /// within `voucher::MAX_AHEAD` blocks at most.
+    VoucherListFull,
+    /// REQ-r20 §3.4: voucher payments would exceed `destinations.voucher.maxPerWindow`, or the class is off (a
+    /// zero cap) and a voucher output is present, whatever its amount.
+    CapVoucherWindow,
     /// A trusted destination's `maxPerTx` exceeded (label).
     CapTrustedTx(String),
     /// A trusted destination's `maxPerWindow` would be exceeded (label).
@@ -187,6 +244,28 @@ impl Reason {
             Reason::CapWindow => "CAP_WINDOW",
             Reason::CapUnlistedTx => "CAP_UNLISTED_TX",
             Reason::CapUnlistedWindow => "CAP_UNLISTED_WINDOW",
+            Reason::DestUnknown => "DEST_UNKNOWN",
+            Reason::ReturnGrandparent => "RETURN_GRANDPARENT",
+            Reason::ReturnSeveralPayers => "RETURN_SEVERAL_PAYERS",
+            Reason::ReturnFunding => "RETURN_FUNDING",
+            Reason::ReturnTooMany => "RETURN_TOO_MANY",
+            Reason::ReturnScript => "RETURN_SCRIPT",
+            Reason::ReturnAboveCoin => "RETURN_ABOVE_COIN",
+            Reason::ReturnTwice => "RETURN_TWICE",
+            Reason::ReturnChangeCoin => "RETURN_CHANGE_COIN",
+            Reason::CapReturnTx => "CAP_RETURN_TX",
+            Reason::CapReturnWindow => "CAP_RETURN_WINDOW",
+            Reason::VoucherTooMany => "VOUCHER_TOO_MANY",
+            Reason::VoucherParse => "VOUCHER_PARSE",
+            Reason::VoucherScript => "VOUCHER_SCRIPT",
+            Reason::VoucherAmount => "VOUCHER_AMOUNT",
+            Reason::VoucherEnclave => "VOUCHER_ENCLAVE",
+            Reason::VoucherSig => "VOUCHER_SIG",
+            Reason::VoucherExpired => "VOUCHER_EXPIRED",
+            Reason::VoucherTooFar => "VOUCHER_TOO_FAR",
+            Reason::VoucherUsed => "VOUCHER_USED",
+            Reason::VoucherListFull => "VOUCHER_LIST_FULL",
+            Reason::CapVoucherWindow => "CAP_VOUCHER_WINDOW",
             Reason::CapTrustedTx(_) => "CAP_TRUSTED_TX",
             Reason::CapTrustedWindow(_) => "CAP_TRUSTED_WINDOW",
             Reason::TrustedUsageFull => "TRUSTED_USAGE_FULL",

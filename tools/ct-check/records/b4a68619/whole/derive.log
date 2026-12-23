@@ -1,0 +1,13 @@
+[checkct:result] Instruction 0x0541f0 has control flow leak (0.584s)
+[checkct:result] Instruction 0x05424a has control flow leak (0.618s)
+             total paths                      3
+             completed/cut paths              3
+             pending paths                    0
+             discontinued paths               0
+             branching points                 137
+             visited instructions (unrolled)  1999
+             visited instructions (static)    1086
+[checkct:result] Program status is : insecure (0.632)
+[checkct:info] 3 visited paths covering 1086 instructions
+[checkct:info] 212 / 214 control flow checks pass
+[checkct:info] 1289 / 1289 memory access checks pass

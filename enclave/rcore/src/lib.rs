@@ -15,6 +15,17 @@
 
 extern crate alloc;
 
+// REQ-r19 A (RESP-r19 §E, guard 1 of 2): `sha2` 0.11 selects its software backend by a compiler flag, not a cargo
+// feature, and a build without the flag still compiles — with the backend that asks the CPU what it supports
+// (`cpuid` faults inside an enclave, and a detected path is a path the measurement does not fix). So the enclave
+// build refuses to compile unless the flag is there and spelled exactly: a missing flag or a mistyped value both
+// land here. Guard 2 is gate 1 of the Makefile (the pinned set of `cpuid` sites). Host simulation (`nosgx`) is
+// exempt: it never runs in an enclave, and the host crates that embed it build without the enclave's RUSTFLAGS.
+#[cfg(all(not(feature = "nosgx"), not(sha2_backend = "soft")))]
+compile_error!(
+    "the enclave build needs RUSTFLAGS --cfg sha2_backend=\"soft\" (enclave/rcore/.cargo/config.toml and RCORE_ENV in enclave/Makefile)"
+);
+
 mod allocator;
 mod envelope;
 mod ops;

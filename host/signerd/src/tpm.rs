@@ -215,7 +215,7 @@ impl SoftwareTpm {
         }
         use rand::RngCore;
         use sha2::Digest;
-        let sk = p256::ecdsa::SigningKey::random(&mut rand::thread_rng());
+        let sk = crate::random_p256_key();
         // a fresh index per file: the randomness sits in the policy digest, the Name is the public area's hash
         let mut policy = [0u8; 32];
         rand::thread_rng().fill_bytes(&mut policy);
@@ -266,13 +266,13 @@ impl SoftwareTpm {
     }
     fn ak_pk(&self) -> [u8; 65] {
         let mut pk = [0u8; 65];
-        pk.copy_from_slice(self.sk.verifying_key().to_encoded_point(false).as_bytes());
+        pk.copy_from_slice(self.sk.verifying_key().to_sec1_point(false).as_bytes());
         pk
     }
     fn sign(sk: &p256::ecdsa::SigningKey, attest: &[u8]) -> [u8; 64] {
         let d = signer_core::sha256(attest);
         let sig: p256::ecdsa::Signature = sk.sign_prehash(&d).expect("sign");
-        let sig = sig.normalize_s().unwrap_or(sig);
+        let sig = sig.normalize_s();
         let mut s = [0u8; 64];
         s.copy_from_slice(&sig.to_bytes());
         s
@@ -346,7 +346,7 @@ impl TpmTransport for SoftwareTpm {
             Some("stale") => counter = counter.saturating_sub(1),
             Some("nonce") => n[0] ^= 0xFF,
             Some("index") => name[5] ^= 0xFF,
-            Some("sig") => sk = p256::ecdsa::SigningKey::random(&mut rand::thread_rng()),
+            Some("sig") => sk = crate::random_p256_key(),
             Some("parse") => {
                 let attest = build_nv_attest(&signer_name, &n, &name, counter);
                 let sig = Self::sign(&sk, &attest);

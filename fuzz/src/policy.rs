@@ -676,6 +676,9 @@ fn check_classified_against_psbt(psbt: &Psbt, c: &Classified, bound: [u32; 2]) {
             OutputClass::Trusted { amount, .. } | OutputClass::Unlisted { amount } => {
                 assert_eq!(*amount, txout.value.to_sat())
             }
+            // REQ-r20: this model drives version 1 mandates, under which the class does not exist
+            OutputClass::Return { .. } => panic!("a return classified under a version 1 mandate"),
+            OutputClass::Voucher { .. } => panic!("a voucher classified under a version 1 mandate"),
             OutputClass::OpReturn => assert_eq!(txout.value.to_sat(), 0, "an OP_RETURN with value classified"),
         }
     }
@@ -958,6 +961,8 @@ pub fn judge_target(data: &[u8]) {
                 add(&mut all_out, *amount);
                 add(&mut unlisted, *amount);
             }
+            OutputClass::Return { .. } => panic!("a return judged under a version 1 mandate"),
+            OutputClass::Voucher { .. } => panic!("a voucher judged under a version 1 mandate"),
             OutputClass::OpReturn => {}
         }
     }

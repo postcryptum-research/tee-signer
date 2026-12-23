@@ -34,6 +34,7 @@ case "$t" in
   state_ops)                              maxlen=256;   malloc=16 ;;   # 24 eight-byte step records + slack
   work_add)                               maxlen=64;    malloc=16 ;;
   classify)                               maxlen=65536; malloc=64 ;;   # raw PSBTs (the proto bound is 256 KiB; 64 KiB keeps the fuzzer fast) or a 48-byte script
+  payouts)                                maxlen=65536; malloc=64 ;;   # REQ-r20: a voucher, a raw PSBT under a version 2 mandate, or an 8-byte script
   judge)                                  maxlen=256;   malloc=16 ;;   # 7 knob bytes + a PSBT script
   dispatch)                               maxlen=16384; malloc=64 ;;   # a mode byte + 16 eight-byte steps, or a raw request carrying a blob
   *) echo "unknown target $t"; exit 2 ;;
