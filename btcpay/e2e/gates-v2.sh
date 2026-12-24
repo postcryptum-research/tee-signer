@@ -185,13 +185,13 @@ PY
   # pay an invoice of the version 2 store from one coin of the customer's; prints the txid
   pay_from() { # txid vout btc
     local inv dest psbt hex
-    inv=$(curl -s "${H[@]}" -X POST "$BT/api/v1/stores/$STORE/invoices" -d "{\"amount\":\"$3\",\"currency\":\"BTC\"}" | j "d['id']")
+    inv=$(curl -s "${H[@]}" -X POST "$BT/api/v1/stores/$STORE/invoices" -d "{\"amount\":\"$3\",\"currency\":\"BTC\",\"checkout\":{\"expirationMinutes\":180}}" | j "d['id']")
     dest=$(curl -s "${H[@]}" "$BT/api/v1/stores/$STORE/invoices/$inv/payment-methods" | j "d[0]['destination']")
     psbt=$($CW walletcreatefundedpsbt "[{\"txid\":\"$1\",\"vout\":$2}]" "[{\"$dest\":$3}]" 0 '{"add_inputs":false,"fee_rate":2}' | j "d['psbt']")
     hex=$($CW finalizepsbt "$($CW walletprocesspsbt "$psbt" | j "d['psbt']")" | j "d['hex']")
     echo "$hex $dest"
   }
-  vout_to() { $B getrawtransaction "$1" 1 | j "[o['n'] for o in d['vout'] if o['scriptPubKey'].get('address')=='$2'][0]"; }
+  vout_to() { $CW gettransaction "$1" true true | j "[o['n'] for o in d['decoded']['vout'] if o['scriptPubKey'].get('address')=='$2'][0]"; }
   blob() { docker exec generated_postgres_1 psql -U postgres -d btcpayserversignet -tAc "select \"Blob\"::text from \"Payouts\" where \"Id\"='$1'"; }
   uncounted() { # payout: waiting, never counted, the processor not switched off for it
     local st b; st=$(curl -s "${H[@]}" "$BT/api/v1/stores/$STORE/payouts/$1" | j "d['state']"); b=$(blob "$1")
@@ -217,7 +217,8 @@ PY
   $B sendrawtransaction "$HEX" > "$W/pay2-txid"
   fi
   PAY2=$(cat "$W/pay2-txid"); echo "  paid by $PAY2; waiting for its first confirmation (signet, about ten minutes)"
-  for i in $(seq 1 240); do C=$($B getrawtransaction "$PAY2" 1 2>/dev/null | j "d.get('confirmations',0)" 2>/dev/null || echo 0); [ "${C:-0}" -ge 1 ] && break; sleep 15; done
+  # the customer's wallet is asked, not the node: without a transaction index the node forgets a confirmed transaction
+  for i in $(seq 1 240); do C=$($CW gettransaction "$PAY2" 2>/dev/null | j "d['confirmations']" 2>/dev/null || echo 0); [ "${C:-0}" -ge 1 ] && break; sleep 15; done
   docker start generated_nbxplorer_1 >/dev/null; echo "  generated_nbxplorer_1 started"
   [ "${C:-0}" -ge 1 ] || fail "$PAY2 not confirmed after an hour"
   [ "$($B gettxout "$RTX" "$(vout_to "$RTX" "$A1")" false)" = "" ] || fail "the output $PAY2 spends is still unspent in the chain's view: this is not the case under test"
@@ -298,6 +299,8 @@ down)
   "$STACK" up --no-deps btcpayserver
   sleep 30; docker exec generated_btcpayserver_1 printenv TEE_SIGNER_ALLOWED_URLS || echo "  BTCPay back without the test's allowed URL"
   # what this script made is gone, each checked by its own name
+  # the run's own markers, by name: a later run must not resume from a wallet and a signer that are gone
+  for f in a1 a2 fund-txid pay-txid pay-dest pay2-txid pay3-txid pp return-tx.json status.json store; do rm -f "$W/$f"; done
   LEFT=0
   docker ps -a --format '{{.Names}}' | grep -q tee-signer-v2 && { echo "  LEFT: a tee-signer-v2 container"; LEFT=1; }
   docker volume ls --format '{{.Name}}' | grep -q '^tee-btcpay_tee_signer_v2test$' && { echo "  LEFT: the volume tee-btcpay_tee_signer_v2test"; LEFT=1; }
