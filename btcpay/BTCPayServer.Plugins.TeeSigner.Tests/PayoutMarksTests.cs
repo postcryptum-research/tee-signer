@@ -25,8 +25,10 @@ public class PayoutMarksTests
         return tx;
     }
 
-    // the same bytes are asserted on the Rust side (owner/owner-cli/src/psbt.rs, `the_field_keys_on_the_wire`),
-    // so the plugin and the tool that the enclave's own tests use cannot drift apart
+    // the same bytes are asserted on the Rust side, in owner/owner-cli/src/main.rs: the funding and return keys in
+    // `a_return_marked_here_is_one_the_core_classifies_and_the_lies_are_refused_here`, the voucher key in
+    // `a_voucher_signed_here_is_the_one_the_core_verifies_and_psbt_build_carries` — so the plugin and the tool
+    // that the enclave's own tests use cannot drift apart
     [Fact]
     public void The_field_keys_are_the_ones_the_enclave_reads()
     {
@@ -207,5 +209,35 @@ public class PayoutMarksTests
         Assert.Null(PayoutMarks.Hex("zz"));
         Assert.Null(PayoutMarks.Hex(""));
         Assert.Null(PayoutMarks.Hex(null));
+    }
+
+    // review of PR #115: the reason a payout waits says what happened, the most telling cause first
+    [Fact]
+    public void The_reason_no_coin_goes_back_says_what_happened()
+    {
+        Assert.Equal("no coin in the wallet was paid from this address", PayoutMarks.WhyNoCoin(0, 0, 0, 0));
+        Assert.Contains("smaller than the payout", PayoutMarks.WhyNoCoin(2, 1, 1, 1));
+        var pruned = PayoutMarks.WhyNoCoin(0, 3, 0, 0);
+        Assert.Contains("3 coin(s)", pruned);
+        Assert.Contains("pruned", pruned);
+        Assert.DoesNotContain("first seen", pruned);
+        var unnamed = PayoutMarks.WhyNoCoin(0, 0, 1, 0);
+        Assert.Contains("first seen already confirmed", unnamed);
+        Assert.DoesNotContain("pruned", unnamed);
+        var unseen = PayoutMarks.WhyNoCoin(0, 0, 0, 4);
+        Assert.Contains("kept no record", unseen);
+        Assert.DoesNotContain("was paid from this address", unseen);
+    }
+
+    // a class that is off answers with its window refusal too: both are in the transient list, and named apart
+    // so the log can say the second reading
+    [Fact]
+    public void The_two_class_window_refusals_are_transient_and_named()
+    {
+        foreach (var r in PayoutMarks.ClassWindowReasons) Assert.Contains(r, PayoutMarks.TransientReasons);
+        Assert.Equal(new[] { "CAP_RETURN_WINDOW", "CAP_VOUCHER_WINDOW" }, PayoutMarks.ClassWindowReasons.OrderBy(r => r).ToArray());
+        // a return refused because its class is off carries CAP_RETURN_TX as well: not transient
+        Assert.Equal(PayoutMarks.Refusal.Final, PayoutMarks.Classify(new[] { "CAP_RETURN_TX", "CAP_RETURN_WINDOW" }));
+        Assert.Equal(262_144, PayoutMarks.MaxPsbtBytes);
     }
 }

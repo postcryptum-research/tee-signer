@@ -5,11 +5,17 @@
 # signer's real classifier, not an enclave. Signet; every key here is a throwaway made by the script.
 #   (v1) the new plugin under the OLD signer and a version 1 mandate still pays (and this funds the "customer");
 #   (R)  a refund to the address that paid an invoice is signed as a return of that coin, with nothing from the owner;
+#   (P)  a payment first seen already CONFIRMED (NBXplorer was down) still gets its funding transaction kept, by
+#        `gettxoutproof`, while that transaction has another unspent output;
 #   (W)  a payout to any other address is not signed, not counted, and named in the log as waiting for a voucher;
-#   (V)  the owner's voucher, handed to the store, pays that payout on the next run and leaves the store.
+#   (C)  a refund to its payer ABOVE the mandate's return cap is refused as a return and then waits for a voucher
+#        like (W): not counted, not switched off;
+#   (N)  with eight payouts waiting, a ninth — a refund to its payer — is still signed;
+#   (V)  the owner's voucher, handed to the store, pays the payout of (W) on the next run and leaves the store.
 # On the box:
 #   gates-v2.sh up              the simulated signer, BTCPay re-created with it allowed, the built plugin installed
-#   gates-v2.sh run             store, customer, gates (v1), (R), (W); ends by printing the voucher the owner is to sign
+#   gates-v2.sh run             store, customer, gates (v1), (R), (P), (W), (C), (N); ends by printing the voucher the owner is to sign
+#                               (stops and starts the dev stack's NBXplorer once, for gate (P))
 #   gates-v2.sh voucher <hex>   gate (V)
 #   gates-v2.sh down            everything made here is removed, by name; BTCPay back as it was
 # On the owner's machine (owner-cli does not build on the box: no smart-card library there), with the box's
@@ -81,7 +87,7 @@ owner-init)
   cat > "$O/mandate.json" <<JSON
 { "version": 2, "network": "signet",
   "wallet": { "fingerprint": "$FP", "account": "84'/1'/0'", "scriptTypes": ["p2wpkh"] },
-  "destinations": { "trusted": [], "return": { "maxPerTx": 100000, "maxPerWindow": 300000 }, "voucher": { "maxPerWindow": 100000 } },
+  "destinations": { "trusted": [], "return": { "maxPerTx": 25000, "maxPerWindow": 300000 }, "voucher": { "maxPerWindow": 100000 } },
   "limits": { "maxPerTx": 1000000, "window": { "blocks": 144, "maxOutflow": 2000000 }, "maxFeeAbs": 5000, "maxFeeRate": 50, "maxFeePerWindow": 50000, "maxInputs": 16, "maxOutputs": 8, "ownIndexGap": 100, "maxReorg": 6 },
   "rules": { "sighash": "ALL", "payjoin": "none", "opReturn": "none", "rbf": true },
   "freshness": { "required": false, "maxTipLag": 6 },
@@ -124,7 +130,8 @@ run)
   echo "== 3. the customer: a throwaway hot wallet in the stack's own node"
   $B listwallets | grep -q tee-e2e-customer || $B createwallet tee-e2e-customer >/dev/null 2>&1 || $B loadwallet tee-e2e-customer >/dev/null
   [ -f "$W/a1" ] || $CW getnewaddress "" bech32 > "$W/a1"
-  A1=$(cat "$W/a1"); echo "  customer address A1 $A1"
+  [ -f "$W/a2" ] || $CW getnewaddress "" bech32 > "$W/a2"
+  A1=$(cat "$W/a1"); A2=$(cat "$W/a2"); echo "  customer addresses A1 $A1, A2 $A2"
 
   echo "== gate (v1): the new plugin under the OLD signer and its version 1 mandate still pays — 90 000 sat to the customer"
   T1TOKEN=$(cat "$HOME/tee-signer-state/token")
@@ -148,7 +155,7 @@ run)
   if [ ! -f "$W/pay-txid" ]; then
   INV=$(curl -s "${H[@]}" -X POST "$BT/api/v1/stores/$STORE/invoices" -d '{"amount":"0.0005","currency":"BTC"}' | j "d['id']")
   DEST=$(curl -s "${H[@]}" "$BT/api/v1/stores/$STORE/invoices/$INV/payment-methods" | j "d[0]['destination']")
-  PSBT=$($CW walletcreatefundedpsbt "[{\"txid\":\"$FUND\",\"vout\":$FVOUT}]" "[{\"$DEST\":0.0005}]" 0 '{"add_inputs":false,"fee_rate":2}' | j "d['psbt']")
+  PSBT=$($CW walletcreatefundedpsbt "[{\"txid\":\"$FUND\",\"vout\":$FVOUT}]" "[{\"$DEST\":0.0005}]" 0 "{\"add_inputs\":false,\"fee_rate\":2,\"changeAddress\":\"$A2\"}" | j "d['psbt']")
   HEX=$($CW finalizepsbt "$($CW walletprocesspsbt "$PSBT" | j "d['psbt']")" | j "d['hex']")
   $B sendrawtransaction "$HEX" > "$W/pay-txid"; echo "$DEST" > "$W/pay-dest"
   fi
@@ -156,10 +163,10 @@ run)
   for i in $(seq 1 24); do docker logs --since 10m generated_btcpayserver_1 2>&1 | grep -q "funding of $PAY" && break; sleep 5; done
   docker logs --since 10m generated_btcpayserver_1 2>&1 | grep "funding of $PAY" | tail -1 | sed 's/^.*tee-signer: /  plugin: /' | cut -c1-260
 
-  echo "== gate (R): a refund of 40 000 sat to A1 — the address that paid — is signed as a return of that coin"
+  echo "== gate (R): a refund of 20 000 sat to A1 — the address that paid — is signed as a return of that coin"
   SEQ0=$(v2status | j "d['seq']")
   PP=$(curl -s "${H[@]}" -X POST "$BT/api/v1/stores/$STORE/pull-payments" -d '{"name":"e2e-v2","amount":"0.001","currency":"BTC","payoutMethods":["BTC-CHAIN"],"autoApproveClaims":true}' | j "d['id']"); echo "$PP" > "$W/pp"
-  PO=$(curl -s "${H[@]}" -X POST "$BT/api/v1/pull-payments/$PP/payouts" -d "{\"destination\":\"$A1\",\"amount\":\"0.0004\",\"payoutMethodId\":\"BTC-CHAIN\"}" | j "d['id']")
+  PO=$(curl -s "${H[@]}" -X POST "$BT/api/v1/pull-payments/$PP/payouts" -d "{\"destination\":\"$A1\",\"amount\":\"0.0002\",\"payoutMethodId\":\"BTC-CHAIN\"}" | j "d['id']")
   read -r STATE RTX < <(paid "$STORE" "$PO" 36)
   [ "$STATE" = "InProgress" ] || [ "$STATE" = "Completed" ] || { docker logs --since 4m generated_btcpayserver_1 2>&1 | grep -i "tee\|payout" | tail -8 | cut -c1-300; fail "the refund was not paid: $STATE"; }
   SEQ=$(v2status | j "d['seq']"); [ "$SEQ" -gt "$SEQ0" ] || fail "seq did not advance ($SEQ0 -> $SEQ)"
@@ -169,11 +176,55 @@ import json,sys
 t=json.load(open(sys.argv[1])); pay,a1=sys.argv[2],sys.argv[3]
 assert any(i['txid']==pay for i in t['vin']), "the refund does not spend the coin the customer paid"
 outs=[(o['scriptPubKey'].get('address'), round(o['value']*1e8)) for o in t['vout']]
-assert (a1,40000) in outs, outs
+assert (a1,20000) in outs, outs
 print("  the signed transaction spends the customer's coin and pays", outs)
 PY
   docker logs --since 4m generated_btcpayserver_1 2>&1 | grep -q "return of $PAY" || fail "the plugin's log does not name the return"
   pass "returned to the payer without the owner: tx $RTX (signer seq $SEQ0 -> $SEQ)"
+
+  # pay an invoice of the version 2 store from one coin of the customer's; prints the txid
+  pay_from() { # txid vout btc
+    local inv dest psbt hex
+    inv=$(curl -s "${H[@]}" -X POST "$BT/api/v1/stores/$STORE/invoices" -d "{\"amount\":\"$3\",\"currency\":\"BTC\"}" | j "d['id']")
+    dest=$(curl -s "${H[@]}" "$BT/api/v1/stores/$STORE/invoices/$inv/payment-methods" | j "d[0]['destination']")
+    psbt=$($CW walletcreatefundedpsbt "[{\"txid\":\"$1\",\"vout\":$2}]" "[{\"$dest\":$3}]" 0 '{"add_inputs":false,"fee_rate":2}' | j "d['psbt']")
+    hex=$($CW finalizepsbt "$($CW walletprocesspsbt "$psbt" | j "d['psbt']")" | j "d['hex']")
+    echo "$hex $dest"
+  }
+  vout_to() { $B getrawtransaction "$1" 1 | j "[o['n'] for o in d['vout'] if o['scriptPubKey'].get('address')=='$2'][0]"; }
+  blob() { docker exec generated_postgres_1 psql -U postgres -d btcpayserversignet -tAc "select \"Blob\"::text from \"Payouts\" where \"Id\"='$1'"; }
+  uncounted() { # payout: waiting, never counted, the processor not switched off for it
+    local st b; st=$(curl -s "${H[@]}" "$BT/api/v1/stores/$STORE/payouts/$1" | j "d['state']"); b=$(blob "$1")
+    [ "$st" = "AwaitingPayment" ] || fail "payout $1 is $st"
+    echo "$b" | grep -q '"ErrorCount": *[1-9]' && fail "the waiting payout $1 was counted: $b"
+    echo "$b" | grep -q "TeeSignerPayoutProcessor" && fail "the processor is switched off for $1: $b"
+    return 0
+  }
+
+  echo "== 5. the customer pays a second invoice (35 000 sat) from A2 alone, the change of the first payment"
+  if [ ! -f "$W/pay3-txid" ]; then
+  read -r HEX DEST3 < <(pay_from "$PAY" "$(vout_to "$PAY" "$A2")" 0.00035)
+  $B sendrawtransaction "$HEX" > "$W/pay3-txid"
+  fi
+  PAY3=$(cat "$W/pay3-txid"); echo "  paid by $PAY3"
+  for i in $(seq 1 24); do docker logs --since 10m generated_btcpayserver_1 2>&1 | grep -q "funding of $PAY3" && break; sleep 5; done
+  docker logs --since 10m generated_btcpayserver_1 2>&1 | grep -q "funding of $PAY3" || fail "the funding of $PAY3 was not kept"
+
+  echo "== gate (P): a payment first seen already confirmed — NBXplorer is stopped while the customer pays 15 000 sat from A1 (the coin gate (R) returned) and the payment confirms"
+  if [ ! -f "$W/pay2-txid" ]; then
+  read -r HEX DEST2 < <(pay_from "$RTX" "$(vout_to "$RTX" "$A1")" 0.00015)
+  docker stop generated_nbxplorer_1 >/dev/null; echo "  generated_nbxplorer_1 stopped"
+  $B sendrawtransaction "$HEX" > "$W/pay2-txid"
+  fi
+  PAY2=$(cat "$W/pay2-txid"); echo "  paid by $PAY2; waiting for its first confirmation (signet, about ten minutes)"
+  for i in $(seq 1 240); do C=$($B getrawtransaction "$PAY2" 1 2>/dev/null | j "d.get('confirmations',0)" 2>/dev/null || echo 0); [ "${C:-0}" -ge 1 ] && break; sleep 15; done
+  docker start generated_nbxplorer_1 >/dev/null; echo "  generated_nbxplorer_1 started"
+  [ "${C:-0}" -ge 1 ] || fail "$PAY2 not confirmed after an hour"
+  [ "$($B gettxout "$RTX" "$(vout_to "$RTX" "$A1")" false)" = "" ] || fail "the output $PAY2 spends is still unspent in the chain's view: this is not the case under test"
+  for i in $(seq 1 60); do docker logs --since 15m generated_btcpayserver_1 2>&1 | grep -q "$PAY2" && break; sleep 5; done
+  docker logs --since 15m generated_btcpayserver_1 2>&1 | grep "$PAY2" | tail -2 | sed 's/^.*tee-signer: /  plugin: /' | cut -c1-260
+  docker logs --since 15m generated_btcpayserver_1 2>&1 | grep -q "funding of $PAY2 kept" || fail "the funding of $PAY2, first seen confirmed, was not kept"
+  pass "funding of $PAY2 kept although gettxout answers null for the output it spends: its block came from gettxoutproof"
 
   echo "== gate (W): 3 000 sat to an address nobody paid from — not signed, not counted, named as waiting for a voucher"
   T=$(throwaway_addr)
@@ -186,6 +237,32 @@ PY
   echo "$BLOB" | grep -q '"ErrorCount": *[1-9]' && fail "the waiting payout was counted: $BLOB"
   pass "payout $PO2 waits (AwaitingPayment, seq $SEQW unchanged, not counted), the log names it"
 
+  echo "== gate (C): a refund of 30 000 sat to A2, which paid 35 000 — above the mandate's return cap of 25 000: refused as a return, then it waits like (W)"
+  PO3=$(curl -s "${H[@]}" -X POST "$BT/api/v1/pull-payments/$PP/payouts" -d "{\"destination\":\"$A2\",\"amount\":\"0.0003\",\"payoutMethodId\":\"BTC-CHAIN\"}" | j "d['id']")
+  sleep 130
+  [ "$(v2status | j "d['seq']")" = "$SEQ" ] || fail "something was signed"
+  docker logs --since 3m generated_btcpayserver_1 2>&1 | grep "return of $PAY3" | grep -q "CAP_RETURN_TX" || fail "no refusal of the return with CAP_RETURN_TX in the log"
+  docker logs --since 3m generated_btcpayserver_1 2>&1 | grep "payout $PO3" | grep -q "waits for the owner's voucher" || fail "no 'waits for the owner's voucher' line for $PO3"
+  sleep 660   # eleven more runs: before the fix the tenth refusal switched the processor off for this payout
+  uncounted "$PO3"; uncounted "$PO2"
+  N=$(docker logs --since 11m generated_btcpayserver_1 2>&1 | grep -c "return of $PAY3" || true)
+  [ "$N" = "0" ] || fail "the refused return was sent again $N time(s)"
+  pass "payout $PO3 waits after CAP_RETURN_TX: eleven runs later not counted, not switched off, and not sent again"
+
+  echo "== gate (N): six more payouts to addresses nobody paid from — eight wait — and then a refund of 10 000 sat to A1, which paid $PAY2"
+  for k in 1 2 3 4 5 6; do
+    curl -s "${H[@]}" -X POST "$BT/api/v1/pull-payments/$PP/payouts" -d "{\"destination\":\"$(throwaway_addr)\",\"amount\":\"0.00001\",\"payoutMethodId\":\"BTC-CHAIN\"}" | j "d['id']" >> "$W/waiting"
+  done
+  for i in $(seq 1 40); do docker logs --since 2m generated_btcpayserver_1 2>&1 | grep -q "8 payout(s) wait for the owner's voucher" && break; sleep 5; done
+  docker logs --since 2m generated_btcpayserver_1 2>&1 | grep -q "8 payout(s) wait for the owner's voucher" || fail "the log does not count eight waiting payouts"
+  PO9=$(curl -s "${H[@]}" -X POST "$BT/api/v1/pull-payments/$PP/payouts" -d "{\"destination\":\"$A1\",\"amount\":\"0.0001\",\"payoutMethodId\":\"BTC-CHAIN\"}" | j "d['id']")
+  read -r STATE NTX < <(paid "$STORE" "$PO9" 36)
+  [ "$STATE" = "InProgress" ] || [ "$STATE" = "Completed" ] || { docker logs --since 4m generated_btcpayserver_1 2>&1 | grep -i "tee-signer" | tail -8 | cut -c1-300; fail "the ninth payout was not paid: $STATE"; }
+  $B getrawtransaction "$NTX" 1 | j "any(i['txid']=='$PAY2' for i in d['vin'])" | grep -q True || fail "the ninth payout does not spend the coin $PAY2"
+  SEQN=$(v2status | j "d['seq']"); [ "$SEQN" -gt "$SEQ" ] || fail "seq did not advance"
+  for p in "$PO2" "$PO3" $(cat "$W/waiting"); do uncounted "$p"; done
+  pass "the ninth payout was signed behind eight waiting ones: tx $NTX (seq $SEQ -> $SEQN); the eight still wait, uncounted"
+
   HEIGHT=$(v2status | j "d['best_height']")
   echo "$T" > "$W/voucher-addr"; echo "$PO2" > "$W/voucher-payout"; echo "$PP" > "$W/pp"
   echo "NEXT, on the owner's machine:  gates-v2.sh owner-voucher $T 3000 $((HEIGHT+100))   then here:  gates-v2.sh voucher <hex>";;
@@ -195,7 +272,8 @@ voucher)
   STORE=$(cat "$W/store"); T=$(cat "$W/voucher-addr"); PO2=$(cat "$W/voucher-payout"); VH=${2:?the voucher hex}
   echo "== gate (V): the owner's voucher for that address, handed to the store, pays it"
   SEQW=$(v2status | j "d['seq']")
-  curl -s -w " [%{http_code}]\n" "${H[@]}" -X POST "$BT/plugins/teesigner/api/$STORE/vouchers" -d '{"voucher":"00"}' | sed 's/^/  a malformed voucher: /'
+  curl -s -w " [%{http_code}]\n" "${H[@]}" -X POST "$BT/plugins/teesigner/api/$STORE/vouchers" -d '{"voucher":"00"}' > "$W/malformed.out"; sed 's/^/  a malformed voucher: /' "$W/malformed.out"
+  grep -q '\[422\]$' "$W/malformed.out" || fail "a malformed voucher was not answered with 422"
   curl -s -w " [%{http_code}]\n" "${H[@]}" -X POST "$BT/plugins/teesigner/api/$STORE/vouchers" -d "{\"voucher\":\"$VH\"}" | sed 's/^/  the voucher: /'
   read -r STATE VTX < <(paid "$STORE" "$PO2" 36)
   [ "$STATE" = "InProgress" ] || [ "$STATE" = "Completed" ] || { docker logs --since 4m generated_btcpayserver_1 2>&1 | grep -i "tee\|payout" | tail -8 | cut -c1-300; fail "the voucher payout was not paid: $STATE"; }
@@ -203,7 +281,7 @@ voucher)
   $B getrawtransaction "$VTX" 1 | j "[(o['scriptPubKey'].get('address'), round(o['value']*1e8)) for o in d['vout']]" | grep -q "'$T', 3000" || fail "the transaction does not pay 3 000 sat to $T"
   LEFT=$(curl -s "${H[@]}" "$BT/plugins/teesigner/api/$STORE/vouchers" | j "len(d['vouchers'])")
   [ "$LEFT" = "0" ] && pass "paid on the voucher: tx $VTX (seq $SEQW -> $SEQV); the used voucher left the store" || fail "the store still holds $LEFT voucher(s)"
-  echo "ALL GATES PASSED (v1, R, W in the run phase; V here)";;
+  echo "ALL GATES PASSED (v1, R, P, W, C, N in the run phase; V here)";;
 
 down)
   KEY=$(cat "$S/apikey"); H=(-H "Authorization: token $KEY" -H 'content-type: application/json')
@@ -219,5 +297,12 @@ down)
   docker volume rm tee-btcpay_tee_signer_v2test >/dev/null 2>&1 || true
   "$STACK" up --no-deps btcpayserver
   sleep 30; docker exec generated_btcpayserver_1 printenv TEE_SIGNER_ALLOWED_URLS || echo "  BTCPay back without the test's allowed URL"
-  docker ps -a --format '{{.Names}}' | grep -c tee-signer-v2 || true;;
+  # what this script made is gone, each checked by its own name
+  LEFT=0
+  docker ps -a --format '{{.Names}}' | grep -q tee-signer-v2 && { echo "  LEFT: a tee-signer-v2 container"; LEFT=1; }
+  docker volume ls --format '{{.Name}}' | grep -q '^tee-btcpay_tee_signer_v2test$' && { echo "  LEFT: the volume tee-btcpay_tee_signer_v2test"; LEFT=1; }
+  docker exec btcpayserver_bitcoind sh -c 'test -e /walletdata/signet/tee-e2e-customer' && { echo "  LEFT: the customer's wallet directory"; LEFT=1; }
+  $B listwallets | grep -q tee-e2e-customer && { echo "  LEFT: the customer's wallet is loaded"; LEFT=1; }
+  docker ps --format '{{.Names}}' | grep -q '^generated_nbxplorer_1$' || { echo "  NBXplorer is not running"; LEFT=1; }
+  [ "$LEFT" = 0 ] && echo "  removed: the simulated signer's container and volume, the customer's wallet; NBXplorer runs" || exit 1;;
 esac

@@ -33,49 +33,73 @@ public class PayoutBuilder
         public override string ToString() => IsVoucher ? "voucher" : $"return of {Coin}";
     }
 
-    /// <summary>A voucher the store holds that fits, else a coin the destination itself paid. Null with the
-    /// reason a person can act on when there is neither.</summary>
+    /// <summary>A voucher the store holds that fits, else (unless only a voucher is wanted) a coin the destination
+    /// itself paid. Null with the reason a person can act on when there is neither.</summary>
     public async Task<(Mark? mark, string why)> FindMark(string storeId, DerivationSchemeSettings config, BTCPayNetwork network,
-        Script destination, Money amount, uint bestHeight, int minConfirmations, CancellationToken ct)
+        Script destination, Money amount, uint bestHeight, int minConfirmations, bool voucherOnly, CancellationToken ct)
     {
         var sats = (ulong)amount.Satoshi;
         foreach (var hex in await _vouchers.Get(storeId))
             if (PayoutMarks.Hex(hex) is { } bytes && PayoutMarks.DecodeVoucher(bytes) is { } v
                 && PayoutMarks.VoucherFits(v, destination, sats, bestHeight, null))
                 return (new Mark(hex, null, null), "");
+        if (voucherOnly) return (null, "the store holds no voucher for it");
 
         var walletId = new WalletId(storeId, network.CryptoCode);
         var wallet = _wallets.GetWallet(network);
         var coins = (await wallet.GetUnspentCoins(config.AccountDerivation, minConfirmations > 0, ct))
             // the receive branch only: a coin on the change branch is never returned, whoever paid it
             .Where(c => c.KeyPath is { Indexes.Length: 2 } k && k.Indexes[0] == 0)
-            .Where(c => c.Confirmations >= minConfirmations && c.Value is Money m && m >= amount)
+            .Where(c => c.Confirmations >= minConfirmations && c.Value is Money)
             .OrderBy(c => ((Money)c.Value).Satoshi)
             .ToList();
         var records = await _funding.LoadMany(walletId, coins.Select(c => c.OutPoint.Hash));
         var explorer = _explorers.GetExplorerClient(network.CryptoCode);
-        string why = "no coin in the wallet was paid from this address";
+        // what was seen on the way, for the reason given when nothing fits
+        int unseen = 0, pruned = 0, unnamed = 0, small = 0;
         foreach (var coin in coins)
         {
-            if (!records.TryGetValue(coin.OutPoint.Hash, out var record) || record.NotReturnable is not null) continue;
+            if (!records.TryGetValue(coin.OutPoint.Hash, out var record)) { unseen++; continue; }
+            if (record.NotReturnable is not null) continue;
+            var enough = (Money)coin.Value >= amount;
             if (!record.Complete)
             {
-                // a funding transaction that was not at hand when the payment arrived: asked once more
-                record = await _funding.Load(walletId, coin.OutPoint.Hash, ct);
-                if (record is null || !record.Complete)
+                if (!enough) continue;
+                // a funding transaction that was not at hand when the payment arrived: one whose block is known
+                // is asked once more
+                var again = await _funding.Load(walletId, coin.OutPoint.Hash, ct);
+                if (again is null || !again.Complete)
                 {
-                    why = "a coin may be this address's, but its funding transactions could not be fetched from the node (pruned)";
+                    if ((again ?? record).Funders.Any(f => f.Hex is null && f.Block is null)) unnamed++; else pruned++;
                     continue;
                 }
+                record = again;
             }
             if (record.Payer != destination) continue;
+            if (!enough) { small++; continue; }
             var paying = (await explorer.GetTransactionAsync(coin.OutPoint.Hash, ct))?.Transaction;
             var funders = record.Transactions(network.NBitcoinNetwork);
             if (paying is null || funders is null) continue;
             if (PayoutMarks.SoleFundingScript(paying, funders, out _) != destination) continue;
             return (new Mark(null, coin.OutPoint, funders), "");
         }
-        return (null, why);
+        return (null, PayoutMarks.WhyNoCoin(small, pruned, unnamed, unseen));
+    }
+
+    /// <summary>After a payment was signed and handed to the node: the records of the received transactions it
+    /// spent the last coin of are dropped. Never throws: the payment is already out.</summary>
+    public async Task ForgetSpent(string storeId, DerivationSchemeSettings config, BTCPayNetwork network, Transaction tx)
+    {
+        try
+        {
+            var spent = tx.Inputs.Select(i => i.PrevOut).ToHashSet();
+            var left = (await _wallets.GetWallet(network).GetUnspentCoins(config.AccountDerivation, false, CancellationToken.None))
+                .Where(c => !spent.Contains(c.OutPoint)).Select(c => c.OutPoint.Hash).ToHashSet();
+            var walletId = new WalletId(storeId, network.CryptoCode);
+            foreach (var txid in spent.Select(o => o.Hash).Distinct().Where(h => !left.Contains(h)))
+                await _funding.Forget(walletId, txid);
+        }
+        catch (Exception) { /* a record left behind costs space, nothing else */ }
     }
 
     /// <summary>The PSBT of a payment to these destinations. With a return mark the coin is spent in it (and one

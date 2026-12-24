@@ -27,11 +27,12 @@ namespace BTCPayServer.Plugins.TeeSigner;
 /// transaction. A funding transaction that is itself unconfirmed comes from the mempool. Once the payment has
 /// confirmed, none of this can be asked any more.
 ///
-/// What is lost, and said by name when a refund needs it: a payment first seen already confirmed (the server was
-/// down, NBXplorer was catching up) whose funding transaction has no unspent output left for `gettxoutproof` to
-/// find its block by; and on a pruned node a funding transaction whose block is gone, which there is the usual
-/// case for a payer's older coin — the block hash is kept and the fetch is tried again at refund time. Such a
-/// refund needs the owner's voucher.
+/// What is lost, and said by name when a refund needs it: a payment first seen already confirmed (NBXplorer was
+/// catching up) whose funding transaction has no unspent output left for `gettxoutproof` to find its block by; a
+/// payment that arrived while BTCPay Server itself was not running, which is never announced here at all (BTCPay
+/// finds it by polling and raises no transaction event), so no record of it exists; and on a pruned node a funding
+/// transaction whose block is gone, which there is the usual case for a payer's older coin — the block hash is
+/// kept and the fetch is tried again at refund time. Such a refund needs the owner's voucher.
 ///
 /// Untrusted by design, like the rest of the plugin: the enclave recomputes every txid.
 /// </summary>
@@ -39,9 +40,11 @@ public class FundingCapture : EventHostedServiceBase
 {
     /// <summary>The wallet-object type of a record: one per (store wallet, received transaction).</summary>
     public const string ObjectType = "tee-signer-funding";
-    /// <summary>The most bytes of funding transactions kept for one payment. More is not captured: such a coin
-    /// would not fit the PSBT the enclave accepts either, and its refund needs a voucher.</summary>
-    public const int MaxBytes = 400_000;
+    /// <summary>The most bytes of funding transactions kept for one payment. The enclave reads a PSBT of at most
+    /// <see cref="PayoutMarks.MaxPsbtBytes"/> bytes, and the PSBT of a refund also holds the previous transaction
+    /// of every input, so this is well under that bound; the built PSBT is measured again before it is sent
+    /// (TeePayoutProcessor). More is not captured, and such a refund needs a voucher.</summary>
+    public const int MaxBytes = 200_000;
 
     private readonly ExplorerClientProvider _explorers;
     private readonly PaymentMethodHandlerDictionary _handlers;
@@ -92,7 +95,7 @@ public class FundingCapture : EventHostedServiceBase
             if (record.NotReturnable is not null)
                 _log.LogInformation("tee-signer: payment {Txid} is not returnable to its payer ({Why}); a refund of it needs a voucher", txid, record.NotReturnable);
             else if (!record.Complete)
-                _log.LogInformation("tee-signer: payment {Txid}: {Have} of {All} funding transactions kept; the rest are asked again at refund time", txid, record.Funders.Count(f => f.Hex is not null), record.Funders.Count);
+                _log.LogInformation("tee-signer: payment {Txid}: {Have} of {All} funding transactions kept; one whose block is known is asked again at refund time, one whose block the node could not name is not", txid, record.Funders.Count(f => f.Hex is not null), record.Funders.Count);
             else
                 _log.LogInformation("tee-signer: funding of {Txid} kept ({All} transaction(s)); a refund to its payer needs no voucher", txid, record.Funders.Count);
         }
@@ -118,6 +121,11 @@ public class FundingCapture : EventHostedServiceBase
         }
         return record;
     }
+
+    /// <summary>Drop the record of a received transaction none of whose coins is left in the wallet: a spent
+    /// coin can no longer be returned, and what is kept stays bounded by the wallet's unspent coins.</summary>
+    public Task Forget(WalletId walletId, uint256 txid)
+        => _wallets.RemoveWalletObjects(new WalletObjectId(walletId, ObjectType, txid.ToString()));
 
     /// <summary>The payer's scripts of the records kept for these transactions, in one query.</summary>
     public async Task<Dictionary<uint256, Record>> LoadMany(WalletId walletId, IEnumerable<uint256> txids)
@@ -161,10 +169,11 @@ public class FundingCapture : EventHostedServiceBase
                         f.Hex = await Raw(rpc, prev.Hash, block, ct);
                     }
                     // the payment was first seen already confirmed, so the output it spends is spent in the chain's
-                    // view too. The node still finds the funding transaction's block, without an index, while any
+                    // view too, and `gettxout` answers a JSON null — which arrives here as a token of type Null,
+                    // not as a C# null (a C# null is an RPC error). The node still finds the funding transaction's block, without an index, while any
                     // OTHER output of that transaction is unspent (the payer's change, another recipient):
                     // `gettxoutproof` answers with a proof that begins with the 80-byte block header.
-                    else if (txout is null && (await Call(rpc, ct, "gettxoutproof", new object[] { new[] { prev.Hash.ToString() } }))?.Value<string>() is { Length: >= 160 } proof
+                    else if (txout is { Type: JTokenType.Null } && (await Call(rpc, ct, "gettxoutproof", new object[] { new[] { prev.Hash.ToString() } }))?.Value<string>() is { Length: >= 160 } proof
                              && PayoutMarks.Hex(proof[..160]) is { } header80)
                     {
                         f.Block = new uint256(NBitcoin.Crypto.Hashes.DoubleSHA256RawBytes(header80, 0, 80));

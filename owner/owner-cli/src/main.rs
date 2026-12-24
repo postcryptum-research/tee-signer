@@ -5442,6 +5442,12 @@ mod payouts_r20_tests {
             "{:?}",
             c.outputs[0]
         );
+        // the voucher's field key on the wire: the BTCPay plugin asserts the same constant
+        // (btcpay/BTCPayServer.Plugins.TeeSigner.Tests/PayoutMarksTests.cs), so the two cannot drift apart
+        assert!(
+            hex::encode(p.serialize()).contains("fc0a7465652d7369676e657203"),
+            "the PSBT does not carry the voucher key"
+        );
         // refused here, before the enclave: above the voucher, and to another address
         assert!(build(250_001, &payee).unwrap_err().to_string().contains("above the voucher"));
         let other = psbt::address(&account_xpub(9).to_string(), Network::Signet, 0, 4).unwrap();

@@ -77,16 +77,28 @@ PSBT that carries one.
   `getblock`, no `getblockfrompeer`. So the transactions are taken when the payment is first seen unconfirmed:
   `gettxout` still answers for the outputs it spends and gives their depth, `getblockheader` and `getblockhash` give
   the block, `getrawtransaction <txid> 0 <blockhash>` the transaction (a funding transaction still in the mempool is
-  served without a block). Stored as a wallet object of type `tee-signer-funding`. A payment first seen confirmed, or
-  a funding block that a pruned node no longer has, is not returnable through the plugin; the log says so.
+  served without a block). A payment first seen already confirmed has spent those outputs in the chain's view, and
+  `gettxout` answers null; the block of a funding transaction is then still found while any OTHER output of it is
+  unspent (`gettxoutproof`, whose answer begins with the block header). Stored as a wallet object of type
+  `tee-signer-funding`, at most 200 000 bytes of transactions per payment, and removed when the last coin of that
+  payment is spent. Not returnable through the plugin, and said so in the log: a payment first seen confirmed whose
+  funding transaction has no unspent output left, and a funding block that a pruned node no longer has.
 - **`PayoutBuilder.cs`**: for one payout, a voucher the store holds that fits (script, amount, height), else the
   smallest coin on the receive branch that the destination itself paid and that covers the amount. A return spends
   that coin (`IncludeOnlyOutpoints`), plus the wallet's largest other coin when it does not cover the fee.
-- **Refusals.** `DEST_UNKNOWN` on an unmarked payout: it waits for a voucher, retried every tick, never counted. A
-  voucher the enclave will never honour (`VOUCHER_PARSE`, `_SCRIPT`, `_AMOUNT`, `_ENCLAVE`, `_SIG`, `_EXPIRED`,
-  `_USED`) is dropped from the store. `CAP_RETURN_WINDOW`, `CAP_VOUCHER_WINDOW`, `VOUCHER_LIST_FULL` and
-  `VOUCHER_TOO_FAR` clear by themselves and are retried. Every other `RETURN_*` or `VOUCHER_*` answer is counted like
-  any refusal that cannot clear.
+- **Refusals.** `DEST_UNKNOWN` on an unmarked payout: it waits for a voucher and is never counted. A return the
+  enclave refuses for a cause that does not clear by itself (`CAP_RETURN_TX` — which is also the answer of a mandate
+  with no `return` class —, any `RETURN_*`, a PSBT above the enclave's 262 144 bytes, measured before it is sent) ends
+  the same way: the payout waits for a voucher, uncounted. A voucher the enclave will never honour (`VOUCHER_PARSE`,
+  `_SCRIPT`, `_AMOUNT`, `_ENCLAVE`, `_SIG`, `_EXPIRED`, `_USED`) is dropped from the store. `CAP_RETURN_WINDOW`,
+  `CAP_VOUCHER_WINDOW`, `VOUCHER_LIST_FULL` and `VOUCHER_TOO_FAR` are retried; the two window answers are also what a
+  class that is off gives (for a voucher, alone), so their log line says both readings. Any other refusal of a payout
+  that carries a voucher is counted like a refusal that cannot clear.
+- **Many waiting payouts.** After a batch is refused, at most eight payouts a run are sent to the enclave one by one.
+  A payout known to wait (the enclave has answered for it under this mandate and this start of the signer, and the
+  store holds no voucher for it) is not sent again and takes none of the eight places; a payout sent and not signed
+  goes last in the next run. So payouts that wait for the owner do not keep a sweep or a refund behind them from
+  being tried.
 
 None of this is trusted: the enclave recomputes every txid, reads the payer from the funding transactions itself and
 verifies the voucher. A wrong field costs a refusal by name.

@@ -42,8 +42,20 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
     private readonly VoucherStore _vouchers;
     private readonly ILogger _log;
 
-    /// <summary>The most payouts tried one by one in a tick after a batch was refused for an unlisted address.</summary>
+    /// <summary>The most payouts sent to the enclave one by one in a run after a batch was refused for an unlisted
+    /// address. A payout known to wait for a voucher is not sent and takes none of these places.</summary>
     private const int MaxSingles = 8;
+    /// <summary>Payouts the enclave has answered for under the mandate and start named in <see cref="_waitingUnder"/>:
+    /// the address is off the list and there is no voucher (value false), or the return of the payer's coin was
+    /// refused (value true). Until a voucher appears they are not sent again: the answer would be the same, and
+    /// eight of them at the head of BTCPay's list would keep every payout behind them from being tried. Forgotten
+    /// when the mandate changes or the signer restarts (the address may be listed now, the return class on).</summary>
+    private readonly Dictionary<string, bool> _waiting = new();
+    private (ulong nonce, string? session) _waitingUnder;
+    /// <summary>The run a payout was last sent alone and not signed in: those go last in the next run, so that
+    /// payouts refused for a cause that clears by itself (a full window) take turns with the rest.</summary>
+    private readonly Dictionary<string, long> _lastTried = new();
+    private long _run;
 
     public BTCPayNetwork Network { get; }
 
@@ -160,16 +172,50 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
         var outcome = await Attempt(client, config, settings, feeRate, destinations, null);
         if (outcome != Outcome.NeedsVoucher)
             return;
-        foreach (var d in destinations.Take(MaxSingles))
+        if (_waitingUnder != (status.Nonce, status.SessionId))
         {
-            var one = new List<(PayoutData payout, CreatePSBTDestination dest)> { d };
-            var (mark, why) = await _builder.FindMark(PayoutProcessorSettings.StoreId, config, Network, d.dest.Destination.ScriptPubKey,
-                d.dest.Amount, status.BestHeight, settings.MinConfirmations, CancellationToken);
-            // alone and unmarked it is the request that was just refused; in a batch it may be a listed address
-            var single = mark is null && destinations.Count == 1 ? Outcome.NeedsVoucher : await Attempt(client, config, settings, feeRate, one, mark);
-            if (single == Outcome.NeedsVoucher)
-                _log.LogWarning("tee-signer: payout {Payout} goes to an address that is not on the mandate's list and {Why}: it waits for the owner's voucher (owner-cli voucher, then add it on the plugin's page); nothing was signed", d.payout.Id, why);
+            _waiting.Clear();
+            _waitingUnder = (status.Nonce, status.SessionId);
         }
+        _run = checked(_run + 1);
+        var live = destinations.Select(d => d.payout.Id).ToHashSet();
+        foreach (var gone in _waiting.Keys.Where(k => !live.Contains(k)).ToList()) _waiting.Remove(gone);
+        foreach (var gone in _lastTried.Keys.Where(k => !live.Contains(k)).ToList()) _lastTried.Remove(gone);
+        var sent = 0;
+        var waiting = 0;
+        foreach (var d in destinations.OrderBy(d => _lastTried.GetValueOrDefault(d.payout.Id)))
+        {
+            var id = d.payout.Id;
+            var known = _waiting.ContainsKey(id);
+            var (mark, why) = await _builder.FindMark(PayoutProcessorSettings.StoreId, config, Network, d.dest.Destination.ScriptPubKey,
+                d.dest.Amount, status.BestHeight, settings.MinConfirmations, known, CancellationToken);
+            Outcome single;
+            // not sent: the enclave has answered for it already (this run's batch of one, or an earlier run)
+            if (mark is null && (known || destinations.Count == 1))
+                single = Outcome.NeedsVoucher;
+            else if (sent >= MaxSingles)
+                continue;
+            else
+            {
+                sent = checked(sent + 1);
+                var one = new List<(PayoutData payout, CreatePSBTDestination dest)> { d };
+                single = await Attempt(client, config, settings, feeRate, one, mark);
+                if (single == Outcome.Signed) { _lastTried.Remove(id); _waiting.Remove(id); }
+                else _lastTried[id] = _run;
+            }
+            if (single != Outcome.NeedsVoucher) continue;
+            waiting = checked(waiting + 1);
+            if (known) continue;
+            // said once per payout, mandate and start of the signer; afterwards the one line below
+            var refusedReturn = mark is { IsVoucher: false };
+            _waiting[id] = refusedReturn;
+            if (refusedReturn)
+                _log.LogWarning("tee-signer: payout {Payout} goes to the address that paid, but the return of its coin was refused or does not fit (the line above): it waits for the owner's voucher (owner-cli voucher, then add it on the plugin's page); nothing was signed and nothing is counted against it", id);
+            else
+                _log.LogWarning("tee-signer: payout {Payout} goes to an address that is not on the mandate's list and {Why}: it waits for the owner's voucher (owner-cli voucher, then add it on the plugin's page); nothing was signed", id, why);
+        }
+        if (waiting > 0)
+            _log.LogInformation("tee-signer: {Count} payout(s) wait for the owner's voucher", waiting);
     }
 
     private enum Outcome { Signed, Retry, NeedsVoucher, Counted }
@@ -200,6 +246,13 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
             return Outcome.Retry;
         }
 
+        // A return carries the transactions that funded the payment; with the previous transaction of every input
+        // the PSBT can pass what the enclave reads. Measured here, on the bytes that would be sent.
+        if (mark is { IsVoucher: false } && psbt.ToBytes().Length is var size && size > PayoutMarks.MaxPsbtBytes)
+        {
+            _log.LogWarning("tee-signer: the PSBT of the {Mark} is {Size} bytes, above the {Max} the enclave reads; not sent", mark, size, PayoutMarks.MaxPsbtBytes);
+            return Outcome.NeedsVoucher;
+        }
         var result = await client.Sign(psbt.ToBase64(), CancellationToken);
         if (result.Refused is not null)
         {
@@ -218,9 +271,19 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
                 return Outcome.NeedsVoucher;
             }
             var transient = kind == PayoutMarks.Refusal.Transient;
-            _log.LogWarning("tee-signer: enclave refused the payout batch{Mark}: {Reasons}{Note}", mark is null ? "" : $" ({mark})", string.Join(",", reasons), transient ? " (transient, will retry)" : "");
+            var note = !transient ? ""
+                : reasons.Any(PayoutMarks.ClassWindowReasons.Contains) ? " (will retry: this class's window is full — or the class is off in the mandate, and then only a new mandate clears it)"
+                : " (transient, will retry)";
+            _log.LogWarning("tee-signer: enclave refused the payout batch{Mark}: {Reasons}{Note}", mark is null ? "" : $" ({mark})", string.Join(",", reasons), note);
             if (transient)
                 return Outcome.Retry;
+            // A return the enclave will not sign as built (the mandate has no return class or a lower cap, the
+            // coin is not returnable after all) is no fault of the payout: a voucher still pays it. It ends as
+            // "no coin found" ends — waiting, not counted. Counting it switched the processor off for a refund to
+            // the very address that paid, after which BTCPay no longer hands the payout over and a voucher added
+            // later was never used.
+            if (mark is { IsVoucher: false })
+                return Outcome.NeedsVoucher;
             foreach (var (payout, _) in destinations)
             {
                 var pb = payout.GetBlob(_serializer);
@@ -295,6 +358,7 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
             await _broadcaster.Schedule(DateTimeOffset.UtcNow, tx, Network);
             return Outcome.Signed;
         }
+        await _builder.ForgetSpent(PayoutProcessorSettings.StoreId, config, Network, tx);
         var walletId = new WalletId(PayoutProcessorSettings.StoreId, Network.CryptoCode);
         foreach (var (payout, _) in destinations)
             await _walletRepository.AddWalletTransactionAttachment(walletId, txHash, Attachment.Payout(payout.PullPaymentDataId, payout.Id));

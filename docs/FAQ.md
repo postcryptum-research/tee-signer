@@ -538,15 +538,21 @@ It asks the enclave plainly first, and only when the answer is `DEST_UNKNOWN` lo
   the plugin spends that very coin in the payout and the enclave returns it there. For this the plugin keeps the
   transactions that funded each payment **from the moment the payment is first seen unconfirmed**; that is the only
   moment a stock BTCPay lets a plugin ask the node for them.
-- *Neither:* the payout stays pending, nothing is signed, and the BTCPay log names it every minute: `payout … goes to
-  an address that is not on the mandate's list and …: it waits for the owner's voucher`.
+- *Neither:* the payout stays pending, nothing is signed, and the BTCPay log names it once, with the cause: `payout …
+  goes to an address that is not on the mandate's list and …: it waits for the owner's voucher`. After that one line a
+  minute counts them (`N payout(s) wait for the owner's voucher`) until the voucher is there. A waiting payout is
+  never switched off and does not hold up the payouts behind it.
 
 A refund to the payer falls back to a voucher in these cases, each named in the log: the customer paid from several
 addresses or asks for the refund to another address; the refund is larger than any one coin that address paid; the
 payment arrived while BTCPay Server was not running and the node can no longer find what funded it; the node is pruned
-and no longer has the block of a transaction that funded the payment. **On a pruned node the last case is the usual
-one, not a rare one:** the plugin returns a coin only to a payer whose own coin is younger than the blocks the node
-keeps (a few weeks at the 5 GB of our test node), and older payers take the voucher path. You can still return such a
+and no longer has the block of a transaction that funded the payment; the mandate has no `return` class, or the refund
+is above its `maxPerTx` (the enclave refuses the return, the log gives its reasons, and the payout waits for a voucher
+like any other — it is not switched off). **On a pruned node the pruned-block case is the usual one, not a rare
+one:** the plugin returns a coin only to a payer whose own coin is younger than the blocks the node keeps, and older
+payers take the voucher path. How far back that is depends on the storage option you chose for BTCPay Server; on
+mainnet its own figures are about 2 weeks of blocks at 5 GB, 3 months at 25 GB, 6 months at 50 GB and a year at 100 GB
+(signet blocks are far smaller, so our 5 GB test node keeps much more). You can still return such a
 coin yourself with `owner-cli psbt-build --return-to-payer`, which asks a block explorer. Sweeps to trusted destinations work as before.
 
 **Three things to know.**

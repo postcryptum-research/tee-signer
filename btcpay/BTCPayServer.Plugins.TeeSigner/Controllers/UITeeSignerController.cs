@@ -286,7 +286,7 @@ public class UITeeSignerController : Controller
             catch (Exception e) { vm.Error = $"signerd: {e.Message}"; return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm); }
             if (result.Refused is null || attempt > 0 || mark is not null || PayoutMarks.Classify(result.Refused.Reasons) != PayoutMarks.Refusal.NeedsVoucher)
                 break;
-            var (found, why) = await _builder.FindMark(storeId, scheme, network, dest.ScriptPubKey, amount, status.BestHeight, settings.MinConfirmations, ct);
+            var (found, why) = await _builder.FindMark(storeId, scheme, network, dest.ScriptPubKey, amount, status.BestHeight, settings.MinConfirmations, false, ct);
             if (found is null)
             {
                 vm.Error = $"refused by the enclave: the address is not on the mandate's list and {why}. It needs the owner's voucher (owner-cli voucher), pasted below.";
@@ -309,6 +309,7 @@ public class UITeeSignerController : Controller
         var tx = signed.ExtractTransaction();
         var br = await explorer.BroadcastAsync(tx, ct);
         if (!br.Success) { vm.Error = $"broadcast refused by the node: {br.RPCMessage}"; return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm); }
+        await _builder.ForgetSpent(storeId, scheme, network, tx);
         vm.Txid = tx.GetHash().ToString();
         vm.Seq = result.Ok.Seq;
         vm.ReceiptHex = result.Ok.ReceiptHex;

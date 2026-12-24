@@ -27,6 +27,9 @@ public static class PayoutMarks
     public const int MaxFundingInputs = 8;
     /// <summary>The longest encoded voucher and the longest script one may name (core/src/voucher.rs).</summary>
     public const int MaxVoucherBytes = 192;
+    /// <summary>The most bytes of a whole PSBT the enclave reads (`MAX_PSBT`, core/src/proto.rs); above it the
+    /// answer is PSBT_PARSE.</summary>
+    public const int MaxPsbtBytes = 262_144;
     public const int MaxVoucherScript = 42;
 
     /// <summary>The key of a proprietary field as BIP 174 writes it and as NBitcoin keeps an unknown key (the type
@@ -150,9 +153,24 @@ public static class PayoutMarks
         => v.Script == script && amountSats <= v.MaxAmount && v.NotAfter >= bestHeight
            && (enclaveId is null || v.EnclaveId.AsSpan().SequenceEqual(enclaveId));
 
+    /// <summary>Why no coin of the wallet's can go back to this address, the most telling cause first.</summary>
+    public static string WhyNoCoin(int small, int pruned, int unnamed, int unseen)
+    {
+        if (small > 0) return $"the {small} coin(s) this address paid are each smaller than the payout (a return gives back one coin, no more than its value)";
+        var parts = new List<string>();
+        if (pruned > 0) parts.Add($"{pruned} coin(s) whose funding transactions the node no longer serves (their block is pruned)");
+        if (unnamed > 0) parts.Add($"{unnamed} coin(s) whose funding transactions the node could not find a block for (the payment was first seen already confirmed)");
+        if (unseen > 0) parts.Add($"{unseen} coin(s) received while the plugin kept no record (BTCPay Server was down, or the coin is older than this version of the plugin)");
+        return parts.Count == 0
+            ? "no coin in the wallet was paid from this address"
+            : "no coin in the wallet is known to be paid from this address; who paid these is not known: " + string.Join("; ", parts);
+    }
+
     /// <summary>Refusals that clear by themselves (a window rolls over, the owner unfreezes or arms, the header
     /// feed catches up, a place in the used-voucher list frees up). They never count towards switching the
-    /// processor off for a payout: retrying costs nothing, no signature is produced.</summary>
+    /// processor off for a payout: retrying costs nothing, no signature is produced. CAP_RETURN_WINDOW and
+    /// CAP_VOUCHER_WINDOW are also what a class that is OFF in the mandate answers (a zero cap); for a voucher
+    /// it then comes alone, so the log line for these two says both readings.</summary>
     public static readonly IReadOnlySet<string> TransientReasons = new HashSet<string>
     {
         "CAP_WINDOW", "CAP_UNLISTED_WINDOW", "CAP_TRUSTED_WINDOW", "TRUSTED_USAGE_FULL", "FEE_WINDOW",
@@ -166,6 +184,9 @@ public static class PayoutMarks
     {
         "VOUCHER_PARSE", "VOUCHER_SCRIPT", "VOUCHER_AMOUNT", "VOUCHER_ENCLAVE", "VOUCHER_SIG", "VOUCHER_EXPIRED", "VOUCHER_USED",
     };
+
+    /// <summary>The two refusals that mean either "this class's window is full" or "this class is off in the mandate".</summary>
+    public static readonly IReadOnlySet<string> ClassWindowReasons = new HashSet<string> { "CAP_RETURN_WINDOW", "CAP_VOUCHER_WINDOW" };
 
     /// <summary>The address is off the mandate's list and the payout carried neither a return nor a voucher.</summary>
     public const string DestUnknown = "DEST_UNKNOWN";

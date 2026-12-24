@@ -32,6 +32,9 @@ public class VoucherStore
 {
     public const int Max = 256;
     private readonly ISettingsRepository _settings;
+    /// <summary>Add and Remove read, change and write the whole list: one at a time (the store is a singleton),
+    /// or a voucher added while the processor removes a used one is lost without a word.</summary>
+    private readonly SemaphoreSlim _gate = new(1, 1);
     public VoucherStore(ISettingsRepository settings) => _settings = settings;
     private static string Key(string storeId) => $"TeeSigner:vouchers:{storeId}";
     public class Blob { public List<string> Vouchers { get; set; } = new(); }
@@ -46,18 +49,28 @@ public class VoucherStore
         if (bytes is null || PayoutMarks.DecodeVoucher(bytes) is null)
             return "not a voucher: expected the hex that `owner-cli voucher` prints";
         var canonical = Convert.ToHexString(bytes).ToLowerInvariant();
-        var list = await Get(storeId);
-        if (list.Contains(canonical)) return null;
-        if (list.Count >= Max) return $"the store already holds {Max} vouchers; remove the ones that are spent or out of date";
-        list.Add(canonical);
-        await _settings.UpdateSetting(new Blob { Vouchers = list }, Key(storeId));
-        return null;
+        await _gate.WaitAsync();
+        try
+        {
+            var list = await Get(storeId);
+            if (list.Contains(canonical)) return null;
+            if (list.Count >= Max) return $"the store already holds {Max} vouchers; remove the ones that are spent or out of date";
+            list.Add(canonical);
+            await _settings.UpdateSetting(new Blob { Vouchers = list }, Key(storeId));
+            return null;
+        }
+        finally { _gate.Release(); }
     }
 
     public async Task Remove(string storeId, string hex)
     {
-        var list = await Get(storeId);
-        if (list.Remove(hex.Trim().ToLowerInvariant()))
-            await _settings.UpdateSetting(new Blob { Vouchers = list }, Key(storeId));
+        await _gate.WaitAsync();
+        try
+        {
+            var list = await Get(storeId);
+            if (list.Remove(hex.Trim().ToLowerInvariant()))
+                await _settings.UpdateSetting(new Blob { Vouchers = list }, Key(storeId));
+        }
+        finally { _gate.Release(); }
     }
 }
