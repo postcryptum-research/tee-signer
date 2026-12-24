@@ -203,7 +203,7 @@ voucher)
   $B getrawtransaction "$VTX" 1 | j "[(o['scriptPubKey'].get('address'), round(o['value']*1e8)) for o in d['vout']]" | grep -q "'$T', 3000" || fail "the transaction does not pay 3 000 sat to $T"
   LEFT=$(curl -s "${H[@]}" "$BT/plugins/teesigner/api/$STORE/vouchers" | j "len(d['vouchers'])")
   [ "$LEFT" = "0" ] && pass "paid on the voucher: tx $VTX (seq $SEQW -> $SEQV); the used voucher left the store" || fail "the store still holds $LEFT voucher(s)"
-  echo "ALL GATES PASSED (v1, R, W in `run`; V here)";;
+  echo "ALL GATES PASSED (v1, R, W in the run phase; V here)";;
 
 down)
   KEY=$(cat "$S/apikey"); H=(-H "Authorization: token $KEY" -H 'content-type: application/json')
