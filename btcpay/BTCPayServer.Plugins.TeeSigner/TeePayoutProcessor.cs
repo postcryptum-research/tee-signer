@@ -176,8 +176,9 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
         }
         // A payout the enclave has already answered for under this mandate and this start of the signer is not
         // put into the batch again: it would be refused again, and eight of them with the change are more outputs
-        // than a mandate with maxOutputs 8 signs at all. A batch the enclave calls too large is halved and asked
-        // again; what does not fit goes in the next run. Neither is counted against a payout.
+        // than a mandate with maxOutputs 8 signs at all. A batch the enclave calls too large — by its outputs
+        // (TOO_MANY_OUTPUTS) or by its total (CAP_TX) — is halved and asked again; what does not fit goes in the
+        // next run. Neither is counted against a payout; a single payout above the cap is counted as before.
         var batch = destinations.Where(d => !_waiting.ContainsKey(d.payout.Id)).ToList();
         var outcome = Outcome.NeedsVoucher;
         while (batch.Count > 0)
@@ -186,7 +187,12 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
             if (outcome != Outcome.TooLarge) break;
             batch = batch.Take(batch.Count / 2).ToList();
         }
-        if (outcome != Outcome.NeedsVoucher)
+        // Payouts known to wait are gone through whatever the batch's answer was — a batch retried for hours (a full
+        // window, a wallet that cannot fund it) must not keep a refund whose coin has confirmed, or a payout the
+        // owner has signed a voucher for, from being found. Only the run that has just signed a batch ends here:
+        // the wallet's coins have changed under it. The rest of the batch is sent one by one only on DEST_UNKNOWN.
+        var askAll = outcome == Outcome.NeedsVoucher;
+        if (outcome == Outcome.Signed || (!askAll && _waiting.Count == 0))
             return;
         _run = checked(_run + 1);
         var live = destinations.Select(d => d.payout.Id).ToHashSet();
@@ -198,6 +204,7 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
         {
             var id = d.payout.Id;
             var known = _waiting.ContainsKey(id);
+            if (!askAll && !known) continue;
             var (mark, why) = await _builder.FindMark(PayoutProcessorSettings.StoreId, config, Network, d.dest.Destination.ScriptPubKey,
                 d.dest.Amount, status.BestHeight, settings.MinConfirmations, known && _waiting[id], CancellationToken);
             Outcome single;
@@ -282,7 +289,7 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
                 _log.LogInformation("tee-signer: enclave refused {Count} payout(s) as built: {Reasons}", destinations.Count, string.Join(",", reasons));
                 return Outcome.NeedsVoucher;
             }
-            if (mark is null && destinations.Count > 1 && reasons.Contains("TOO_MANY_OUTPUTS"))
+            if (mark is null && destinations.Count > 1 && (reasons.Contains("TOO_MANY_OUTPUTS") || reasons.Contains("CAP_TX")))
             {
                 _log.LogInformation("tee-signer: enclave refused a batch of {Count} payouts: {Reasons}; a smaller batch is tried", destinations.Count, string.Join(",", reasons));
                 return Outcome.TooLarge;

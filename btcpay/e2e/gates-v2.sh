@@ -205,6 +205,7 @@ PY
     return 0
   }
 
+  if [ ! -f "$W/ninth-txid" ]; then   # a call after gate (N) passed goes straight to gate (M)
   echo "== 5. the customer pays a second invoice (35 000 sat) from A2 alone, the change of the first payment"
   if [ ! -f "$W/pay3-txid" ]; then
   read -r HEX DEST3 < <(pay_from "$PAY" "$(vout_to "$PAY" "$A2")" 0.00035)
@@ -271,12 +272,22 @@ PY
   for p in "$PO2" "$PO3" $(cat "$W/waiting"); do uncounted "$p"; done
   pass "the ninth payout was signed behind eight waiting ones: tx $NTX (seq $SEQ -> $SEQN); the eight still wait, uncounted"
 
+  echo "$T" > "$W/voucher-addr"; echo "$PO2" > "$W/voucher-payout"; echo "$NTX" > "$W/ninth-txid"
+  else echo "  (resumed after gate (N), which passed in an earlier call of this phase)"; fi
+  T=$(cat "$W/voucher-addr"); PO2=$(cat "$W/voucher-payout")
+
   echo "== gate (M): minConfirmations 1 — a refund asked before the payment's first block waits for the coin, then is returned without a voucher"
+  # the payer's address must be one no other payout names (BTCPay refuses a second payout to an address that has
+  # one in flight), so the customer first moves its largest coin to a fresh address A3 and pays from there
   curl -s -o /dev/null "${H[@]}" -X PUT "$BT/plugins/teesigner/api/$STORE/settings" -d "{\"signerdUrl\":\"http://tee-signer-v2:7390\",\"token\":\"$(v2token)\",\"minConfirmations\":1,\"fallbackFeeRateSatVb\":5}"
-  read -r HEX DESTM < <(pay_from "$NTX" "$(vout_to "$NTX" "$A1")" 0.00008)
-  PAYM=$($B sendrawtransaction "$HEX"); echo "  the customer pays 8 000 sat from A1 by $PAYM (unconfirmed)"
+  read -r CAMT CTX CVOUT < <($CW listunspent 0 | j "'%.8f %s %d' % max((u['amount'],u['txid'],u['vout']) for u in d)")
+  A3=$($CW getnewaddress "" bech32)
+  PSBT=$($CW walletcreatefundedpsbt "[{\"txid\":\"$CTX\",\"vout\":$CVOUT}]" "[{\"$A3\":$CAMT}]" 0 '{"add_inputs":false,"fee_rate":2,"subtractFeeFromOutputs":[0]}' | j "d['psbt']")
+  MOVE=$($B sendrawtransaction "$($CW finalizepsbt "$($CW walletprocesspsbt "$PSBT" | j "d['psbt']")" | j "d['hex']")")
+  read -r HEX DESTM < <(pay_from "$MOVE" 0 0.00003)
+  PAYM=$($B sendrawtransaction "$HEX"); echo "  the customer moves a coin of $CAMT BTC to a fresh address A3 $A3 and pays 3 000 sat from it by $PAYM (unconfirmed)"
   for i in $(seq 1 24); do docker logs --since 5m generated_btcpayserver_1 2>&1 | has "funding of $PAYM" && break; sleep 5; done
-  POM=$(curl -s "${H[@]}" -X POST "$BT/api/v1/pull-payments/$PP/payouts" -d "{\"destination\":\"$A1\",\"amount\":\"0.00005\",\"payoutMethodId\":\"BTC-CHAIN\"}" | j "d['id']")
+  POM=$(curl -s "${H[@]}" -X POST "$BT/api/v1/pull-payments/$PP/payouts" -d "{\"destination\":\"$A3\",\"amount\":\"0.00002\",\"payoutMethodId\":\"BTC-CHAIN\"}" | j "d['id']")
   for i in $(seq 1 30); do docker logs --since 5m generated_btcpayserver_1 2>&1 | grep "payout $POM" | has "waits for the owner's voucher" && break; sleep 5; done
   docker logs --since 5m generated_btcpayserver_1 2>&1 | grep "payout $POM" | has "waits for the owner's voucher" || fail "the refund asked before the first block was not noted as waiting (a block may have come within the minute: run again)"
   echo "  payout $POM noted as waiting while the coin is unconfirmed; waiting for the block (signet, about ten minutes)"
@@ -288,7 +299,6 @@ PY
   pass "the refund waited for the coin's first confirmation and was then returned without a voucher: tx $MTX"
 
   HEIGHT=$(v2status | j "d['best_height']")
-  echo "$T" > "$W/voucher-addr"; echo "$PO2" > "$W/voucher-payout"; echo "$PP" > "$W/pp"
   echo "NEXT, on the owner's machine:  gates-v2.sh owner-voucher $T 3000 $((HEIGHT+100))   then here:  gates-v2.sh voucher <hex>";;
 
 voucher)
@@ -305,7 +315,7 @@ voucher)
   $B getrawtransaction "$VTX" 1 | j "[(o['scriptPubKey'].get('address'), round(o['value']*1e8)) for o in d['vout']]" | grep -q "'$T', 3000" || fail "the transaction does not pay 3 000 sat to $T"
   LEFT=$(curl -s "${H[@]}" "$BT/plugins/teesigner/api/$STORE/vouchers" | j "len(d['vouchers'])")
   [ "$LEFT" = "0" ] && pass "paid on the voucher: tx $VTX (seq $SEQW -> $SEQV); the used voucher left the store" || fail "the store still holds $LEFT voucher(s)"
-  echo "ALL GATES PASSED (v1, R, P, W, C, N in the run phase; V here)";;
+  echo "ALL GATES PASSED (v1, R, P, W, C, N, M in the run phase; V here)";;
 
 down)
   KEY=$(cat "$S/apikey"); H=(-H "Authorization: token $KEY" -H 'content-type: application/json')
@@ -332,7 +342,7 @@ down)
   sleep 30; docker exec generated_btcpayserver_1 printenv TEE_SIGNER_ALLOWED_URLS || echo "  BTCPay back without the test's allowed URL"
   # what this script made is gone, each checked by its own name
   # the run's own markers, by name: a later run must not resume from a wallet and a signer that are gone
-  for f in a1 a2 waiting return-txid fund-txid pay-txid pay-dest pay2-txid pay3-txid pp return-tx.json status.json store; do rm -f "$W/$f"; done
+  for f in a1 a2 waiting return-txid fund-txid pay-txid pay-dest pay2-txid pay3-txid ninth-txid voucher-addr voucher-payout malformed.out pp return-tx.json status.json store; do rm -f "$W/$f"; done
   LEFT=0
   docker ps -a --format '{{.Names}}' | grep -q tee-signer-v2 && { echo "  LEFT: a tee-signer-v2 container"; LEFT=1; }
   docker volume ls --format '{{.Name}}' | grep -q '^tee-btcpay_tee_signer_v2test$' && { echo "  LEFT: the volume tee-btcpay_tee_signer_v2test"; LEFT=1; }

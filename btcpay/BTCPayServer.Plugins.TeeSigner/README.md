@@ -100,10 +100,11 @@ PSBT that carries one.
   A payout known to wait (the enclave has answered for it under the mandate in force — recognised by its hash, so a
   loosening counts from the block it takes effect at — and this start of the signer, and the store holds no voucher
   for it) is not sent again and takes none of the eight places; a payout sent and not signed goes last in the next
-  run. A payout that waits only because no coin of its payer was found is looked up for one again on every run, which
-  costs the enclave nothing: a refund asked before the payment's first confirmation is returned once the block is
+  run. A payout that waits only because no coin of its payer was found is looked up for one again on every run — whatever
+  the batch's answer was, except in the run that has just signed a batch — which costs the enclave nothing: a refund asked before the payment's first confirmation is returned once the block is
   there. One whose return the enclave refused is looked up for a voucher only. A payout known to wait is not put into the batch either, and a batch the enclave refuses
-  with `TOO_MANY_OUTPUTS` (more payouts in one run than the mandate's `maxOutputs` allows with the change) is halved
+  with `TOO_MANY_OUTPUTS` (more payouts in one run than the mandate's `maxOutputs` allows with the change) or with
+  `CAP_TX` (their total is above `limits.maxPerTx`, though each alone may fit) is halved
   and asked again, the rest going in the next run; neither is counted against a payout. So payouts that wait for the
   owner do not keep a sweep or a refund behind them from being tried.
 
