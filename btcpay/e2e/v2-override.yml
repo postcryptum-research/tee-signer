@@ -1,0 +1,26 @@
+# Test only (btcpay/e2e/gates-v2.sh): a SIMULATED signer (the `nosgx` build, no enclave) of the current source beside the
+# dev stack's real one, so that a version 2 mandate can be exercised through BTCPay before a build with it is on any
+# enclave. Signet, throwaway keys. Removed by `gates-v2.sh down`.
+services:
+  tee-signer-v2:
+    image: ubuntu:22.04
+    restart: "no"
+    command: ["/opt/signerd", "run", "--state-dir", "/var/lib/signerd", "--listen", "0.0.0.0:7390"]
+    expose:
+      - "7390"
+    ports:
+      - "127.0.0.1:7391:7390"
+    environment:
+      SIGNERD_BITCOIND_RPC: http://bitcoind:43782
+      SIGNERD_BITCOIND_COOKIE: /bitcoin/${NBITCOIN_NETWORK:-regtest}/.cookie
+      SIGNERD_HEADERS_INTERVAL: "20"
+    volumes:
+      - "${TEE_V2TEST_DIR:?}/signerd:/opt/signerd:ro"
+      - "tee_signer_v2test:/var/lib/signerd"
+      - "bitcoin_datadir:/bitcoin:ro"
+  btcpayserver:
+    environment:
+      # the operator's list of daemons a store may name (the plugin's default is the first one alone)
+      TEE_SIGNER_ALLOWED_URLS: "http://tee-signer:7390,http://tee-signer-v2:7390"
+volumes:
+  tee_signer_v2test:

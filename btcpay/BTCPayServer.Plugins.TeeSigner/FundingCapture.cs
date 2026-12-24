@@ -93,6 +93,8 @@ public class FundingCapture : EventHostedServiceBase
                 _log.LogInformation("tee-signer: payment {Txid} is not returnable to its payer ({Why}); a refund of it needs a voucher", txid, record.NotReturnable);
             else if (!record.Complete)
                 _log.LogInformation("tee-signer: payment {Txid}: {Have} of {All} funding transactions kept; the rest are asked again at refund time", txid, record.Funders.Count(f => f.Hex is not null), record.Funders.Count);
+            else
+                _log.LogInformation("tee-signer: funding of {Txid} kept ({All} transaction(s)); a refund to its payer needs no voucher", txid, record.Funders.Count);
         }
     }
 

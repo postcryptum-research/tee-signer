@@ -24,6 +24,8 @@ COMPOSE="$ROOT/btcpayserver-docker/Generated/docker-compose.generated.yml"
 # bounded container logs for every service (see logging.override.yml)
 LOGOVR="$HERE/logging.override.yml"
 COMPOSE_FILES=(-f "$COMPOSE" -f "$LOGOVR")
+# extra compose files of a test, colon-separated (e.g. btcpay/e2e/v2-override.yml: a second, simulated signer)
+if [ -n "${TEE_EXTRA_COMPOSE:-}" ]; then IFS=: read -ra _x <<< "$TEE_EXTRA_COMPOSE"; for f in "${_x[@]}"; do COMPOSE_FILES+=(-f "$f"); done; fi
 cmd=${1:-help}
 case "$cmd" in
   gen)
