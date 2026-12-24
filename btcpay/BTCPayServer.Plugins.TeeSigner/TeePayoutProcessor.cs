@@ -38,18 +38,12 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
     private readonly TeeSignerClientFactory _clients;
     private readonly WalletRepository _walletRepository;
     private readonly DelayedTransactionBroadcaster _broadcaster;
+    private readonly PayoutBuilder _builder;
+    private readonly VoucherStore _vouchers;
     private readonly ILogger _log;
 
-    /// <summary>Refusals that clear by themselves (a window rolls over, the owner unfreezes or arms,
-    /// the header feed catches up). They never count towards disabling the processor for a payout:
-    /// retrying costs nothing (no signature is produced), and disabling would strand a legitimate
-    /// payout queued at the end of a window — the T2 stall of 2026-11-10.</summary>
-    private static readonly HashSet<string> TransientReasons = new()
-    {
-        "CAP_WINDOW", "CAP_UNLISTED_WINDOW", "CAP_TRUSTED_WINDOW", "TRUSTED_USAGE_FULL", "FEE_WINDOW",
-        "FROZEN", "NOT_ARMED", "CHAIN_STALE", "CHAIN_REORG",
-        "FRESHNESS_MISSING", "FRESHNESS_SIG", "FRESHNESS_TIP", "FRESHNESS_SEQ_BEHIND", "SEQ_BEHIND_SESSION",
-    };
+    /// <summary>The most payouts tried one by one in a tick after a batch was refused for an unlisted address.</summary>
+    private const int MaxSingles = 8;
 
     public BTCPayNetwork Network { get; }
 
@@ -67,6 +61,8 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
         PaymentMethodHandlerDictionary handlers,
         IPluginHookService pluginHookService,
         DelayedTransactionBroadcaster broadcaster,
+        PayoutBuilder builder,
+        VoucherStore vouchers,
         TeeSignerClientFactory clients) :
         base(PaymentTypes.CHAIN.GetPaymentMethodId(((BitcoinLikePayoutHandler)payoutHandlers[payoutMethodId]).Network.CryptoCode),
             logger, storeRepository, settings, applicationDbContextFactory, handlers, pluginHookService, eventAggregator)
@@ -78,6 +74,8 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
         _clients = clients;
         _walletRepository = walletRepository;
         _broadcaster = broadcaster;
+        _builder = builder;
+        _vouchers = vouchers;
         _log = logger.CreateLogger("TeeSigner");
     }
 
@@ -153,20 +151,38 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
         catch (Exception) { feeRate = fallback; }
         if (feeRate.SatoshiPerByte < 1m)
             feeRate = new FeeRate(1m);
-        var request = new CreatePSBTRequest
+
+        // A batch as before. Under a version 2 mandate (REQ-r20) an address off the mandate's list is refused
+        // with DEST_UNKNOWN unless the payment returns a coin to the address that paid it or carries a voucher of
+        // the owner's. The plugin does not know the mandate, so it asks plainly first — a refusal costs nothing —
+        // and only on that answer goes through the payouts one by one, each with what it can ride on. (Marks are
+        // never sent first: a version 1 mandate refuses any PSBT that carries one.)
+        var outcome = await Attempt(client, config, settings, feeRate, destinations, null);
+        if (outcome != Outcome.NeedsVoucher)
+            return;
+        foreach (var d in destinations.Take(MaxSingles))
         {
-            Destinations = destinations.Select(d => d.dest).ToList(),
-            FeePreference = new FeePreference { ExplicitFeeRate = feeRate },
-            ReserveChangeAddress = true,
-            RBF = true,
-            MinConfirmations = settings.MinConfirmations,
-            AlwaysIncludeNonWitnessUTXO = true,            // I2: the enclave needs the full previous transaction
-            RebaseKeyPaths = config.GetPSBTRebaseKeyRules().ToList() // origin hints with the master fingerprint (I1/I3)
-        };
+            var one = new List<(PayoutData payout, CreatePSBTDestination dest)> { d };
+            var (mark, why) = await _builder.FindMark(PayoutProcessorSettings.StoreId, config, Network, d.dest.Destination.ScriptPubKey,
+                d.dest.Amount, status.BestHeight, settings.MinConfirmations, CancellationToken);
+            // alone and unmarked it is the request that was just refused; in a batch it may be a listed address
+            var single = mark is null && destinations.Count == 1 ? Outcome.NeedsVoucher : await Attempt(client, config, settings, feeRate, one, mark);
+            if (single == Outcome.NeedsVoucher)
+                _log.LogWarning("tee-signer: payout {Payout} goes to an address that is not on the mandate's list and {Why}: it waits for the owner's voucher (owner-cli voucher, then add it on the plugin's page); nothing was signed", d.payout.Id, why);
+        }
+    }
+
+    private enum Outcome { Signed, Retry, NeedsVoucher, Counted }
+
+    /// <summary>One PSBT for these payouts: built, judged and signed in the enclave, broadcast, recorded.</summary>
+    private async Task<Outcome> Attempt(TeeSignerClient client, DerivationSchemeSettings config, TeeSignerSettings settings, FeeRate feeRate,
+        List<(PayoutData payout, CreatePSBTDestination dest)> destinations, PayoutBuilder.Mark? mark)
+    {
+        var explorer = _explorerClientProvider.GetExplorerClient(Network.CryptoCode);
         PSBT psbt;
         try
         {
-            psbt = (await explorer.CreatePSBTAsync(config.AccountDerivation, request, CancellationToken)).PSBT;
+            psbt = await _builder.Build(config, Network, destinations.Select(d => d.dest).ToList(), feeRate, settings.MinConfirmations, mark, CancellationToken);
         }
         catch (NBXplorerException e)
         {
@@ -181,25 +197,41 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
                 pb.IncrementErrorCount();
                 payout.SetBlob(pb, _serializer);
             }
-            return;
+            return Outcome.Retry;
         }
 
         var result = await client.Sign(psbt.ToBase64(), CancellationToken);
         if (result.Refused is not null)
         {
-            var transient = result.Refused.Reasons.Count > 0 && result.Refused.Reasons.All(TransientReasons.Contains);
-            _log.LogWarning("tee-signer: enclave refused the payout batch: {Reasons}{Note}", string.Join(",", result.Refused.Reasons), transient ? " (transient, will retry)" : "");
-            if (!transient)
+            var reasons = result.Refused.Reasons;
+            var kind = PayoutMarks.Classify(reasons);
+            // a voucher the enclave will never honour for this output is dropped; the payout then waits for another
+            if (mark is { IsVoucher: true } && reasons.Any(PayoutMarks.DeadVoucherReasons.Contains))
             {
-                foreach (var (payout, _) in destinations)
-                {
-                    var pb = payout.GetBlob(_serializer);
-                    if (pb.IncrementErrorCount() >= 10) pb.DisableProcessor(TeePayoutProcessorFactory.ProcessorName);
-                    payout.SetBlob(pb, _serializer);
-                }
+                await _vouchers.Remove(PayoutProcessorSettings.StoreId, mark.VoucherHex!);
+                _log.LogWarning("tee-signer: the enclave refused the voucher: {Reasons}; it is removed from the store's vouchers, nothing was signed", string.Join(",", reasons));
+                return Outcome.Retry;
             }
-            return;
+            if (kind == PayoutMarks.Refusal.NeedsVoucher && mark is null)
+            {
+                _log.LogInformation("tee-signer: enclave refused {Count} payout(s) as built: {Reasons}", destinations.Count, string.Join(",", reasons));
+                return Outcome.NeedsVoucher;
+            }
+            var transient = kind == PayoutMarks.Refusal.Transient;
+            _log.LogWarning("tee-signer: enclave refused the payout batch{Mark}: {Reasons}{Note}", mark is null ? "" : $" ({mark})", string.Join(",", reasons), transient ? " (transient, will retry)" : "");
+            if (transient)
+                return Outcome.Retry;
+            foreach (var (payout, _) in destinations)
+            {
+                var pb = payout.GetBlob(_serializer);
+                if (pb.IncrementErrorCount() >= 10) pb.DisableProcessor(TeePayoutProcessorFactory.ProcessorName);
+                payout.SetBlob(pb, _serializer);
+            }
+            return Outcome.Counted;
         }
+        // the enclave has recorded the voucher as used: it leaves the store whatever happens below
+        if (mark is { IsVoucher: true })
+            await _vouchers.Remove(PayoutProcessorSettings.StoreId, mark.VoucherHex!);
         // F11 of the re-audit of 2026-12-06: from here the enclave HAS signed and charged the mandate's window, so
         // nothing below hands the payouts back to be signed again. If what came back does not parse, does not
         // finalize, or is not the transaction that was sent, the payouts are held InProgress under the id of the
@@ -237,7 +269,7 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
                 });
             }
             _log.LogError("tee-signer: the enclave signed (seq {Seq}) but {Failure}; the payouts are held InProgress under {Txid} and are NOT signed again — check the daemon and settle or cancel them by hand", result.Ok!.Seq, SignerdChecks.Clip(failure, 512), sentTxid);
-            return;
+            return Outcome.Signed;
         }
         var txHash = tx.GetHash();
         foreach (var (payout, _) in destinations)
@@ -259,14 +291,15 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
             // signature — three in three minutes on T1, 2026-11-10). It stays InProgress with the
             // txid as its proof, and BTCPay's delayed broadcaster retries the same transaction
             // (persisted in PlannedTransactions) until the node takes it.
-            _log.LogError("tee-signer: broadcast refused by the node: {Err}; {Txid} (enclave seq {Seq}) is scheduled for rebroadcast, the payout stays InProgress", broadcast.RPCMessage, txHash, result.Ok.Seq);
+            _log.LogError("tee-signer: broadcast refused by the node: {Err}; {Txid} (enclave seq {Seq}) is scheduled for rebroadcast, the payout stays InProgress", broadcast.RPCMessage, txHash, result.Ok!.Seq);
             await _broadcaster.Schedule(DateTimeOffset.UtcNow, tx, Network);
-            return;
+            return Outcome.Signed;
         }
         var walletId = new WalletId(PayoutProcessorSettings.StoreId, Network.CryptoCode);
         foreach (var (payout, _) in destinations)
             await _walletRepository.AddWalletTransactionAttachment(walletId, txHash, Attachment.Payout(payout.PullPaymentDataId, payout.Id));
-        _log.LogInformation("tee-signer: payout batch signed in the enclave (seq {Seq}, session {Session}) and broadcast as {Txid}", result.Ok.Seq, result.Ok.SessionId, txHash);
+        _log.LogInformation("tee-signer: payout batch signed in the enclave (seq {Seq}, session {Session}{Mark}) and broadcast as {Txid}", result.Ok!.Seq, result.Ok!.SessionId, mark is null ? "" : $", {mark}", txHash);
+        return Outcome.Signed;
     }
 }
 

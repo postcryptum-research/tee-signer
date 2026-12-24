@@ -31,10 +31,12 @@ public class GreenfieldTeeSignerController : ControllerBase
     private readonly EventAggregator _events;
     private readonly TeePayoutProcessorFactory _factory;
     private readonly UITeeSignerController _ui;
+    private readonly VoucherStore _vouchers;
 
     public GreenfieldTeeSignerController(StoreRepository stores, TeeSignerSettingsStore settings, PaymentMethodHandlerDictionary handlers,
-        PayoutProcessorService processors, EventAggregator events, TeePayoutProcessorFactory factory, UITeeSignerController ui)
+        PayoutProcessorService processors, EventAggregator events, TeePayoutProcessorFactory factory, UITeeSignerController ui, VoucherStore vouchers)
     {
+        _vouchers = vouchers;
         _stores = stores;
         _settings = settings;
         _handlers = handlers;
@@ -80,6 +82,31 @@ public class GreenfieldTeeSignerController : ControllerBase
             error = vm.Error,
             enclave = vm.Status
         });
+    }
+
+    public class ApiVoucherBody
+    {
+        /// <summary>The hex `owner-cli voucher` prints.</summary>
+        public string? Voucher { get; set; }
+    }
+
+    /// <summary>REQ-r20: hand the store a voucher of the owner's for a payout to come. Not a secret and not an
+    /// authority of the caller's: it pays only the address in it, and only the enclave judges it.</summary>
+    [HttpPost("{storeId}/vouchers")]
+    [Authorize(Policy = Policies.CanModifyStoreSettings, AuthenticationSchemes = AuthenticationSchemes.Greenfield)]
+    public async Task<IActionResult> ApiAddVoucher(string storeId, [FromBody] ApiVoucherBody body)
+    {
+        if (await _stores.FindStore(storeId) is null) return NotFound();
+        if (await _vouchers.Add(storeId, body.Voucher) is { } why) return UnprocessableEntity(new { error = why });
+        return Ok(new { added = true, held = (await _vouchers.Get(storeId)).Count });
+    }
+
+    [HttpGet("{storeId}/vouchers")]
+    [Authorize(Policy = Policies.CanViewStoreSettings, AuthenticationSchemes = AuthenticationSchemes.Greenfield)]
+    public async Task<IActionResult> ApiVouchers(string storeId)
+    {
+        if (await _stores.FindStore(storeId) is null) return NotFound();
+        return Ok(new { vouchers = await _vouchers.Get(storeId) });
     }
 
     [HttpPost("{storeId}/processor")]

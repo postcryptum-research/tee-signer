@@ -5500,6 +5500,12 @@ mod payouts_r20_tests {
         psbt::mark_return(&mut p, &paying, &[g0.clone(), g1.clone()], &payer).unwrap();
         let c = classify(&secp, &p.serialize(), &account(&xpub), &m, [0, 0]).expect("classifies");
         assert!(matches!(c.outputs[0], OutputClass::Return { input: 0, amount: 600_000 }), "{:?}", c.outputs[0]);
+        // the field keys on the wire: the BTCPay plugin writes the same bytes and asserts the same constants
+        // (btcpay/BTCPayServer.Plugins.TeeSigner.Tests/PayoutMarksTests.cs), so the two cannot drift apart
+        let wire = hex::encode(p.serialize());
+        for key in ["fc0a7465652d7369676e65720100", "fc0a7465652d7369676e65720101", "fc0a7465652d7369676e657202"] {
+            assert!(wire.contains(key), "the marked PSBT does not carry the key {key}");
+        }
 
         // the lies, refused by this tool with words
         let mut q = psbt::parse_psbt(&plain).unwrap();

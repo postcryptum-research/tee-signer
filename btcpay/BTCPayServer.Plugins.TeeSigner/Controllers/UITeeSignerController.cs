@@ -34,11 +34,16 @@ public class UITeeSignerController : Controller
     private readonly PayoutProcessorService _processors;
     private readonly EventAggregator _events;
     private readonly TeePayoutProcessorFactory _factory;
+    private readonly PayoutBuilder _builder;
+    private readonly VoucherStore _vouchers;
 
     public UITeeSignerController(StoreRepository stores, TeeSignerSettingsStore settings, TeeSignerClientFactory clients,
         PaymentMethodHandlerDictionary handlers, PayoutMethodHandlerDictionary payoutHandlers, ExplorerClientProvider explorers,
-        BTCPayNetworkProvider networks, PayoutProcessorService processors, EventAggregator events, TeePayoutProcessorFactory factory)
+        BTCPayNetworkProvider networks, PayoutProcessorService processors, EventAggregator events, TeePayoutProcessorFactory factory,
+        PayoutBuilder builder, VoucherStore vouchers)
     {
+        _builder = builder;
+        _vouchers = vouchers;
         _stores = stores;
         _settings = settings;
         _clients = clients;
@@ -67,7 +72,13 @@ public class UITeeSignerController : Controller
         public bool XpubMatches { get; set; }
         public bool ProcessorEnabled { get; set; }
         public string? ReceiptsRaw { get; set; }
+        /// <summary>A voucher to add (the hex `owner-cli voucher` prints).</summary>
+        public string? NewVoucher { get; set; }
+        /// <summary>The vouchers the store holds, as a person reads them.</summary>
+        public List<VoucherLine> Vouchers { get; set; } = new();
     }
+
+    public record VoucherLine(string Hex, string Address, ulong MaxAmount, uint NotAfter, bool Expired);
 
     internal async Task<SettingsVm> BuildVm(string storeId, StoreData store)
     {
@@ -107,6 +118,11 @@ public class UITeeSignerController : Controller
                 vm.Error = e.Message;
             }
         }
+        var net = _networks.GetNetwork<BTCPayNetwork>(CryptoCode)?.NBitcoinNetwork;
+        foreach (var hex in await _vouchers.Get(storeId))
+            if (PayoutMarks.DecodeVoucher(PayoutMarks.Hex(hex)) is { } v)
+                vm.Vouchers.Add(new VoucherLine(hex, (net is null ? null : v.Script.GetDestinationAddress(net))?.ToString() ?? v.Script.ToHex(),
+                    v.MaxAmount, v.NotAfter, vm.Status is { BestHeight: > 0 } st && v.NotAfter < st.BestHeight));
         var pmId = PayoutTypes.CHAIN.GetPayoutMethodId(CryptoCode);
         var active = (await _processors.GetProcessors(new PayoutProcessorService.PayoutProcessorQuery
         {
@@ -145,6 +161,18 @@ public class UITeeSignerController : Controller
                 FallbackFeeRateSatVb = Math.Max(1, vm.FallbackFeeRateSatVb)
             });
             TempData.SetStatusSuccess("tee-signer settings saved");
+        }
+        else if (command == "add-voucher")
+        {
+            if (await _vouchers.Add(storeId, vm.NewVoucher) is { } why)
+                TempData.SetStatusMessageModel(new Abstractions.Models.StatusMessageModel { Severity = Abstractions.Models.StatusMessageModel.StatusSeverity.Error, Message = $"Not added: {why}" });
+            else
+                TempData.SetStatusSuccess("voucher added; the payout it pays is tried on the processor's next run");
+        }
+        else if (command.StartsWith("remove-voucher:", StringComparison.Ordinal))
+        {
+            await _vouchers.Remove(storeId, command["remove-voucher:".Length..]);
+            TempData.SetStatusSuccess("voucher removed from this store (it is not revoked: the enclave would still honour it)");
         }
         else if (command == "enable-processor" || command == "disable-processor")
         {
@@ -192,6 +220,10 @@ public class UITeeSignerController : Controller
         public string Destination { get; set; } = "";
         public long AmountSats { get; set; }
         public decimal FeeRateSatVb { get; set; } = 2;
+        /// <summary>Optional: the owner's voucher for this payment (hex), for an address off the mandate's list.</summary>
+        public string? Voucher { get; set; }
+        /// <summary>What the payment rode on, when it was not an ordinary one.</summary>
+        public string? Rode { get; set; }
         public string? Result { get; set; }
         public string? Error { get; set; }
         public List<string> Reasons { get; set; } = new();
@@ -229,28 +261,49 @@ public class UITeeSignerController : Controller
         try { dest = BitcoinAddress.Create(vm.Destination.Trim(), network.NBitcoinNetwork); }
         catch (Exception e) { vm.Error = $"destination: {e.Message}"; return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm); }
         var explorer = _explorers.GetExplorerClient(CryptoCode);
-        var request = new CreatePSBTRequest
+        var amount = Money.Satoshis(vm.AmountSats);
+        var destinations = new List<CreatePSBTDestination> { new() { Destination = dest, Amount = amount } };
+        var feeRate = new FeeRate(vm.FeeRateSatVb);
+        // REQ-r20: a voucher typed here rides with the payment; without one the payment is asked plainly, and if
+        // the enclave answers that the address is not on the mandate's list, a coin that this address itself paid
+        // is looked for and returned to it. A refusal costs nothing, so asking twice is free.
+        PayoutBuilder.Mark? mark = null;
+        if (!string.IsNullOrWhiteSpace(vm.Voucher))
         {
-            Destinations = new List<CreatePSBTDestination> { new() { Destination = dest, Amount = Money.Satoshis(vm.AmountSats) } },
-            FeePreference = new FeePreference { ExplicitFeeRate = new FeeRate(vm.FeeRateSatVb) },
-            ReserveChangeAddress = true,
-            RBF = true,
-            MinConfirmations = settings.MinConfirmations,
-            AlwaysIncludeNonWitnessUTXO = true,
-            RebaseKeyPaths = scheme.GetPSBTRebaseKeyRules().ToList()
-        };
-        PSBT psbt;
-        try { psbt = (await explorer.CreatePSBTAsync(scheme.AccountDerivation, request, ct)).PSBT; }
-        catch (NBXplorerException e) { vm.Error = $"CreatePSBT: {e.Error?.Message}"; return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm); }
+            var bytes = PayoutMarks.Hex(vm.Voucher);
+            if (PayoutMarks.DecodeVoucher(bytes) is not { } v) { vm.Error = "the voucher is not the hex `owner-cli voucher` prints"; return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm); }
+            if (v.Script != dest.ScriptPubKey) { vm.Error = "the voucher is for another address than the destination"; return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm); }
+            if ((ulong)amount.Satoshi > v.MaxAmount) { vm.Error = $"the amount is above the voucher's {v.MaxAmount} sat"; return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm); }
+            mark = new PayoutBuilder.Mark(Convert.ToHexString(bytes!).ToLowerInvariant(), null, null);
+        }
         TeeSignerClient.SignResult result;
-        try { result = await client.Sign(psbt.ToBase64(), ct); }
-        catch (Exception e) { vm.Error = $"signerd: {e.Message}"; return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm); }
+        PSBT psbt;
+        for (var attempt = 0; ; attempt++)
+        {
+            try { psbt = await _builder.Build(scheme, network, destinations, feeRate, settings.MinConfirmations, mark, ct); }
+            catch (NBXplorerException e) { vm.Error = $"CreatePSBT: {e.Error?.Message}"; return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm); }
+            try { result = await client.Sign(psbt.ToBase64(), ct); }
+            catch (Exception e) { vm.Error = $"signerd: {e.Message}"; return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm); }
+            if (result.Refused is null || attempt > 0 || mark is not null || PayoutMarks.Classify(result.Refused.Reasons) != PayoutMarks.Refusal.NeedsVoucher)
+                break;
+            var (found, why) = await _builder.FindMark(storeId, scheme, network, dest.ScriptPubKey, amount, status.BestHeight, settings.MinConfirmations, ct);
+            if (found is null)
+            {
+                vm.Error = $"refused by the enclave: the address is not on the mandate's list and {why}. It needs the owner's voucher (owner-cli voucher), pasted below.";
+                vm.Reasons = result.Refused.Reasons;
+                return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm);
+            }
+            mark = found;
+        }
         if (result.Refused is not null)
         {
-            vm.Error = "refused by the enclave";
+            vm.Error = mark is null ? "refused by the enclave" : $"refused by the enclave ({mark})";
             vm.Reasons = result.Refused.Reasons;
             return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm);
         }
+        // a voucher the store also holds has just been used up
+        if (mark is { IsVoucher: true }) await _vouchers.Remove(storeId, mark.VoucherHex!);
+        vm.Rode = mark?.ToString();
         var signed = PSBT.Parse(result.Ok!.Psbt, network.NBitcoinNetwork);
         if (!signed.TryFinalize(out var errors)) { vm.Error = "finalize: " + string.Join(";", errors.Select(e => e.ToString())); return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm); }
         var tx = signed.ExtractTransaction();

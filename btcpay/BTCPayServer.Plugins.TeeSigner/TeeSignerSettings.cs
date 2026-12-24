@@ -24,3 +24,40 @@ public class TeeSignerSettingsStore
     public Task<TeeSignerSettings?> Get(string storeId) => _settings.GetSettingAsync<TeeSignerSettings>(Key(storeId));
     public Task Set(string storeId, TeeSignerSettings s) => _settings.UpdateSetting(s, Key(storeId));
 }
+
+/// <summary>The owner's vouchers a store holds for payouts to come (REQ-r20). A voucher is not a secret: it pays
+/// only the address in it, once, up to its amount, until its height, and only the enclave it names honours it.
+/// Kept as hex, at most <see cref="Max"/> (the enclave remembers at most as many used ones at a time).</summary>
+public class VoucherStore
+{
+    public const int Max = 256;
+    private readonly ISettingsRepository _settings;
+    public VoucherStore(ISettingsRepository settings) => _settings = settings;
+    private static string Key(string storeId) => $"TeeSigner:vouchers:{storeId}";
+    public class Blob { public List<string> Vouchers { get; set; } = new(); }
+
+    public async Task<List<string>> Get(string storeId)
+        => (await _settings.GetSettingAsync<Blob>(Key(storeId)))?.Vouchers ?? new List<string>();
+
+    /// <summary>Add one voucher. Null on success, else why not.</summary>
+    public async Task<string?> Add(string storeId, string? hex)
+    {
+        var bytes = PayoutMarks.Hex(hex);
+        if (bytes is null || PayoutMarks.DecodeVoucher(bytes) is null)
+            return "not a voucher: expected the hex that `owner-cli voucher` prints";
+        var canonical = Convert.ToHexString(bytes).ToLowerInvariant();
+        var list = await Get(storeId);
+        if (list.Contains(canonical)) return null;
+        if (list.Count >= Max) return $"the store already holds {Max} vouchers; remove the ones that are spent or out of date";
+        list.Add(canonical);
+        await _settings.UpdateSetting(new Blob { Vouchers = list }, Key(storeId));
+        return null;
+    }
+
+    public async Task Remove(string storeId, string hex)
+    {
+        var list = await Get(storeId);
+        if (list.Remove(hex.Trim().ToLowerInvariant()))
+            await _settings.UpdateSetting(new Blob { Vouchers = list }, Key(storeId));
+    }
+}
