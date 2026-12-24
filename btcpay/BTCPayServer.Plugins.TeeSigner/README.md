@@ -59,3 +59,57 @@ broadcasts. Three rules, each from a live failure:
   Ten failures of any other kind (a destination the mandate will never allow, a malformed payout)
   disable the processor for that payout, as BTCPay's own processor does.
 
+## Payouts under a version 2 mandate: return and voucher (REQ-r20, issue #108)
+
+A version 2 mandate has no allowance for addresses off its list. Such an output is signed only as a **return** of a
+received coin to the one script that paid it, or with the owner's **voucher**; otherwise the enclave answers
+`DEST_UNKNOWN`. The plugin does not know the mandate, so it asks plainly first (a refusal costs nothing) and only on
+that answer goes through the batch one payout at a time. Marks are never sent first: a version 1 mandate refuses any
+PSBT that carries one.
+
+- **`PayoutMarks.cs`** (pure, tested without BTCPay Server): the three proprietary PSBT fields (prefix `tee-signer`;
+  `0x01` a funding transaction on the input, `0x02` the return mark and `0x03` the voucher on the output), the
+  one-payer rule the enclave applies, a strict voucher decoder, and the sorting of refusals. The field keys are
+  asserted byte for byte here and in `owner/owner-cli` (`the marked PSBT does not carry the key …`), whose PSBTs the
+  enclave's own classifier is tested on.
+- **`FundingCapture.cs`**: keeps the funding transactions of every payment a tee-signer store receives. A plugin
+  reaches the node only through NBXplorer's RPC proxy, which in a stock deployment passes eleven methods — no
+  `getblock`, no `getblockfrompeer`. So the transactions are taken when the payment is first seen unconfirmed:
+  `gettxout` still answers for the outputs it spends and gives their depth, `getblockheader` and `getblockhash` give
+  the block, `getrawtransaction <txid> 0 <blockhash>` the transaction (a funding transaction still in the mempool is
+  served without a block). A payment that arrived while BTCPay Server or NBXplorer was down is found by BTCPay's
+  polling and announced only by the invoice event, which the plugin also listens to; such a payment, first seen
+  already confirmed, has spent those outputs in the chain's view, and
+  `gettxout` answers null; the block of a funding transaction is then still found while any OTHER output of it is
+  unspent (`gettxoutproof`, whose answer begins with the block header). Stored as a wallet object of type
+  `tee-signer-funding`, at most 200 000 bytes of transactions per payment, and removed when the last coin of that
+  payment is spent. Not returnable through the plugin, and said so in the log: a payment first seen confirmed whose
+  funding transaction has no unspent output left, and a funding block that a pruned node no longer has.
+- **`PayoutBuilder.cs`**: for one payout, a voucher the store holds that fits (script, amount, height), else the
+  smallest coin on the receive branch that the destination itself paid and that covers the amount. A return spends
+  that coin (`IncludeOnlyOutpoints`), plus the wallet's largest other coin when it does not cover the fee.
+- **Refusals.** `DEST_UNKNOWN` on an unmarked payout: it waits for a voucher and is never counted. A return the
+  enclave refuses for a cause that does not clear by itself (`CAP_RETURN_TX` — which is also the answer of a mandate
+  with no `return` class —, any `RETURN_*`, a PSBT above the enclave's 262 144 bytes, measured before it is sent) ends
+  the same way: the payout waits for a voucher, uncounted. A voucher the enclave will never honour (`VOUCHER_PARSE`,
+  `_SCRIPT`, `_AMOUNT`, `_ENCLAVE`, `_SIG`, `_EXPIRED`, `_USED`) is dropped from the store. `CAP_RETURN_WINDOW`,
+  `CAP_VOUCHER_WINDOW`, `VOUCHER_LIST_FULL` and `VOUCHER_TOO_FAR` are retried; the two window answers are also what a
+  class that is off gives (for a voucher, alone), so their log line says both readings. Any other refusal of a payout
+  that carries a voucher is counted like a refusal that cannot clear.
+- **Many waiting payouts.** After a batch is refused, at most eight payouts a run are sent to the enclave one by one.
+  A payout known to wait (the enclave has answered for it under the mandate in force — recognised by its hash, so a
+  loosening counts from the block it takes effect at — and this start of the signer, and the store holds no voucher
+  for it) is not sent again and takes none of the eight places; a payout sent and not signed goes last in the next
+  run. A payout that waits only because no coin of its payer was found is looked up for one again on every run — whatever
+  the batch's answer was, except in the run that has just signed a batch — which costs the enclave nothing: a refund asked before the payment's first confirmation is returned once the block is
+  there. One whose return the enclave refused is looked up for a voucher only. A payout known to wait is not put into the batch either, and a batch the enclave refuses
+  for a reason that cannot clear is halved and asked again, the rest going in the next run: several payouts together
+  can be refused for what none is refused for alone (`TOO_MANY_OUTPUTS`, `TOO_MANY_INPUTS`, `FEE_ABS`, a total above
+  `CAP_TX`, `CAP_UNLISTED_TX` or `CAP_TRUSTED_TX`), and the plugin does not know the mandate. Such a refusal is
+  counted only against a payout that was asked alone. Halving keeps the first half, so a payout that cannot pass
+  alone and stands first is counted once a run, and the payouts behind it are signed after it is counted out, ten
+  runs later; cancelling that payout frees them at once. So payouts that wait for the
+  owner do not keep a sweep or a refund behind them from being tried.
+
+None of this is trusted: the enclave recomputes every txid, reads the payer from the funding transactions itself and
+verifies the voucher. A wrong field costs a refusal by name.
