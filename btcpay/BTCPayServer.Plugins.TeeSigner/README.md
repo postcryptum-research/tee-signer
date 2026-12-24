@@ -106,7 +106,9 @@ PSBT that carries one.
   for a reason that cannot clear is halved and asked again, the rest going in the next run: several payouts together
   can be refused for what none is refused for alone (`TOO_MANY_OUTPUTS`, `TOO_MANY_INPUTS`, `FEE_ABS`, a total above
   `CAP_TX`, `CAP_UNLISTED_TX` or `CAP_TRUSTED_TX`), and the plugin does not know the mandate. Such a refusal is
-  counted only against a payout that was asked alone. So payouts that wait for the
+  counted only against a payout that was asked alone. Halving keeps the first half, so a payout that cannot pass
+  alone and stands first is counted once a run, and the payouts behind it are signed after it is counted out, ten
+  runs later; cancelling that payout frees them at once. So payouts that wait for the
   owner do not keep a sweep or a refund behind them from being tried.
 
 None of this is trusted: the enclave recomputes every txid, reads the payer from the funding transactions itself and
