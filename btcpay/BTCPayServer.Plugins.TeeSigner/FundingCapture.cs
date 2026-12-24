@@ -27,10 +27,9 @@ namespace BTCPayServer.Plugins.TeeSigner;
 /// transaction. A funding transaction that is itself unconfirmed comes from the mempool. Once the payment has
 /// confirmed, none of this can be asked any more.
 ///
-/// What is lost, and said by name when a refund needs it: a payment first seen already confirmed (NBXplorer was
-/// catching up) whose funding transaction has no unspent output left for `gettxoutproof` to find its block by; a
-/// payment that arrived while BTCPay Server itself was not running, which is never announced here at all (BTCPay
-/// finds it by polling and raises no transaction event), so no record of it exists; and on a pruned node a funding
+/// What is lost, and said by name when a refund needs it: a payment first seen already confirmed (it arrived
+/// while BTCPay Server or NBXplorer was not running, and BTCPay found it by polling) whose funding transaction
+/// has no unspent output left for `gettxoutproof` to find its block by; and on a pruned node a funding
 /// transaction whose block is gone, which there is the usual case for a payer's older coin — the block hash is
 /// kept and the fetch is tried again at refund time. Such a refund needs the owner's voucher.
 ///
@@ -65,10 +64,32 @@ public class FundingCapture : EventHostedServiceBase
         _log = loggers.CreateLogger("TeeSigner");
     }
 
-    protected override void SubscribeToEvents() => Subscribe<NewOnChainTransactionEvent>();
+    protected override void SubscribeToEvents()
+    {
+        Subscribe<NewOnChainTransactionEvent>();
+        Subscribe<InvoiceEvent>();
+    }
 
     protected override async Task ProcessEvent(object evt, CancellationToken ct)
     {
+        if (evt is InvoiceEvent { Name: InvoiceEvent.ReceivedPayment, Payment: { } payment } ie)
+        {
+            // The second way a payment is announced, and the only one for a payment BTCPay found by polling —
+            // it arrived while BTCPay Server or NBXplorer was not running — for which no transaction event is
+            // raised. Events are handled one at a time, so a payment announced both ways is read once.
+            if (_handlers.TryGetBitcoinHandler(payment.PaymentMethodId) is not { } h || ie.Invoice.StoreId is not { } store) return;
+            if (await _settings.Get(store) is null) return;
+            if (h.ParsePaymentDetails(payment.Details)?.Outpoint?.Hash is not { } paid) return;
+            Transaction? seen;
+            try { seen = (await _explorers.GetExplorerClient(h.Network.CryptoCode).GetTransactionAsync(paid, ct))?.Transaction; }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _log.LogWarning("tee-signer: payment {Txid} could not be read now: {Err}", paid, SignerdChecks.Clip(ex.Message, 300));
+                return;
+            }
+            if (seen is not null) await Keep(store, h.Network.CryptoCode, seen, ct);
+            return;
+        }
         if (evt is not NewOnChainTransactionEvent e) return;
         var nt = e.NewTransactionEvent;
         var derivation = nt.DerivationStrategy;
@@ -76,29 +97,33 @@ public class FundingCapture : EventHostedServiceBase
         if (derivation is null || handler is null || nt.TransactionData?.Transaction is not { } tx) return;
         // only a coin on the receive branch can ever be returned (the change branch is where no return reaches)
         if (!nt.Outputs.Any(o => o.Feature == DerivationFeature.Deposit)) return;
-        var cryptoCode = handler.Network.CryptoCode;
-        var txid = tx.GetHash();
         foreach (var storeId in await _stores.GetStoresFromDerivation(e.PaymentMethodId, derivation))
         {
             if (await _settings.Get(storeId) is null) continue; // not a tee-signer store: nothing is kept
-            var id = new WalletObjectId(new WalletId(storeId, cryptoCode), ObjectType, txid.ToString());
-            var existing = Record.From((await _wallets.GetWalletObject(id, false))?.GetData());
-            if (existing is not null && (existing.Complete || existing.NotReturnable is not null)) continue;
-            Record record;
-            try { record = await Read(_explorers.GetExplorerClient(cryptoCode).RPCClient, tx, existing, ct); }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                _log.LogWarning("tee-signer: the funding transactions of {Txid} could not be read now: {Err}", txid, SignerdChecks.Clip(ex.Message, 300));
-                continue;
-            }
-            await _wallets.SetWalletObject(id, record.ToJson());
-            if (record.NotReturnable is not null)
-                _log.LogInformation("tee-signer: payment {Txid} is not returnable to its payer ({Why}); a refund of it needs a voucher", txid, record.NotReturnable);
-            else if (!record.Complete)
-                _log.LogInformation("tee-signer: payment {Txid}: {Have} of {All} funding transactions kept; one whose block is known is asked again at refund time, one whose block the node could not name is not", txid, record.Funders.Count(f => f.Hex is not null), record.Funders.Count);
-            else
-                _log.LogInformation("tee-signer: funding of {Txid} kept ({All} transaction(s)); a refund to its payer needs no voucher", txid, record.Funders.Count);
+            await Keep(storeId, handler.Network.CryptoCode, tx, ct);
         }
+    }
+
+    private async Task Keep(string storeId, string cryptoCode, Transaction tx, CancellationToken ct)
+    {
+        var txid = tx.GetHash();
+        var id = new WalletObjectId(new WalletId(storeId, cryptoCode), ObjectType, txid.ToString());
+        var existing = Record.From((await _wallets.GetWalletObject(id, false))?.GetData());
+        if (existing is not null && (existing.Complete || existing.NotReturnable is not null)) return;
+        Record record;
+        try { record = await Read(_explorers.GetExplorerClient(cryptoCode).RPCClient, tx, existing, ct); }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _log.LogWarning("tee-signer: the funding transactions of {Txid} could not be read now: {Err}", txid, SignerdChecks.Clip(ex.Message, 300));
+            return;
+        }
+        await _wallets.SetWalletObject(id, record.ToJson());
+        if (record.NotReturnable is not null)
+            _log.LogInformation("tee-signer: payment {Txid} is not returnable to its payer ({Why}); a refund of it needs a voucher", txid, record.NotReturnable);
+        else if (!record.Complete)
+            _log.LogInformation("tee-signer: payment {Txid}: {Have} of {All} funding transactions kept; one whose block is known is asked again at refund time, one whose block the node could not name is not", txid, record.Funders.Count(f => f.Hex is not null), record.Funders.Count);
+        else
+            _log.LogInformation("tee-signer: funding of {Txid} kept ({All} transaction(s)); a refund to its payer needs no voucher", txid, record.Funders.Count);
     }
 
     /// <summary>The record of a payment a refund would spend, with the funding transactions that were not at hand

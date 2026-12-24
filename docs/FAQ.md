@@ -545,7 +545,7 @@ It asks the enclave plainly first, and only when the answer is `DEST_UNKNOWN` lo
 
 A refund to the payer falls back to a voucher in these cases, each named in the log: the customer paid from several
 addresses or asks for the refund to another address; the refund is larger than any one coin that address paid; the
-payment arrived while BTCPay Server was not running and the node can no longer find what funded it; the node is pruned
+payment arrived while BTCPay Server or NBXplorer was not running and the node can no longer find what funded it; the node is pruned
 and no longer has the block of a transaction that funded the payment; the mandate has no `return` class, or the refund
 is above its `maxPerTx` (the enclave refuses the return, the log gives its reasons, and the payout waits for a voucher
 like any other — it is not switched off). **On a pruned node the pruned-block case is the usual one, not a rare

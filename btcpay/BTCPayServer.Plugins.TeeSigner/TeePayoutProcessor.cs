@@ -51,7 +51,7 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
     /// eight of them at the head of BTCPay's list would keep every payout behind them from being tried. Forgotten
     /// when the mandate changes or the signer restarts (the address may be listed now, the return class on).</summary>
     private readonly Dictionary<string, bool> _waiting = new();
-    private (ulong nonce, string? session) _waitingUnder;
+    private (string? mandate, string? session) _waitingUnder;
     /// <summary>The run a payout was last sent alone and not signed in: those go last in the next run, so that
     /// payouts refused for a cause that clears by itself (a full window) take turns with the rest.</summary>
     private readonly Dictionary<string, long> _lastTried = new();
@@ -169,14 +169,25 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
         // the owner's. The plugin does not know the mandate, so it asks plainly first — a refusal costs nothing —
         // and only on that answer goes through the payouts one by one, each with what it can ride on. (Marks are
         // never sent first: a version 1 mandate refuses any PSBT that carries one.)
-        var outcome = await Attempt(client, config, settings, feeRate, destinations, null);
-        if (outcome != Outcome.NeedsVoucher)
-            return;
-        if (_waitingUnder != (status.Nonce, status.SessionId))
+        if (_waitingUnder != (status.MandateHash, status.SessionId))
         {
             _waiting.Clear();
-            _waitingUnder = (status.Nonce, status.SessionId);
+            _waitingUnder = (status.MandateHash, status.SessionId);
         }
+        // A payout the enclave has already answered for under this mandate and this start of the signer is not
+        // put into the batch again: it would be refused again, and eight of them with the change are more outputs
+        // than a mandate with maxOutputs 8 signs at all. A batch the enclave calls too large is halved and asked
+        // again; what does not fit goes in the next run. Neither is counted against a payout.
+        var batch = destinations.Where(d => !_waiting.ContainsKey(d.payout.Id)).ToList();
+        var outcome = Outcome.NeedsVoucher;
+        while (batch.Count > 0)
+        {
+            outcome = await Attempt(client, config, settings, feeRate, batch, null);
+            if (outcome != Outcome.TooLarge) break;
+            batch = batch.Take(batch.Count / 2).ToList();
+        }
+        if (outcome != Outcome.NeedsVoucher)
+            return;
         _run = checked(_run + 1);
         var live = destinations.Select(d => d.payout.Id).ToHashSet();
         foreach (var gone in _waiting.Keys.Where(k => !live.Contains(k)).ToList()) _waiting.Remove(gone);
@@ -188,10 +199,10 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
             var id = d.payout.Id;
             var known = _waiting.ContainsKey(id);
             var (mark, why) = await _builder.FindMark(PayoutProcessorSettings.StoreId, config, Network, d.dest.Destination.ScriptPubKey,
-                d.dest.Amount, status.BestHeight, settings.MinConfirmations, known, CancellationToken);
+                d.dest.Amount, status.BestHeight, settings.MinConfirmations, known && _waiting[id], CancellationToken);
             Outcome single;
             // not sent: the enclave has answered for it already (this run's batch of one, or an earlier run)
-            if (mark is null && (known || destinations.Count == 1))
+            if (mark is null && (known || (batch.Count == 1 && batch[0].payout.Id == id)))
                 single = Outcome.NeedsVoucher;
             else if (sent >= MaxSingles)
                 continue;
@@ -205,9 +216,10 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
             }
             if (single != Outcome.NeedsVoucher) continue;
             waiting = checked(waiting + 1);
-            if (known) continue;
-            // said once per payout, mandate and start of the signer; afterwards the one line below
             var refusedReturn = mark is { IsVoucher: false };
+            // a payout that waited for a coin and whose return was then refused is from now looked up for a voucher only
+            if (known) { if (refusedReturn) _waiting[id] = true; continue; }
+            // said once per payout, mandate and start of the signer; afterwards the one line below
             _waiting[id] = refusedReturn;
             if (refusedReturn)
                 _log.LogWarning("tee-signer: payout {Payout} goes to the address that paid, but the return of its coin was refused or does not fit (the line above): it waits for the owner's voucher (owner-cli voucher, then add it on the plugin's page); nothing was signed and nothing is counted against it", id);
@@ -218,7 +230,7 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
             _log.LogInformation("tee-signer: {Count} payout(s) wait for the owner's voucher", waiting);
     }
 
-    private enum Outcome { Signed, Retry, NeedsVoucher, Counted }
+    private enum Outcome { Signed, Retry, NeedsVoucher, Counted, TooLarge }
 
     /// <summary>One PSBT for these payouts: built, judged and signed in the enclave, broadcast, recorded.</summary>
     private async Task<Outcome> Attempt(TeeSignerClient client, DerivationSchemeSettings config, TeeSignerSettings settings, FeeRate feeRate,
@@ -269,6 +281,11 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
             {
                 _log.LogInformation("tee-signer: enclave refused {Count} payout(s) as built: {Reasons}", destinations.Count, string.Join(",", reasons));
                 return Outcome.NeedsVoucher;
+            }
+            if (mark is null && destinations.Count > 1 && reasons.Contains("TOO_MANY_OUTPUTS"))
+            {
+                _log.LogInformation("tee-signer: enclave refused a batch of {Count} payouts: {Reasons}; a smaller batch is tried", destinations.Count, string.Join(",", reasons));
+                return Outcome.TooLarge;
             }
             var transient = kind == PayoutMarks.Refusal.Transient;
             var note = !transient ? ""
