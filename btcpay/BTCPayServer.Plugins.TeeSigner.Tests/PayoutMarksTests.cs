@@ -240,4 +240,48 @@ public class PayoutMarksTests
         Assert.Equal(PayoutMarks.Refusal.Final, PayoutMarks.Classify(new[] { "CAP_RETURN_TX", "CAP_RETURN_WINDOW" }));
         Assert.Equal(262_144, PayoutMarks.MaxPsbtBytes);
     }
+
+    [Theory]
+    // what several payouts together can be refused for though each alone may pass
+    [InlineData("CAP_TX")]
+    [InlineData("CAP_UNLISTED_TX")]
+    [InlineData("CAP_TRUSTED_TX")]
+    [InlineData("FEE_ABS")]
+    [InlineData("TOO_MANY_OUTPUTS")]
+    [InlineData("TOO_MANY_INPUTS")]
+    // a refusal the plugin does not know, and one mixed with DEST_UNKNOWN: the same rule
+    [InlineData("SOMETHING_NEW")]
+    [InlineData("DEST_UNKNOWN,CAP_TX")]
+    [InlineData("")]
+    public void A_refusal_that_cannot_clear_is_counted_only_against_a_payout_asked_alone(string reasons)
+    {
+        var r = reasons.Split(',', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(PayoutMarks.Step.Halve, PayoutMarks.AfterRefusal(r, 3));
+        Assert.Equal(PayoutMarks.Step.Halve, PayoutMarks.AfterRefusal(r, 2));
+        Assert.Equal(PayoutMarks.Step.Count, PayoutMarks.AfterRefusal(r, 1));
+    }
+
+    [Fact]
+    public void A_refusal_that_clears_or_asks_for_a_voucher_is_never_halved_or_counted()
+    {
+        foreach (var n in new[] { 1, 2, 8 })
+        {
+            Assert.Equal(PayoutMarks.Step.Retry, PayoutMarks.AfterRefusal(new[] { "CAP_WINDOW" }, n));
+            Assert.Equal(PayoutMarks.Step.OneByOne, PayoutMarks.AfterRefusal(new[] { "DEST_UNKNOWN" }, n));
+            Assert.Equal(PayoutMarks.Step.OneByOne, PayoutMarks.AfterRefusal(new[] { "DEST_UNKNOWN", "CAP_WINDOW" }, n));
+        }
+    }
+
+    [Fact]
+    public void Halving_ends_at_one_payout_from_any_batch()
+    {
+        for (var n = 2; n <= 64; n++)
+        {
+            var k = n;
+            var steps = 0;
+            while (k > 1) { k = PayoutMarks.Halved(k); steps++; Assert.True(k >= 1); }
+            Assert.Equal(1, k);
+            Assert.True(steps <= 6);
+        }
+    }
 }

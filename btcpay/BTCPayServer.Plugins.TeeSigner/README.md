@@ -103,9 +103,10 @@ PSBT that carries one.
   run. A payout that waits only because no coin of its payer was found is looked up for one again on every run — whatever
   the batch's answer was, except in the run that has just signed a batch — which costs the enclave nothing: a refund asked before the payment's first confirmation is returned once the block is
   there. One whose return the enclave refused is looked up for a voucher only. A payout known to wait is not put into the batch either, and a batch the enclave refuses
-  with `TOO_MANY_OUTPUTS` (more payouts in one run than the mandate's `maxOutputs` allows with the change) or with
-  `CAP_TX` (their total is above `limits.maxPerTx`, though each alone may fit) is halved
-  and asked again, the rest going in the next run; neither is counted against a payout. So payouts that wait for the
+  for a reason that cannot clear is halved and asked again, the rest going in the next run: several payouts together
+  can be refused for what none is refused for alone (`TOO_MANY_OUTPUTS`, `TOO_MANY_INPUTS`, `FEE_ABS`, a total above
+  `CAP_TX`, `CAP_UNLISTED_TX` or `CAP_TRUSTED_TX`), and the plugin does not know the mandate. Such a refusal is
+  counted only against a payout that was asked alone. So payouts that wait for the
   owner do not keep a sweep or a refund behind them from being tried.
 
 None of this is trusted: the enclave recomputes every txid, reads the payer from the funding transactions itself and

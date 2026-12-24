@@ -176,16 +176,16 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
         }
         // A payout the enclave has already answered for under this mandate and this start of the signer is not
         // put into the batch again: it would be refused again, and eight of them with the change are more outputs
-        // than a mandate with maxOutputs 8 signs at all. A batch the enclave calls too large — by its outputs
-        // (TOO_MANY_OUTPUTS) or by its total (CAP_TX) — is halved and asked again; what does not fit goes in the
-        // next run. Neither is counted against a payout; a single payout above the cap is counted as before.
+        // than a mandate with maxOutputs 8 signs at all. A batch of several refused for a reason that cannot clear
+        // is halved and asked again (PayoutMarks.AfterRefusal says why); what is left out goes in the next run.
+        // Neither is counted against a payout; a payout refused so when asked alone is counted as before.
         var batch = destinations.Where(d => !_waiting.ContainsKey(d.payout.Id)).ToList();
         var outcome = Outcome.NeedsVoucher;
         while (batch.Count > 0)
         {
             outcome = await Attempt(client, config, settings, feeRate, batch, null);
             if (outcome != Outcome.TooLarge) break;
-            batch = batch.Take(batch.Count / 2).ToList();
+            batch = batch.Take(PayoutMarks.Halved(batch.Count)).ToList();
         }
         // Payouts known to wait are gone through whatever the batch's answer was — a batch retried for hours (a full
         // window, a wallet that cannot fund it) must not keep a refund whose coin has confirmed, or a payout the
@@ -289,7 +289,7 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
                 _log.LogInformation("tee-signer: enclave refused {Count} payout(s) as built: {Reasons}", destinations.Count, string.Join(",", reasons));
                 return Outcome.NeedsVoucher;
             }
-            if (mark is null && destinations.Count > 1 && (reasons.Contains("TOO_MANY_OUTPUTS") || reasons.Contains("CAP_TX")))
+            if (mark is null && PayoutMarks.AfterRefusal(reasons, destinations.Count) == PayoutMarks.Step.Halve)
             {
                 _log.LogInformation("tee-signer: enclave refused a batch of {Count} payouts: {Reasons}; a smaller batch is tried", destinations.Count, string.Join(",", reasons));
                 return Outcome.TooLarge;

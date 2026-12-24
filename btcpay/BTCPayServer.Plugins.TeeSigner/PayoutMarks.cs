@@ -210,4 +210,32 @@ public static class PayoutMarks
         if (reasons.All(r => r == DestUnknown || TransientReasons.Contains(r))) return Refusal.NeedsVoucher;
         return Refusal.Final;
     }
+
+    public enum Step
+    {
+        /// <summary>Clears by itself: the same payouts are asked again in a later run, nothing is counted.</summary>
+        Retry,
+        /// <summary>DEST_UNKNOWN: each payout is asked alone, with a return or a voucher if one is found.</summary>
+        OneByOne,
+        /// <summary>A refusal that cannot clear, given to several payouts at once: half of them are asked again.</summary>
+        Halve,
+        /// <summary>A refusal that cannot clear, given to one payout: counted against it.</summary>
+        Count,
+    }
+
+    /// <summary>What follows a refusal of payouts sent without a return or a voucher. A refusal that cannot clear
+    /// is counted only against a payout that was asked alone: several together can be refused for what none of
+    /// them is refused for alone — the total above a cap of one transaction (CAP_TX, CAP_UNLISTED_TX,
+    /// CAP_TRUSTED_TX), the fee that grows with the outputs (FEE_ABS), more outputs or coins than the mandate
+    /// allows (TOO_MANY_OUTPUTS, TOO_MANY_INPUTS) — and the plugin, which does not know the mandate, cannot tell
+    /// these from a refusal every one of them would get. So the batch is halved until one payout answers for itself.</summary>
+    public static Step AfterRefusal(IReadOnlyCollection<string> reasons, int payouts) => Classify(reasons) switch
+    {
+        Refusal.Transient => Step.Retry,
+        Refusal.NeedsVoucher => Step.OneByOne,
+        _ => payouts > 1 ? Step.Halve : Step.Count,
+    };
+
+    /// <summary>The size of the batch asked after one of <paramref name="payouts"/> was halved: never zero for two or more.</summary>
+    public static int Halved(int payouts) => payouts / 2; // SafeMath is the Rust crates' rule; an int halved cannot overflow
 }
