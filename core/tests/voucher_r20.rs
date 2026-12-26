@@ -207,6 +207,51 @@ fn the_window_cap_and_the_class_switched_off() {
     assert_eq!(verdict(&off, &w, &one(&w, 5, 0, &signed(&k.owner, 1))).err(), Some(vec!["CAP_VOUCHER_WINDOW"]));
 }
 
+/// Issue #118: the voucher counter is a sliding window too. Usage leaves it as the heights pass (both sides of the
+/// expiry edge: W = 144, buckets of 12), and a longer window carries it over.
+#[test]
+fn voucher_usage_leaves_the_window_with_the_heights_and_is_carried_into_a_longer_window() {
+    let (w, _cold, k, mut s) = setup(); // 1,000,000 per window
+    let o = s.window.origin;
+    let h = o + 5 * 12 + 3;
+    set_best(&mut s, h);
+    s.roll_window();
+    let head = s.window.head_slot();
+    s.window.voucher[head] = 1_000_000;
+    // a voucher good at the height it is shown at: until ten blocks later
+    let at_height = |at: u32, nonce: u8| {
+        sign(
+            &k.owner,
+            Voucher { not_after: at + 10, nonce: [nonce; voucher::NONCE_LEN], sig: [0; 64], ..signed(&k.owner, nonce) },
+        )
+    };
+    for (nonce, at, what) in [
+        (1u8, h, "the same block"),
+        (2, h + 144 - 1, "W − 1 later"),
+        (3, o + 18 * 12 - 1, "the last block of bucket 5 + N"),
+    ] {
+        let mut at_h = s.clone();
+        set_best(&mut at_h, at);
+        let v = at_height(at, nonce);
+        assert_eq!(
+            verdict(&at_h, &w, &one(&w, 5, 100_000, &v)).err(),
+            Some(vec!["CAP_VOUCHER_WINDOW"]),
+            "{what} ({at})"
+        );
+    }
+    let mut later = s.clone();
+    set_best(&mut later, o + 18 * 12);
+    let after = verdict(&later, &w, &one(&w, 5, 100_000, &at_height(o + 18 * 12, 9)))
+        .expect("the first block of bucket 5 + N + 1: the usage has left the ring");
+    assert_eq!(after.window.voucher_sum(), Some(100_000));
+    // a longer window: nothing dropped, and the cap still refuses
+    let mut longer = s.clone();
+    longer.mandate.limits.window_blocks = 288;
+    longer.roll_window();
+    assert_eq!((longer.window.bucket, longer.window.voucher_sum()), (24, Some(1_000_000)));
+    assert_eq!(verdict(&longer, &w, &one(&w, 5, 100_000, &at_height(h, 8))).err(), Some(vec!["CAP_VOUCHER_WINDOW"]));
+}
+
 #[test]
 fn four_vouchers_in_one_transaction_are_the_bound_and_one_voucher_pays_one_output() {
     let (w, cold, k, _) = setup();

@@ -12,7 +12,9 @@
 //!
 //! Host hints (`bip32_derivation`) are pointers to a derivation to verify, never decisions: a hint
 //! that does not reproduce the script refuses the transaction. A missing hint on an own output
-//! makes it count as unlisted (charged to the budget) — the safe direction.
+//! makes it not own — the safe direction: under a version 1 mandate it counts as unlisted (charged
+//! to the budget), under version 2 it is a script the owner did not list (`DEST_UNKNOWN` unless it
+//! is a return or carries a voucher).
 
 use alloc::vec::Vec;
 
