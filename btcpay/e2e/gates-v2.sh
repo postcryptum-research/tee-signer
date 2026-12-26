@@ -165,9 +165,12 @@ run)
   for i in $(seq 1 24); do docker logs --since 90m generated_btcpayserver_1 2>&1 | has "funding of $PAY" && break; sleep 5; done
   docker logs --since 90m generated_btcpayserver_1 2>&1 | grep "funding of $PAY" | tail -1 | sed 's/^.*tee-signer: /  plugin: /' | cut -c1-260
 
+  # how many change addresses of the version 2 wallet NBXplorer holds as used (reserved, or seen in a transaction)
+  change_used() { docker exec generated_postgres_1 psql -U postgres -d nbxplorersignet -tAc "select count(*) filter (where ds.used) from descriptors d join descriptors_scripts ds using (code, descriptor) where d.metadata->>'feature'='Change' and d.metadata->>'derivation' like '$XPUB%'"; }
+
   echo "== gate (R): a refund of 20 000 sat to A1 — the address that paid — is signed as a return of that coin"
   if [ -f "$W/return-txid" ]; then PP=$(cat "$W/pp"); RTX=$(cat "$W/return-txid"); SEQ=$(v2status | j "d['seq']"); echo "  (resumed: the return $RTX was signed in an earlier call of this phase)"; else
-  SEQ0=$(v2status | j "d['seq']")
+  SEQ0=$(v2status | j "d['seq']"); CUR0=$(change_used)
   PP=$(curl -s "${H[@]}" -X POST "$BT/api/v1/stores/$STORE/pull-payments" -d '{"name":"e2e-v2","amount":"0.001","currency":"BTC","payoutMethods":["BTC-CHAIN"],"autoApproveClaims":true}' | j "d['id']"); echo "$PP" > "$W/pp"
   PO=$(curl -s "${H[@]}" -X POST "$BT/api/v1/pull-payments/$PP/payouts" -d "{\"destination\":\"$A1\",\"amount\":\"0.0002\",\"payoutMethodId\":\"BTC-CHAIN\"}" | j "d['id']")
   read -r STATE RTX < <(paid "$STORE" "$PO" 36)
@@ -183,6 +186,10 @@ assert (a1,20000) in outs, outs
 print("  the signed transaction spends the customer's coin and pays", outs)
 PY
   docker logs --since 4m generated_btcpayserver_1 2>&1 | has "return of $PAY" || fail "the plugin's log does not name the return"
+  # the signed return has change: its address is marked used (by the plugin after the signature, or by NBXplorer
+  # when it saw the transaction) — exactly one more, which also shows that the query sees this wallet at all
+  CUR1=$(change_used); [ "$CUR1" = "$((CUR0 + 1))" ] || fail "the signed return took $CUR0 -> $CUR1 change addresses, expected exactly one more"
+  echo "  the signed return took one change address ($CUR0 -> $CUR1 used)"
   pass "returned to the payer without the owner: tx $RTX (signer seq $SEQ0 -> $SEQ)"
   echo "$RTX" > "$W/return-txid"; fi
 
@@ -204,6 +211,7 @@ PY
     echo "$b" | grep -q "TeeSignerPayoutProcessor" && fail "the processor is switched off for $1: $b"
     return 0
   }
+
 
   if [ ! -f "$W/ninth-txid" ]; then   # a call after gate (N) passed goes straight to gate (M)
   echo "== 5. the customer pays a second invoice (35 000 sat) from A2 alone, the change of the first payment"
@@ -236,8 +244,14 @@ PY
 
   echo "== gate (W): 3 000 sat to an address nobody paid from — not signed, not counted, named as waiting for a voucher"
   T=$(throwaway_addr)
+  CU0=$(change_used); [ "$CU0" -ge 1 ] || fail "no used change address of the wallet is seen though gate (R) signed a return with change: the query matches nothing"
   PO2=$(curl -s "${H[@]}" -X POST "$BT/api/v1/pull-payments/$PP/payouts" -d "{\"destination\":\"$T\",\"amount\":\"0.00003\",\"payoutMethodId\":\"BTC-CHAIN\"}" | j "d['id']")
   sleep 130
+  # #108, point 3: the PSBT built for it was refused, and a refused build takes no change address (the enclave signs
+  # a change index only within ownIndexGap of the highest it has signed, and a reservation is for good)
+  docker logs --since 3m generated_btcpayserver_1 2>&1 | has "enclave refused 1 payout(s) as built: DEST_UNKNOWN" || fail "no refused build in the log: the check below would show nothing"
+  CU1=$(change_used); [ "$CU1" = "$CU0" ] || fail "a refused build reserved a change address: $CU0 -> $CU1 used"
+  echo "  the refused build took no change address ($CU1 used before and after)"
   ST2=$(curl -s "${H[@]}" "$BT/api/v1/stores/$STORE/payouts/$PO2" | j "d['state']"); SEQW=$(v2status | j "d['seq']")
   [ "$ST2" = "AwaitingPayment" ] && [ "$SEQW" = "$SEQ" ] || fail "state $ST2, seq $SEQ -> $SEQW"
   docker logs --since 3m generated_btcpayserver_1 2>&1 | grep "payout $PO2" | has "waits for the owner's voucher" || fail "no 'waits for the owner's voucher' line for $PO2"
@@ -264,6 +278,14 @@ PY
   done
   for i in $(seq 1 40); do docker logs --since 2m generated_btcpayserver_1 2>&1 | has "8 payout(s) wait for the owner's voucher" && break; sleep 5; done
   docker logs --since 2m generated_btcpayserver_1 2>&1 | has "8 payout(s) wait for the owner's voucher" || fail "the log does not count eight waiting payouts"
+  # BTCPay refuses a second payout to an address that has one in flight, and gate (R)'s refund to A1 is completed
+  # only when BTCPay has seen its confirmation — which it learns late when NBXplorer was down at that block (gate (P))
+  for i in $(seq 1 160); do
+    curl -s "${H[@]}" "$BT/api/v1/stores/$STORE/payouts" | j "any(p.get('destination')=='$A1' and p.get('state') in ('AwaitingApproval','AwaitingPayment','InProgress') for p in d)" | has False && break
+    [ "$i" = 1 ] && echo "  waiting for BTCPay to complete gate (R)'s refund to A1 (a second payout to an address with one in flight is refused)"
+    sleep 15
+  done
+  curl -s "${H[@]}" "$BT/api/v1/stores/$STORE/payouts" | j "any(p.get('destination')=='$A1' and p.get('state') in ('AwaitingApproval','AwaitingPayment','InProgress') for p in d)" | has False || fail "gate (R)'s refund to A1 is still not completed in BTCPay after 40 minutes: the ninth payout cannot be created"
   PO9=$(curl -s "${H[@]}" -X POST "$BT/api/v1/pull-payments/$PP/payouts" -d "{\"destination\":\"$A1\",\"amount\":\"0.0001\",\"payoutMethodId\":\"BTC-CHAIN\"}" | j "d['id']")
   read -r STATE NTX < <(paid "$STORE" "$PO9" 36)
   [ "$STATE" = "InProgress" ] || [ "$STATE" = "Completed" ] || { docker logs --since 4m generated_btcpayserver_1 2>&1 | grep -i "tee-signer" | tail -8 | cut -c1-300; fail "the ninth payout was not paid: $STATE"; }

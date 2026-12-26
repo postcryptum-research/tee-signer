@@ -471,8 +471,20 @@ per-transaction cap, a destination the mandate forbids) switches the processor o
 after ten attempts — the log says so; cancel it and create a correct one. If the store's balance is
 below what a block explorer shows for the wallet, rescan (step 5 above). Restarting BTCPay does not
 touch the enclave (the sidecar keeps running, no `arm` is needed); restarting the sidecar does.
-A payout is never signed twice: when the node refuses the broadcast, the signed transaction is
-kept and rebroadcast; the enclave is not asked again.
+A payout is never signed twice: when the node refuses the broadcast, the enclave is not asked again.
+The payout stays `InProgress` under the transaction's id, BTCPay tries the same transaction once more,
+and the coins it spends are left out of later payouts. **Your step if the node still does not have
+it:** the plugin's log line ("broadcast refused by the node" or "the broadcast … did not complete")
+ends with the raw transaction; send those bytes yourself — on the node `bitcoin-cli sendrawtransaction
+<hex>`, or the broadcast page of a block explorer of that network. Do not cancel the payout and create
+it again unless the transaction can no longer be valid. The coins of the unsent transaction are kept
+out of later payouts, so a second payout is built from other coins and the first transaction stays
+valid next to it: if it reaches the node later — its bytes are in the log — **the payee is paid
+twice**, each payment signed inside your mandate's limits. If the transaction can no longer be valid
+(an input was spent elsewhere, or the node's policy will never take it), restart BTCPay: that
+releases the coins it held, and until then a payout that needs them fails with "CreatePSBT failed"
+and a log line that names the held transactions. Then cancel the payout and create it again; that
+costs a second signature and a second charge of the window.
 
 ### How do I pay an address that is not on my list — a refund, a new supplier — without an "any address" budget?
 
@@ -532,7 +544,8 @@ It asks the enclave plainly first, and only when the answer is `DEST_UNKNOWN` lo
 - *A voucher you gave it.* On the plugin's page (**tee-signer → Payouts to addresses that are not on the mandate's
   list**) paste the `voucher hex` line and press **Add voucher**; from a script, `POST
   /plugins/teesigner/api/{storeId}/vouchers` with `{"voucher": "<hex>"}`. The waiting payout to that address is paid on
-  the processor's next run (within a minute), and the voucher leaves the list. The plugin's **Send through the
+  the processor's next run (within a minute; in a store whose processor signs a batch of other payouts every run, in
+  the first run that signs none), and the voucher leaves the list. The plugin's **Send through the
   enclave** page has a voucher field for a single payment.
 - *A refund to the payer, with nothing from you.* When the payout's address is the one a received payment came from,
   the plugin spends that very coin in the payout and the enclave returns it there. For this the plugin keeps the
@@ -541,7 +554,10 @@ It asks the enclave plainly first, and only when the answer is `DEST_UNKNOWN` lo
 - *Neither:* the payout stays pending, nothing is signed, and the BTCPay log names it once, with the cause: `payout …
   goes to an address that is not on the mandate's list and …: it waits for the owner's voucher`. After that one line a
   minute counts them (`N payout(s) wait for the owner's voucher`) until the voucher is there. A waiting payout is
-  never switched off and does not hold up the payouts behind it.
+  never switched off and does not hold up the payouts behind it. A fee above the mandate's bounds at that moment
+  (`FEE_RATE`, `FEE_ABS`) does not change this: the fee is the node's estimate, and the payout is asked again. The
+  one exception is a payout the enclave would refuse with a voucher too, such as an amount above `limits.maxPerTx`
+  (`CAP_TX`): asked alone it is counted, and the tenth count switches the processor off for it.
 
 A refund to the payer falls back to a voucher in these cases, each named in the log: the customer paid from several
 addresses or asks for the refund to another address; the refund is larger than any one coin that address paid; the

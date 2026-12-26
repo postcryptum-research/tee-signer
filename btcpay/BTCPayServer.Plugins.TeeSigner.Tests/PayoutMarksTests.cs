@@ -152,7 +152,15 @@ public class PayoutMarksTests
         var v = PayoutMarks.DecodeVoucher(VoucherBytes(script, 100_000, 340_000))!;
         var id = Enumerable.Repeat((byte)0xE1, 32).ToArray();
         Assert.True(PayoutMarks.VoucherFits(v, script, 100_000, 340_000, id));
-        Assert.True(PayoutMarks.VoucherFits(v, script, 1, 1, null));
+        Assert.True(PayoutMarks.VoucherFits(v, script, 1, 340_000 - PayoutMarks.VoucherMaxAhead, null));
+        // dated further ahead than the enclave accepts (VOUCHER_TOO_FAR): not yet
+        Assert.False(PayoutMarks.VoucherFits(v, script, 1, 340_000 - PayoutMarks.VoucherMaxAhead - 1, null));
+        Assert.False(PayoutMarks.VoucherFits(v, script, 1, 1, null));
+        Assert.Equal(2_016u, PayoutMarks.VoucherMaxAhead);
+        // a height at the top of the range does not wrap
+        var top = PayoutMarks.DecodeVoucher(VoucherBytes(script, 100_000, uint.MaxValue))!;
+        Assert.True(PayoutMarks.VoucherFits(top, script, 1, uint.MaxValue, null));
+        Assert.False(PayoutMarks.VoucherFits(top, script, 1, 340_000, null));
         Assert.False(PayoutMarks.VoucherFits(v, P2wpkh(2), 100_000, 340_000, id));
         Assert.False(PayoutMarks.VoucherFits(v, script, 100_001, 340_000, id));
         Assert.False(PayoutMarks.VoucherFits(v, script, 100_000, 340_001, id));
@@ -182,6 +190,13 @@ public class PayoutMarksTests
     [InlineData("DEST_UNKNOWN", PayoutMarks.Refusal.NeedsVoucher)]
     [InlineData("DEST_UNKNOWN,CAP_WINDOW", PayoutMarks.Refusal.NeedsVoucher)]
     [InlineData("DEST_UNKNOWN,RETURN_SCRIPT", PayoutMarks.Refusal.Final)]
+    // #108, points 4 and 5: the fee is the node's estimate of the moment and falls again
+    [InlineData("FEE_RATE", PayoutMarks.Refusal.Transient)]
+    [InlineData("FEE_ABS", PayoutMarks.Refusal.Transient)]
+    [InlineData("FEE_RATE,FEE_ABS,CAP_RETURN_WINDOW", PayoutMarks.Refusal.Transient)]
+    [InlineData("DEST_UNKNOWN,FEE_RATE", PayoutMarks.Refusal.NeedsVoucher)]
+    [InlineData("DEST_UNKNOWN,CAP_TX", PayoutMarks.Refusal.Final)]
+    [InlineData("FEE_RATE,CAP_RETURN_TX", PayoutMarks.Refusal.Final)]
     [InlineData("RETURN_ABOVE_COIN", PayoutMarks.Refusal.Final)]
     [InlineData("RETURN_CHANGE_COIN", PayoutMarks.Refusal.Final)]
     [InlineData("VOUCHER_USED", PayoutMarks.Refusal.Final)]
@@ -246,7 +261,6 @@ public class PayoutMarksTests
     [InlineData("CAP_TX")]
     [InlineData("CAP_UNLISTED_TX")]
     [InlineData("CAP_TRUSTED_TX")]
-    [InlineData("FEE_ABS")]
     [InlineData("TOO_MANY_OUTPUTS")]
     [InlineData("TOO_MANY_INPUTS")]
     // a refusal the plugin does not know, and one mixed with DEST_UNKNOWN: the same rule
@@ -270,6 +284,77 @@ public class PayoutMarksTests
             Assert.Equal(PayoutMarks.Step.OneByOne, PayoutMarks.AfterRefusal(new[] { "DEST_UNKNOWN" }, n));
             Assert.Equal(PayoutMarks.Step.OneByOne, PayoutMarks.AfterRefusal(new[] { "DEST_UNKNOWN", "CAP_WINDOW" }, n));
         }
+    }
+
+    // #108, points 4 and 5: a fee refusal is never counted; FEE_ABS of several payouts together is halved, since
+    // the fee of one transaction grows with its outputs and may hold at any estimate
+    [Fact]
+    public void A_fee_refusal_is_retried_for_one_payout_and_FEE_ABS_halves_a_batch()
+    {
+        Assert.Equal(PayoutMarks.Step.Retry, PayoutMarks.AfterRefusal(new[] { "FEE_ABS" }, 1));
+        Assert.Equal(PayoutMarks.Step.Retry, PayoutMarks.AfterRefusal(new[] { "FEE_RATE" }, 1));
+        Assert.Equal(PayoutMarks.Step.Retry, PayoutMarks.AfterRefusal(new[] { "FEE_RATE" }, 5));
+        Assert.Equal(PayoutMarks.Step.Retry, PayoutMarks.AfterRefusal(new[] { "FEE_RATE", "FEE_ABS" }, 1));
+        Assert.Equal(PayoutMarks.Step.Halve, PayoutMarks.AfterRefusal(new[] { "FEE_ABS" }, 2));
+        Assert.Equal(PayoutMarks.Step.Halve, PayoutMarks.AfterRefusal(new[] { "FEE_RATE", "FEE_ABS" }, 8));
+        Assert.Equal(PayoutMarks.Step.Halve, PayoutMarks.AfterRefusal(new[] { "FEE_ABS", "CAP_WINDOW" }, 3));
+        // with DEST_UNKNOWN the payouts are asked one by one anyway, and one alone then waits or is retried
+        Assert.Equal(PayoutMarks.Step.OneByOne, PayoutMarks.AfterRefusal(new[] { "DEST_UNKNOWN", "FEE_ABS" }, 4));
+        Assert.Equal(PayoutMarks.Step.OneByOne, PayoutMarks.AfterRefusal(new[] { "DEST_UNKNOWN", "FEE_RATE" }, 1));
+        Assert.Contains(PayoutMarks.FeeAbs, PayoutMarks.TransientReasons);
+    }
+
+    // #108, points 7 and 8: the closest voucher that fits, and one dated too far ahead does not stand in the way
+    [Fact]
+    public void The_voucher_picked_is_the_closest_that_fits_now()
+    {
+        var script = P2wpkh(1);
+        string H(ulong max, uint notAfter, Script? sc = null) => Convert.ToHexString(VoucherBytes(sc ?? script, max, notAfter)).ToLowerInvariant();
+        var large = H(500_000, 340_100);
+        var small = H(50_000, 340_100);
+        var smallLater = H(50_000, 340_200);
+        var tooFar = H(40_000, 340_000 + 5_000);
+        var passed = H(40_000, 339_999);
+        var other = H(40_000, 340_100, P2wpkh(2));
+        // the small payout takes the small voucher whatever the order, and leaves the large one
+        Assert.Equal(small, PayoutMarks.PickVoucher(new[] { large, small }, script, 30_000, 340_000));
+        Assert.Equal(small, PayoutMarks.PickVoucher(new[] { small, large }, script, 30_000, 340_000));
+        // the large payout can only take the large one
+        Assert.Equal(large, PayoutMarks.PickVoucher(new[] { small, large }, script, 60_000, 340_000));
+        // equal bounds: the one that expires first
+        Assert.Equal(small, PayoutMarks.PickVoucher(new[] { smallLater, small }, script, 30_000, 340_000));
+        // too far ahead, passed, another address, and text that is not a voucher are passed over
+        Assert.Equal(large, PayoutMarks.PickVoucher(new[] { tooFar, passed, other, "zz", "", large }, script, 30_000, 340_000));
+        Assert.Null(PayoutMarks.PickVoucher(new[] { tooFar, passed, other }, script, 30_000, 340_000));
+        Assert.Null(PayoutMarks.PickVoucher(Array.Empty<string>(), script, 30_000, 340_000));
+        // a voucher passed over only for its height is named, so that the owner is told (the others are not)
+        Assert.True(PayoutMarks.VoucherTooFar(new[] { passed, other, tooFar }, script, 30_000, 340_000));
+        Assert.False(PayoutMarks.VoucherTooFar(new[] { passed, other, large, "zz" }, script, 30_000, 340_000));
+        Assert.False(PayoutMarks.VoucherTooFar(new[] { tooFar }, script, 40_001, 340_000));      // would not cover it anyway
+        Assert.False(PayoutMarks.VoucherTooFar(new[] { tooFar }, script, 30_000, 340_000 + 2_984)); // exactly 2,016 ahead
+        Assert.True(PayoutMarks.VoucherTooFar(new[] { tooFar }, script, 30_000, 340_000 + 2_983));
+        // the one dated too far is picked once the chain has come within reach
+        Assert.Equal(tooFar, PayoutMarks.PickVoucher(new[] { tooFar, large }, script, 30_000, 340_000 + 5_000 - PayoutMarks.VoucherMaxAhead));
+    }
+
+    // #108, point 15: records of payments that never became a coin do not stay for good
+    [Fact]
+    public void Funding_records_of_payments_that_are_no_coin_are_stale_except_the_one_just_kept()
+    {
+        uint256 T(byte b) => new(Enumerable.Repeat(b, 32).ToArray());
+        var coins = new HashSet<uint256> { T(1), T(2) };
+        // 3 was replaced, 4 has just been kept and is not yet among the coins, 1 and 2 are coins; 5 is no coin and
+        // NBXplorer does not know it for this wallet (rebuilt, wiped): its record stays
+        var all = new[] { T(1).ToString(), T(2).ToString(), T(3).ToString(), T(4).ToString(), "not-a-txid", T(5).ToString() };
+        var known = new HashSet<uint256> { T(1), T(2), T(3), T(4) };
+        Assert.Equal(new[] { T(3), T(5) }, PayoutMarks.StaleCandidates(all, coins, T(4)));
+        Assert.Equal(new[] { T(3).ToString(), "not-a-txid" }, PayoutMarks.StaleFunding(all, coins, T(4), known));
+        // nothing known (NBXplorer's database rebuilt): nothing but the malformed name goes, whatever the coin list says
+        Assert.Equal(new[] { "not-a-txid" }, PayoutMarks.StaleFunding(all, new HashSet<uint256>(), T(4), new HashSet<uint256>()));
+        Assert.Empty(PayoutMarks.StaleFunding(new[] { T(1).ToString() }, coins, T(9), known));
+        Assert.Empty(PayoutMarks.StaleFunding(Array.Empty<string>(), coins, T(9), known));
+        // a wallet with no coin left keeps only the record just made
+        Assert.Equal(new[] { T(1).ToString() }, PayoutMarks.StaleFunding(new[] { T(1).ToString(), T(4).ToString() }, new HashSet<uint256>(), T(4), known));
     }
 
     [Fact]
