@@ -132,7 +132,10 @@ PSBT that carries one.
   hands the transaction to the delayed broadcaster and ends the pass too, since NBXplorer still shows its coins as
   unspent; those coins are left out of later builds until NBXplorer knows the transaction. A transaction the node
   will never take (an input gone, a fee its policy refuses) is never known, so its coins stay out until BTCPay is
-  restarted; while a build fails for lack of coins the log names the held transactions. The signing call does not
+  restarted; while a build fails for lack of coins the log names the held transactions. With `MinConfirmations`
+  set to 0 a payer can bring this on: a build that spends the payer's unconfirmed coin dies when the payer replaces
+  that payment before the broadcast, and the other coins of the build are then held; with the default of 1 it takes
+  a reorg. The signing call does not
   take the processor's stop: a stop waits for the enclave's answer (60 seconds at most). A processor stopped in
   the middle of a pass (its settings saved, switched on again) ends the pass the same way and the payouts signed
   before are saved. What this does not cover: a signing call whose answer is lost on the way back (the enclave has
