@@ -147,11 +147,43 @@ public static class PayoutMarks
         try { return Convert.FromHexString(s); } catch (FormatException) { return null; }
     }
 
-    /// <summary>Does this voucher fit this payout: the same script, an amount it covers, a height not yet passed,
-    /// and (when the daemon names its identity key) this enclave.</summary>
+    /// <summary>How far past the enclave's best height a voucher's height may reach (core/src/voucher.rs, MAX_AHEAD):
+    /// one dated further is answered VOUCHER_TOO_FAR until the chain has come that close.</summary>
+    public const uint VoucherMaxAhead = 2_016;
+
+    /// <summary>Does this voucher fit this payout now: the same script, an amount it covers, a height not yet passed
+    /// and not further ahead than the enclave accepts, and (when the daemon names its identity key) this enclave.</summary>
     public static bool VoucherFits(Voucher v, Script script, ulong amountSats, uint bestHeight, byte[]? enclaveId)
         => v.Script == script && amountSats <= v.MaxAmount && v.NotAfter >= bestHeight
+           && (ulong)v.NotAfter <= (ulong)bestHeight + VoucherMaxAhead
            && (enclaveId is null || v.EnclaveId.AsSpan().SequenceEqual(enclaveId));
+
+    /// <summary>Of the stored vouchers (hex) the one this payout should use, or null: among those that fit, the one
+    /// with the smallest amount bound, then the earliest height — so a small payout does not use up the voucher a
+    /// larger payout to the same address needs, and a voucher dated too far ahead does not stand in the way of one
+    /// that can be used now (#108, points 7 and 8).</summary>
+    public static string? PickVoucher(IEnumerable<string> stored, Script script, ulong amountSats, uint bestHeight)
+    {
+        string? best = null;
+        Voucher? bestV = null;
+        foreach (var hex in stored)
+        {
+            if (Hex(hex) is not { } bytes || DecodeVoucher(bytes) is not { } v || !VoucherFits(v, script, amountSats, bestHeight, null))
+                continue;
+            if (bestV is null || v.MaxAmount < bestV.MaxAmount || (v.MaxAmount == bestV.MaxAmount && v.NotAfter < bestV.NotAfter))
+            {
+                best = hex;
+                bestV = v;
+            }
+        }
+        return best;
+    }
+
+    /// <summary>Does the store hold a voucher that would fit this payout but for its height, which lies further ahead
+    /// than the enclave accepts. PickVoucher passes such a voucher over; this is what lets the plugin say so.</summary>
+    public static bool VoucherTooFar(IEnumerable<string> stored, Script script, ulong amountSats, uint bestHeight)
+        => stored.Any(hex => Hex(hex) is { } bytes && DecodeVoucher(bytes) is { } v
+            && v.Script == script && amountSats <= v.MaxAmount && (ulong)v.NotAfter > (ulong)bestHeight + VoucherMaxAhead);
 
     /// <summary>Why no coin of the wallet's can go back to this address, the most telling cause first.</summary>
     public static string WhyNoCoin(int small, int pruned, int unnamed, int unseen)
@@ -170,10 +202,17 @@ public static class PayoutMarks
     /// feed catches up, a place in the used-voucher list frees up). They never count towards switching the
     /// processor off for a payout: retrying costs nothing, no signature is produced. CAP_RETURN_WINDOW and
     /// CAP_VOUCHER_WINDOW are also what a class that is OFF in the mandate answers (a zero cap); for a voucher
-    /// it then comes alone, so the log line for these two says both readings.</summary>
+    /// it then comes alone, so the log line for these two says both readings. FEE_RATE and FEE_ABS are here
+    /// because the fee comes from the node's estimate at the moment of the build: it falls again, and a refund or
+    /// a payout asked in a fee spike must not be counted out, or made voucher-only, for it (#108, points 4 and 5).
+    /// FEE_ABS of several payouts together may never clear: AfterRefusal halves that batch. Two more do not clear
+    /// by themselves and are asked every minute all the same: the store's fallback rate above the mandate's
+    /// maxFeeRate where the node gives no estimate, and one payout funded from so many small coins that its fee is
+    /// above maxFeeAbs. The log line for a fee refusal names the three settings to look at.</summary>
     public static readonly IReadOnlySet<string> TransientReasons = new HashSet<string>
     {
         "CAP_WINDOW", "CAP_UNLISTED_WINDOW", "CAP_TRUSTED_WINDOW", "TRUSTED_USAGE_FULL", "FEE_WINDOW",
+        "FEE_RATE", "FEE_ABS",
         "FROZEN", "NOT_ARMED", "CHAIN_STALE", "CHAIN_REORG",
         "FRESHNESS_MISSING", "FRESHNESS_SIG", "FRESHNESS_TIP", "FRESHNESS_SEQ_BEHIND", "SEQ_BEHIND_SESSION",
         "CAP_RETURN_WINDOW", "CAP_VOUCHER_WINDOW", "VOUCHER_LIST_FULL", "VOUCHER_TOO_FAR",
@@ -226,15 +265,37 @@ public static class PayoutMarks
     /// <summary>What follows a refusal of payouts sent without a return or a voucher. A refusal that cannot clear
     /// is counted only against a payout that was asked alone: several together can be refused for what none of
     /// them is refused for alone — the total above a cap of one transaction (CAP_TX, CAP_UNLISTED_TX,
-    /// CAP_TRUSTED_TX), the fee that grows with the outputs (FEE_ABS), more outputs or coins than the mandate
-    /// allows (TOO_MANY_OUTPUTS, TOO_MANY_INPUTS) — and the plugin, which does not know the mandate, cannot tell
-    /// these from a refusal every one of them would get. So the batch is halved until one payout answers for itself.</summary>
+    /// CAP_TRUSTED_TX), more outputs or coins than the mandate allows (TOO_MANY_OUTPUTS, TOO_MANY_INPUTS) — and the
+    /// plugin, which does not know the mandate, cannot tell these from a refusal every one of them would get. So the
+    /// batch is halved until one payout answers for itself. The fee that grows with the outputs (FEE_ABS) halves a
+    /// batch too, and alone it is retried, not counted.</summary>
     public static Step AfterRefusal(IReadOnlyCollection<string> reasons, int payouts) => Classify(reasons) switch
     {
+        // the fee of one transaction grows with its outputs: for one payout FEE_ABS clears when the estimate
+        // falls, for several it may hold at any estimate, so they are asked in a smaller batch
+        Refusal.Transient when payouts > 1 && reasons.Contains(FeeAbs) => Step.Halve,
         Refusal.Transient => Step.Retry,
         Refusal.NeedsVoucher => Step.OneByOne,
         _ => payouts > 1 ? Step.Halve : Step.Count,
     };
+
+    /// <summary>The fee of the whole transaction is above the mandate's maxFeeAbs.</summary>
+    public const string FeeAbs = "FEE_ABS";
+
+    /// <summary>Which kept funding records (named by txid) to drop: those of transactions NBXplorer knows for this
+    /// wallet (<paramref name="known"/>) none of whose outputs is a coin of the wallet's now, the one just kept
+    /// excepted, and any whose name is not a txid. A payment that was replaced never becomes a coin, and its record —
+    /// up to 200,000 bytes of transactions — would otherwise stay for good; a payer can make many by replacing one
+    /// payment again and again (#108, point 15). A transaction that is not among the known keeps its record: a coin
+    /// list that is short (NBXplorer rebuilt, the wallet not yet rescanned) then removes nothing, and a record
+    /// cannot be made again once its payment has confirmed.</summary>
+    public static List<string> StaleFunding(IEnumerable<string> kept, IReadOnlySet<uint256> coinTxids, uint256 justKept, IReadOnlySet<uint256> known)
+        => kept.Where(id => !uint256.TryParse(id, out var t) || (t != justKept && !coinTxids.Contains(t) && known.Contains(t))).ToList();
+
+    /// <summary>The kept records NBXplorer has to be asked about before StaleFunding can decide: txids that are
+    /// neither the one just kept nor a coin's.</summary>
+    public static List<uint256> StaleCandidates(IEnumerable<string> kept, IReadOnlySet<uint256> coinTxids, uint256 justKept)
+        => kept.Select(id => uint256.TryParse(id, out var t) ? t : null).Where(t => t is not null && t != justKept && !coinTxids.Contains(t)).Select(t => t!).ToList();
 
     /// <summary>The size of the batch asked after one of <paramref name="payouts"/> was halved: never zero for two or more.</summary>
     public static int Halved(int payouts) => payouts / 2; // SafeMath is the Rust crates' rule; an int halved cannot overflow

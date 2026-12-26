@@ -87,7 +87,7 @@ public class FundingCapture : EventHostedServiceBase
                 _log.LogWarning("tee-signer: payment {Txid} could not be read now: {Err}", paid, SignerdChecks.Clip(ex.Message, 300));
                 return;
             }
-            if (seen is not null) await Keep(store, h.Network.CryptoCode, seen, ct);
+            if (seen is not null) await Keep(store, h.Network.CryptoCode, seen, null, ct);
             return;
         }
         if (evt is not NewOnChainTransactionEvent e) return;
@@ -100,11 +100,44 @@ public class FundingCapture : EventHostedServiceBase
         foreach (var storeId in await _stores.GetStoresFromDerivation(e.PaymentMethodId, derivation))
         {
             if (await _settings.Get(storeId) is null) continue; // not a tee-signer store: nothing is kept
-            await Keep(storeId, handler.Network.CryptoCode, tx, ct);
+            await Keep(storeId, handler.Network.CryptoCode, tx, derivation, ct);
         }
     }
 
-    private async Task Keep(string storeId, string cryptoCode, Transaction tx, CancellationToken ct)
+    /// <summary>Every this many records kept, the wallet's records are gone through once (Sweep).</summary>
+    public const int SweepEvery = 32;
+    // per wallet: with one counter for the server a payer could time the 32nd record to fall on another store
+    private readonly Dictionary<WalletId, int> _keptSinceSweep = new();
+
+    private async Task Sweep(WalletId walletId, DerivationStrategyBase derivation, uint256 justKept, CancellationToken ct)
+    {
+        try
+        {
+            var explorer = _explorers.GetExplorerClient(walletId.CryptoCode);
+            var utxos = await explorer.GetUTXOsAsync(derivation, ct);
+            var coins = utxos.Confirmed.UTXOs.Concat(utxos.Unconfirmed.UTXOs).Select(u => u.Outpoint.Hash).ToHashSet();
+            var kept = (await _wallets.GetWalletObjects(new GetWalletObjectsQuery(walletId, ObjectType, null) { IncludeNeighbours = false })).Keys.Select(k => k.Id).ToList();
+            // A coin's absence from one read is no proof: after NBXplorer's database is rebuilt, or the wallet's
+            // transactions are wiped, the list is short and a record cannot be made again once its payment has
+            // confirmed. So a record goes only when NBXplorer knows its transaction FOR THIS WALLET (a replaced
+            // payment is still listed, with what replaced it) and none of its outputs is a coin — the rule is
+            // PayoutMarks.StaleFunding, which the unit test covers; here only the questions are asked.
+            var known = new HashSet<uint256>();
+            foreach (var txid in PayoutMarks.StaleCandidates(kept, coins, justKept))
+                if (await explorer.GetTransactionAsync(derivation, txid, ct) is not null) known.Add(txid);
+            var stale = PayoutMarks.StaleFunding(kept, coins, justKept, known);
+            foreach (var id in stale)
+                await _wallets.RemoveWalletObjects(new WalletObjectId(walletId, ObjectType, id));
+            if (stale.Count > 0)
+                _log.LogInformation("tee-signer: {Count} funding record(s) of payments that are no coin of the wallet's (replaced or spent) removed: {Ids}", stale.Count, SignerdChecks.Clip(string.Join(" ", stale), 700));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _log.LogWarning("tee-signer: the funding records could not be gone through now: {Err}", SignerdChecks.Clip(ex.Message, 300));
+        }
+    }
+
+    private async Task Keep(string storeId, string cryptoCode, Transaction tx, DerivationStrategyBase? derivation, CancellationToken ct)
     {
         var txid = tx.GetHash();
         var id = new WalletObjectId(new WalletId(storeId, cryptoCode), ObjectType, txid.ToString());
@@ -118,6 +151,14 @@ public class FundingCapture : EventHostedServiceBase
             return;
         }
         await _wallets.SetWalletObject(id, record.ToJson());
+        // events are handled one at a time, so the counter needs no lock
+        var since = checked(_keptSinceSweep.GetValueOrDefault(id.WalletId) + 1);
+        _keptSinceSweep[id.WalletId] = since;
+        if (derivation is not null && since >= SweepEvery)
+        {
+            _keptSinceSweep[id.WalletId] = 0;
+            await Sweep(id.WalletId, derivation, txid, ct);
+        }
         if (record.NotReturnable is not null)
             _log.LogInformation("tee-signer: payment {Txid} is not returnable to its payer ({Why}); a refund of it needs a voucher", txid, record.NotReturnable);
         else if (!record.Complete)
