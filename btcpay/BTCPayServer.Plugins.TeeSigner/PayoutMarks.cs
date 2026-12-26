@@ -170,10 +170,14 @@ public static class PayoutMarks
     /// feed catches up, a place in the used-voucher list frees up). They never count towards switching the
     /// processor off for a payout: retrying costs nothing, no signature is produced. CAP_RETURN_WINDOW and
     /// CAP_VOUCHER_WINDOW are also what a class that is OFF in the mandate answers (a zero cap); for a voucher
-    /// it then comes alone, so the log line for these two says both readings.</summary>
+    /// it then comes alone, so the log line for these two says both readings. FEE_RATE and FEE_ABS are here
+    /// because the fee comes from the node's estimate at the moment of the build: it falls again, and a refund or
+    /// a payout asked in a fee spike must not be counted out, or made voucher-only, for it (#108, points 4 and 5).
+    /// FEE_ABS of several payouts together is the one case that may never clear: AfterRefusal halves that batch.</summary>
     public static readonly IReadOnlySet<string> TransientReasons = new HashSet<string>
     {
         "CAP_WINDOW", "CAP_UNLISTED_WINDOW", "CAP_TRUSTED_WINDOW", "TRUSTED_USAGE_FULL", "FEE_WINDOW",
+        "FEE_RATE", "FEE_ABS",
         "FROZEN", "NOT_ARMED", "CHAIN_STALE", "CHAIN_REORG",
         "FRESHNESS_MISSING", "FRESHNESS_SIG", "FRESHNESS_TIP", "FRESHNESS_SEQ_BEHIND", "SEQ_BEHIND_SESSION",
         "CAP_RETURN_WINDOW", "CAP_VOUCHER_WINDOW", "VOUCHER_LIST_FULL", "VOUCHER_TOO_FAR",
@@ -231,10 +235,16 @@ public static class PayoutMarks
     /// these from a refusal every one of them would get. So the batch is halved until one payout answers for itself.</summary>
     public static Step AfterRefusal(IReadOnlyCollection<string> reasons, int payouts) => Classify(reasons) switch
     {
+        // the fee of one transaction grows with its outputs: for one payout FEE_ABS clears when the estimate
+        // falls, for several it may hold at any estimate, so they are asked in a smaller batch
+        Refusal.Transient when payouts > 1 && reasons.Contains(FeeAbs) => Step.Halve,
         Refusal.Transient => Step.Retry,
         Refusal.NeedsVoucher => Step.OneByOne,
         _ => payouts > 1 ? Step.Halve : Step.Count,
     };
+
+    /// <summary>The fee of the whole transaction is above the mandate's maxFeeAbs.</summary>
+    public const string FeeAbs = "FEE_ABS";
 
     /// <summary>The size of the batch asked after one of <paramref name="payouts"/> was halved: never zero for two or more.</summary>
     public static int Halved(int payouts) => payouts / 2; // SafeMath is the Rust crates' rule; an int halved cannot overflow

@@ -169,7 +169,7 @@ public class UITeeSignerController : Controller
             else
                 TempData.SetStatusSuccess("voucher added; the payout it pays is tried on the processor's next run");
         }
-        else if (command.StartsWith("remove-voucher:", StringComparison.Ordinal))
+        else if (command is not null && command.StartsWith("remove-voucher:", StringComparison.Ordinal))
         {
             await _vouchers.Remove(storeId, command["remove-voucher:".Length..]);
             TempData.SetStatusSuccess("voucher removed from this store (it is not revoked: the enclave would still honour it)");

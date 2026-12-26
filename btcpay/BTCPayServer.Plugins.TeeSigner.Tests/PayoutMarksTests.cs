@@ -182,6 +182,13 @@ public class PayoutMarksTests
     [InlineData("DEST_UNKNOWN", PayoutMarks.Refusal.NeedsVoucher)]
     [InlineData("DEST_UNKNOWN,CAP_WINDOW", PayoutMarks.Refusal.NeedsVoucher)]
     [InlineData("DEST_UNKNOWN,RETURN_SCRIPT", PayoutMarks.Refusal.Final)]
+    // #108, points 4 and 5: the fee is the node's estimate of the moment and falls again
+    [InlineData("FEE_RATE", PayoutMarks.Refusal.Transient)]
+    [InlineData("FEE_ABS", PayoutMarks.Refusal.Transient)]
+    [InlineData("FEE_RATE,FEE_ABS,CAP_RETURN_WINDOW", PayoutMarks.Refusal.Transient)]
+    [InlineData("DEST_UNKNOWN,FEE_RATE", PayoutMarks.Refusal.NeedsVoucher)]
+    [InlineData("DEST_UNKNOWN,CAP_TX", PayoutMarks.Refusal.Final)]
+    [InlineData("FEE_RATE,CAP_RETURN_TX", PayoutMarks.Refusal.Final)]
     [InlineData("RETURN_ABOVE_COIN", PayoutMarks.Refusal.Final)]
     [InlineData("RETURN_CHANGE_COIN", PayoutMarks.Refusal.Final)]
     [InlineData("VOUCHER_USED", PayoutMarks.Refusal.Final)]
@@ -246,7 +253,6 @@ public class PayoutMarksTests
     [InlineData("CAP_TX")]
     [InlineData("CAP_UNLISTED_TX")]
     [InlineData("CAP_TRUSTED_TX")]
-    [InlineData("FEE_ABS")]
     [InlineData("TOO_MANY_OUTPUTS")]
     [InlineData("TOO_MANY_INPUTS")]
     // a refusal the plugin does not know, and one mixed with DEST_UNKNOWN: the same rule
@@ -270,6 +276,24 @@ public class PayoutMarksTests
             Assert.Equal(PayoutMarks.Step.OneByOne, PayoutMarks.AfterRefusal(new[] { "DEST_UNKNOWN" }, n));
             Assert.Equal(PayoutMarks.Step.OneByOne, PayoutMarks.AfterRefusal(new[] { "DEST_UNKNOWN", "CAP_WINDOW" }, n));
         }
+    }
+
+    // #108, points 4 and 5: a fee refusal is never counted; FEE_ABS of several payouts together is halved, since
+    // the fee of one transaction grows with its outputs and may hold at any estimate
+    [Fact]
+    public void A_fee_refusal_is_retried_for_one_payout_and_FEE_ABS_halves_a_batch()
+    {
+        Assert.Equal(PayoutMarks.Step.Retry, PayoutMarks.AfterRefusal(new[] { "FEE_ABS" }, 1));
+        Assert.Equal(PayoutMarks.Step.Retry, PayoutMarks.AfterRefusal(new[] { "FEE_RATE" }, 1));
+        Assert.Equal(PayoutMarks.Step.Retry, PayoutMarks.AfterRefusal(new[] { "FEE_RATE" }, 5));
+        Assert.Equal(PayoutMarks.Step.Retry, PayoutMarks.AfterRefusal(new[] { "FEE_RATE", "FEE_ABS" }, 1));
+        Assert.Equal(PayoutMarks.Step.Halve, PayoutMarks.AfterRefusal(new[] { "FEE_ABS" }, 2));
+        Assert.Equal(PayoutMarks.Step.Halve, PayoutMarks.AfterRefusal(new[] { "FEE_RATE", "FEE_ABS" }, 8));
+        Assert.Equal(PayoutMarks.Step.Halve, PayoutMarks.AfterRefusal(new[] { "FEE_ABS", "CAP_WINDOW" }, 3));
+        // with DEST_UNKNOWN the payouts are asked one by one anyway, and one alone then waits or is retried
+        Assert.Equal(PayoutMarks.Step.OneByOne, PayoutMarks.AfterRefusal(new[] { "DEST_UNKNOWN", "FEE_ABS" }, 4));
+        Assert.Equal(PayoutMarks.Step.OneByOne, PayoutMarks.AfterRefusal(new[] { "DEST_UNKNOWN", "FEE_RATE" }, 1));
+        Assert.Contains(PayoutMarks.FeeAbs, PayoutMarks.TransientReasons);
     }
 
     [Fact]

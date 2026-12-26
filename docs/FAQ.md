@@ -532,7 +532,8 @@ It asks the enclave plainly first, and only when the answer is `DEST_UNKNOWN` lo
 - *A voucher you gave it.* On the plugin's page (**tee-signer → Payouts to addresses that are not on the mandate's
   list**) paste the `voucher hex` line and press **Add voucher**; from a script, `POST
   /plugins/teesigner/api/{storeId}/vouchers` with `{"voucher": "<hex>"}`. The waiting payout to that address is paid on
-  the processor's next run (within a minute), and the voucher leaves the list. The plugin's **Send through the
+  the processor's next run (within a minute; in a store whose processor signs a batch of other payouts every run, in
+  the first run that signs none), and the voucher leaves the list. The plugin's **Send through the
   enclave** page has a voucher field for a single payment.
 - *A refund to the payer, with nothing from you.* When the payout's address is the one a received payment came from,
   the plugin spends that very coin in the payout and the enclave returns it there. For this the plugin keeps the
@@ -541,7 +542,10 @@ It asks the enclave plainly first, and only when the answer is `DEST_UNKNOWN` lo
 - *Neither:* the payout stays pending, nothing is signed, and the BTCPay log names it once, with the cause: `payout …
   goes to an address that is not on the mandate's list and …: it waits for the owner's voucher`. After that one line a
   minute counts them (`N payout(s) wait for the owner's voucher`) until the voucher is there. A waiting payout is
-  never switched off and does not hold up the payouts behind it.
+  never switched off and does not hold up the payouts behind it. A fee above the mandate's bounds at that moment
+  (`FEE_RATE`, `FEE_ABS`) does not change this: the fee is the node's estimate, and the payout is asked again. The
+  one exception is a payout the enclave would refuse with a voucher too, such as an amount above `limits.maxPerTx`
+  (`CAP_TX`): asked alone it is counted, and the tenth count switches the processor off for it.
 
 A refund to the payer falls back to a voucher in these cases, each named in the log: the customer paid from several
 addresses or asks for the refund to another address; the refund is larger than any one coin that address paid; the

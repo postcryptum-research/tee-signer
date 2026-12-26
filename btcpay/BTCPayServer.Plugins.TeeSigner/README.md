@@ -88,7 +88,11 @@ PSBT that carries one.
 - **`PayoutBuilder.cs`**: for one payout, a voucher the store holds that fits (script, amount, height), else the
   smallest coin on the receive branch that the destination itself paid and that covers the amount. A return spends
   that coin (`IncludeOnlyOutpoints`), plus the wallet's largest other coin when it does not cover the fee.
-- **Refusals.** `DEST_UNKNOWN` on an unmarked payout: it waits for a voucher and is never counted. A return the
+- **Refusals.** `DEST_UNKNOWN` on an unmarked payout: it waits for a voucher and is not counted — unless it comes
+  with a refusal no voucher would lift (`CAP_TX` and the like), and then a payout asked alone is counted. `FEE_RATE`
+  and `FEE_ABS` are retried like a full window, with or without a return or a voucher: the fee is the node's estimate
+  of the moment (`FEE_ABS` of several payouts in one transaction halves the batch instead). A failed CreatePSBT is
+  retried and adds nothing to the payout's error count. A return the
   enclave refuses for a cause that does not clear by itself (`CAP_RETURN_TX` — which is also the answer of a mandate
   with no `return` class —, any `RETURN_*`, a PSBT above the enclave's 262 144 bytes, measured before it is sent) ends
   the same way: the payout waits for a voucher, uncounted. A voucher the enclave will never honour (`VOUCHER_PARSE`,
@@ -96,6 +100,12 @@ PSBT that carries one.
   `CAP_VOUCHER_WINDOW`, `VOUCHER_LIST_FULL` and `VOUCHER_TOO_FAR` are retried; the two window answers are also what a
   class that is off gives (for a voucher, alone), so their log line says both readings. Any other refusal of a payout
   that carries a voucher is counted like a refusal that cannot clear.
+- **After the enclave has signed** nothing leaves `Process` as an exception: BTCPay saves the payouts only when
+  `Process` returns, so a throw would lose the record of a payout already signed and it would be signed again. A
+  later payout's failed lookup, build or signing call ends the one-by-one pass; a broadcast that fails or is refused
+  hands the transaction to the delayed broadcaster and ends the pass too, since NBXplorer still shows its coins as
+  unspent. What this does not cover: a signing call whose answer is lost on the way back (the enclave has signed and
+  charged the window, the plugin does not know it).
 - **Many waiting payouts.** After a batch is refused, at most eight payouts a run are sent to the enclave one by one.
   A payout known to wait (the enclave has answered for it under the mandate in force — recognised by its hash, so a
   loosening counts from the block it takes effect at — and this start of the signer, and the store holds no voucher
