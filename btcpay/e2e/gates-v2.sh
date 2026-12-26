@@ -205,6 +205,9 @@ PY
     return 0
   }
 
+  # how many change addresses of the version 2 wallet NBXplorer holds as used (reserved, or seen in a transaction)
+  change_used() { docker exec generated_postgres_1 psql -U postgres -d nbxplorersignet -tAc "select count(*) filter (where ds.used) from descriptors d join descriptors_scripts ds using (code, descriptor) where d.metadata->>'feature'='Change' and d.metadata->>'derivation' like '$XPUB%'"; }
+
   if [ ! -f "$W/ninth-txid" ]; then   # a call after gate (N) passed goes straight to gate (M)
   echo "== 5. the customer pays a second invoice (35 000 sat) from A2 alone, the change of the first payment"
   if [ ! -f "$W/pay3-txid" ]; then
@@ -236,8 +239,14 @@ PY
 
   echo "== gate (W): 3 000 sat to an address nobody paid from — not signed, not counted, named as waiting for a voucher"
   T=$(throwaway_addr)
+  CU0=$(change_used)
   PO2=$(curl -s "${H[@]}" -X POST "$BT/api/v1/pull-payments/$PP/payouts" -d "{\"destination\":\"$T\",\"amount\":\"0.00003\",\"payoutMethodId\":\"BTC-CHAIN\"}" | j "d['id']")
   sleep 130
+  # #108, point 3: the PSBT built for it was refused, and a refused build takes no change address (the enclave signs
+  # a change index only within ownIndexGap of the highest it has signed, and a reservation is for good)
+  docker logs --since 3m generated_btcpayserver_1 2>&1 | has "enclave refused 1 payout(s) as built: DEST_UNKNOWN" || fail "no refused build in the log: the check below would show nothing"
+  CU1=$(change_used); [ "$CU1" = "$CU0" ] || fail "a refused build reserved a change address: $CU0 -> $CU1 used"
+  echo "  the refused build took no change address ($CU1 used before and after)"
   ST2=$(curl -s "${H[@]}" "$BT/api/v1/stores/$STORE/payouts/$PO2" | j "d['state']"); SEQW=$(v2status | j "d['seq']")
   [ "$ST2" = "AwaitingPayment" ] && [ "$SEQW" = "$SEQ" ] || fail "state $ST2, seq $SEQ -> $SEQW"
   docker logs --since 3m generated_btcpayserver_1 2>&1 | grep "payout $PO2" | has "waits for the owner's voucher" || fail "no 'waits for the owner's voucher' line for $PO2"
