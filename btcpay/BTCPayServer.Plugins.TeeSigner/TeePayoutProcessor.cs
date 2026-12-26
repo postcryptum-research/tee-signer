@@ -213,6 +213,7 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
             if (!askAll && !known) continue;
             PayoutBuilder.Mark? mark = null;
             var why = "";
+            var far = "";
             var single = Outcome.NeedsVoucher;
             var attempted = false;
             // #108, point 1: BTCPay saves the payouts only after Process has returned, and an exception thrown here
@@ -236,7 +237,7 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
                 }
                 if (single == Outcome.NeedsVoucher)
                 {
-                    (mark, why) = await _builder.FindMark(PayoutProcessorSettings.StoreId, config, Network, d.dest.Destination.ScriptPubKey,
+                    (mark, why, far) = await _builder.FindMark(PayoutProcessorSettings.StoreId, config, Network, d.dest.Destination.ScriptPubKey,
                         d.dest.Amount, status.BestHeight, settings.MinConfirmations, known && _waiting[id], CancellationToken);
                     if (mark is not null)
                     {
@@ -268,7 +269,7 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
             waiting = checked(waiting + 1);
             var refusedReturn = mark is { IsVoucher: false };
             // a payout that waited for a coin and whose return was then refused is from now looked up for a voucher only
-            var tooFar = why.Contains("VOUCHER_TOO_FAR", StringComparison.Ordinal);
+            var tooFar = far.Length > 0;
             var sayTooFar = tooFar && _saidTooFar.Add(id);
             if (!tooFar) _saidTooFar.Remove(id);
             if (known)
@@ -276,7 +277,7 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
                 if (refusedReturn) _waiting[id] = true;
                 // a voucher added after the payout began to wait, and passed over for its height: said when it appears
                 if (sayTooFar)
-                    _log.LogWarning("tee-signer: payout {Payout} still waits{Why}; nothing was signed", id, why[why.IndexOf("; the store holds a voucher", StringComparison.Ordinal)..]);
+                    _log.LogWarning("tee-signer: payout {Payout} still waits{Why}; nothing was signed", id, far);
                 continue;
             }
             // said once per payout, mandate and start of the signer; afterwards the one line below

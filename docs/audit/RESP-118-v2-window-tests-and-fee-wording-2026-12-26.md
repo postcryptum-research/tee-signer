@@ -88,5 +88,6 @@ which is the value the IMPL-PASS of R20 names. The first of the auditor's three 
 
 Added after the merge of pull request #120, at the co-author's request, so that a reader can search for it: the
 measurement the addendum says must never be deployed, in full, is
-`d76417bb91f6a42665037a7e44210e67f2b834e3690ed8a9a41b868531f3e79a`. It existed only on intermediate heads of that pull
-request and is not the measurement of any commit on `main`.
+`d76417bb91f6a42665037a7e44210e67f2b834e3690ed8a9a41b868531f3e79a`. It is what four intermediate commits of that pull
+request measure (`29b1892`, `25ff987`, `5bc7dc6`, `85036d5`); the merge made them part of `main`'s history, but `main`
+has never pointed at a commit that measures it.

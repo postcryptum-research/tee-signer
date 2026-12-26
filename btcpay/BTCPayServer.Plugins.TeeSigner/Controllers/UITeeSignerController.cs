@@ -284,9 +284,16 @@ public class UITeeSignerController : Controller
         for (var attempt = 0; ; attempt++)
         {
             try { psbt = await _builder.Build(scheme, network, destinations, feeRate, settings.MinConfirmations, mark, ct); }
-            catch (NBXplorerException e) { vm.Error = $"CreatePSBT: {e.Error?.Message}"; return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm); }
+            catch (NBXplorerException e)
+            {
+                var held = _builder.HeldTransactions;
+                vm.Error = $"CreatePSBT: {e.Error?.Message}" + (held.Count == 0 ? "" : $". The coins of {held.Count} signed transaction(s) the node has not taken are left out of this build: {string.Join(" ", held.Take(10))}. They come back when the node has the transaction, or at a restart of BTCPay.");
+                return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm);
+            }
             catch (PayoutBuilder.HeldCoinException e) { vm.Error = e.Message; return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm); }
-            try { result = await client.Sign(psbt.ToBase64(), ct); }
+            // not the request's token: a page closed during the call would drop the request while the enclave may
+            // finish the signature; the client's own timeout (60 s) bounds it
+            try { result = await client.Sign(psbt.ToBase64(), CancellationToken.None); }
             catch (Exception e) { vm.Error = $"signerd: {e.Message}"; return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm); }
             if (result.Refused is null || attempt > 0 || PayoutMarks.Classify(result.Refused.Reasons) != PayoutMarks.Refusal.NeedsVoucher)
                 break;
@@ -295,7 +302,7 @@ public class UITeeSignerController : Controller
             // only a return is looked for: the page says so, and a voucher the store holds is left for the payout
             // it was added for (#108, point 9).
             if (typed is not null) { mark = typed; continue; }
-            var (found, why) = await _builder.FindMark(storeId, scheme, network, dest.ScriptPubKey, amount, status.BestHeight, settings.MinConfirmations, false, ct, returnOnly: true);
+            var (found, why, _) = await _builder.FindMark(storeId, scheme, network, dest.ScriptPubKey, amount, status.BestHeight, settings.MinConfirmations, false, ct, returnOnly: true);
             if (found is null)
             {
                 vm.Error = $"refused by the enclave: the address is not on the mandate's list and {why}. It needs the owner's voucher (owner-cli voucher), pasted below.";
@@ -343,7 +350,9 @@ public class UITeeSignerController : Controller
         string? unsent = null;
         try
         {
-            var br = await explorer.BroadcastAsync(tx, ct);
+            // its own 20 seconds, as in the processor: the page may have been closed while the enclave signed
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            var br = await explorer.BroadcastAsync(tx, cts.Token);
             if (!br.Success) unsent = $"broadcast refused by the node: {br.RPCMessage}";
         }
         catch (Exception e) { unsent = $"the broadcast did not complete: {e.Message}"; }

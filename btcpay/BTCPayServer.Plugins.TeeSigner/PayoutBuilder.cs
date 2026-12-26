@@ -70,18 +70,19 @@ public class PayoutBuilder
 
     /// <summary>A voucher the store holds that fits, else (unless only a voucher is wanted) a coin the destination
     /// itself paid. Null with the reason a person can act on when there is neither. A voucher the store holds that
-    /// is dated too far ahead is named in the reason in either case, with a coin too.</summary>
-    public async Task<(Mark? mark, string why)> FindMark(string storeId, DerivationSchemeSettings config, BTCPayNetwork network,
+    /// is dated too far ahead is named in <c>tooFar</c> (empty when there is none), with a coin too; the reason
+    /// carries it as well.</summary>
+    public async Task<(Mark? mark, string why, string tooFar)> FindMark(string storeId, DerivationSchemeSettings config, BTCPayNetwork network,
         Script destination, Money amount, uint bestHeight, int minConfirmations, bool voucherOnly, CancellationToken ct, bool returnOnly = false)
     {
         var sats = (ulong)amount.Satoshi;
         if (!returnOnly && PayoutMarks.PickVoucher(await _vouchers.Get(storeId), destination, sats, bestHeight) is { } picked)
-            return (new Mark(picked, null, null), "");
+            return (new Mark(picked, null, null), "", "");
         // #108: a voucher dated beyond what the enclave accepts is passed over, and the owner is told so
         var tooFar = !returnOnly && PayoutMarks.VoucherTooFar(await _vouchers.Get(storeId), destination, sats, bestHeight)
             ? $"; the store holds a voucher for it dated more than {PayoutMarks.VoucherMaxAhead} blocks ahead of the signer's height {bestHeight}, which the enclave does not accept yet (VOUCHER_TOO_FAR): it is used once the chain is that close, or sign one with a nearer height"
             : "";
-        if (voucherOnly) return (null, "the store holds no voucher for it that can be used now" + tooFar);
+        if (voucherOnly) return (null, "the store holds no voucher for it that can be used now" + tooFar, tooFar);
 
         var walletId = new WalletId(storeId, network.CryptoCode);
         var wallet = _wallets.GetWallet(network);
@@ -121,9 +122,9 @@ public class PayoutBuilder
             var funders = record.Transactions(network.NBitcoinNetwork);
             if (paying is null || funders is null) continue;
             if (PayoutMarks.SoleFundingScript(paying, funders, out _) != destination) continue;
-            return (new Mark(null, coin.OutPoint, funders), tooFar);
+            return (new Mark(null, coin.OutPoint, funders), tooFar, tooFar);
         }
-        return (null, PayoutMarks.WhyNoCoin(small, pruned, unnamed, unseen) + tooFar);
+        return (null, PayoutMarks.WhyNoCoin(small, pruned, unnamed, unseen) + tooFar, tooFar);
     }
 
     /// <summary>After a payment was signed and handed to the node: the records of the received transactions it
