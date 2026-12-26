@@ -147,11 +147,37 @@ public static class PayoutMarks
         try { return Convert.FromHexString(s); } catch (FormatException) { return null; }
     }
 
-    /// <summary>Does this voucher fit this payout: the same script, an amount it covers, a height not yet passed,
-    /// and (when the daemon names its identity key) this enclave.</summary>
+    /// <summary>How far past the enclave's best height a voucher's height may reach (core/src/voucher.rs, MAX_AHEAD):
+    /// one dated further is answered VOUCHER_TOO_FAR until the chain has come that close.</summary>
+    public const uint VoucherMaxAhead = 2_016;
+
+    /// <summary>Does this voucher fit this payout now: the same script, an amount it covers, a height not yet passed
+    /// and not further ahead than the enclave accepts, and (when the daemon names its identity key) this enclave.</summary>
     public static bool VoucherFits(Voucher v, Script script, ulong amountSats, uint bestHeight, byte[]? enclaveId)
         => v.Script == script && amountSats <= v.MaxAmount && v.NotAfter >= bestHeight
+           && (ulong)v.NotAfter <= (ulong)bestHeight + VoucherMaxAhead
            && (enclaveId is null || v.EnclaveId.AsSpan().SequenceEqual(enclaveId));
+
+    /// <summary>Of the stored vouchers (hex) the one this payout should use, or null: among those that fit, the one
+    /// with the smallest amount bound, then the earliest height — so a small payout does not use up the voucher a
+    /// larger payout to the same address needs, and a voucher dated too far ahead does not stand in the way of one
+    /// that can be used now (#108, points 7 and 8).</summary>
+    public static string? PickVoucher(IEnumerable<string> stored, Script script, ulong amountSats, uint bestHeight)
+    {
+        string? best = null;
+        Voucher? bestV = null;
+        foreach (var hex in stored)
+        {
+            if (Hex(hex) is not { } bytes || DecodeVoucher(bytes) is not { } v || !VoucherFits(v, script, amountSats, bestHeight, null))
+                continue;
+            if (bestV is null || v.MaxAmount < bestV.MaxAmount || (v.MaxAmount == bestV.MaxAmount && v.NotAfter < bestV.NotAfter))
+            {
+                best = hex;
+                bestV = v;
+            }
+        }
+        return best;
+    }
 
     /// <summary>Why no coin of the wallet's can go back to this address, the most telling cause first.</summary>
     public static string WhyNoCoin(int small, int pruned, int unnamed, int unseen)

@@ -152,7 +152,15 @@ public class PayoutMarksTests
         var v = PayoutMarks.DecodeVoucher(VoucherBytes(script, 100_000, 340_000))!;
         var id = Enumerable.Repeat((byte)0xE1, 32).ToArray();
         Assert.True(PayoutMarks.VoucherFits(v, script, 100_000, 340_000, id));
-        Assert.True(PayoutMarks.VoucherFits(v, script, 1, 1, null));
+        Assert.True(PayoutMarks.VoucherFits(v, script, 1, 340_000 - PayoutMarks.VoucherMaxAhead, null));
+        // dated further ahead than the enclave accepts (VOUCHER_TOO_FAR): not yet
+        Assert.False(PayoutMarks.VoucherFits(v, script, 1, 340_000 - PayoutMarks.VoucherMaxAhead - 1, null));
+        Assert.False(PayoutMarks.VoucherFits(v, script, 1, 1, null));
+        Assert.Equal(2_016u, PayoutMarks.VoucherMaxAhead);
+        // a height at the top of the range does not wrap
+        var top = PayoutMarks.DecodeVoucher(VoucherBytes(script, 100_000, uint.MaxValue))!;
+        Assert.True(PayoutMarks.VoucherFits(top, script, 1, uint.MaxValue, null));
+        Assert.False(PayoutMarks.VoucherFits(top, script, 1, 340_000, null));
         Assert.False(PayoutMarks.VoucherFits(v, P2wpkh(2), 100_000, 340_000, id));
         Assert.False(PayoutMarks.VoucherFits(v, script, 100_001, 340_000, id));
         Assert.False(PayoutMarks.VoucherFits(v, script, 100_000, 340_001, id));
@@ -294,6 +302,33 @@ public class PayoutMarksTests
         Assert.Equal(PayoutMarks.Step.OneByOne, PayoutMarks.AfterRefusal(new[] { "DEST_UNKNOWN", "FEE_ABS" }, 4));
         Assert.Equal(PayoutMarks.Step.OneByOne, PayoutMarks.AfterRefusal(new[] { "DEST_UNKNOWN", "FEE_RATE" }, 1));
         Assert.Contains(PayoutMarks.FeeAbs, PayoutMarks.TransientReasons);
+    }
+
+    // #108, points 7 and 8: the closest voucher that fits, and one dated too far ahead does not stand in the way
+    [Fact]
+    public void The_voucher_picked_is_the_closest_that_fits_now()
+    {
+        var script = P2wpkh(1);
+        string H(ulong max, uint notAfter, Script? sc = null) => Convert.ToHexString(VoucherBytes(sc ?? script, max, notAfter)).ToLowerInvariant();
+        var large = H(500_000, 340_100);
+        var small = H(50_000, 340_100);
+        var smallLater = H(50_000, 340_200);
+        var tooFar = H(40_000, 340_000 + 5_000);
+        var passed = H(40_000, 339_999);
+        var other = H(40_000, 340_100, P2wpkh(2));
+        // the small payout takes the small voucher whatever the order, and leaves the large one
+        Assert.Equal(small, PayoutMarks.PickVoucher(new[] { large, small }, script, 30_000, 340_000));
+        Assert.Equal(small, PayoutMarks.PickVoucher(new[] { small, large }, script, 30_000, 340_000));
+        // the large payout can only take the large one
+        Assert.Equal(large, PayoutMarks.PickVoucher(new[] { small, large }, script, 60_000, 340_000));
+        // equal bounds: the one that expires first
+        Assert.Equal(small, PayoutMarks.PickVoucher(new[] { smallLater, small }, script, 30_000, 340_000));
+        // too far ahead, passed, another address, and text that is not a voucher are passed over
+        Assert.Equal(large, PayoutMarks.PickVoucher(new[] { tooFar, passed, other, "zz", "", large }, script, 30_000, 340_000));
+        Assert.Null(PayoutMarks.PickVoucher(new[] { tooFar, passed, other }, script, 30_000, 340_000));
+        Assert.Null(PayoutMarks.PickVoucher(Array.Empty<string>(), script, 30_000, 340_000));
+        // the one dated too far is picked once the chain has come within reach
+        Assert.Equal(tooFar, PayoutMarks.PickVoucher(new[] { tooFar, large }, script, 30_000, 340_000 + 5_000 - PayoutMarks.VoucherMaxAhead));
     }
 
     [Fact]

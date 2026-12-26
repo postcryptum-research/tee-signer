@@ -100,6 +100,18 @@ PSBT that carries one.
   `CAP_VOUCHER_WINDOW`, `VOUCHER_LIST_FULL` and `VOUCHER_TOO_FAR` are retried; the two window answers are also what a
   class that is off gives (for a voucher, alone), so their log line says both readings. Any other refusal of a payout
   that carries a voucher is counted like a refusal that cannot clear.
+- **Change addresses.** A PSBT is built without reserving its change address (`ReserveChangeAddress = false`): a
+  reservation in NBXplorer is for good, and the enclave signs a change index only within `ownIndexGap` of the highest
+  one it has signed, so refused builds must take nothing. The address is marked used once the enclave has signed
+  (`PayoutBuilder.ReserveChange`), and by NBXplorer itself when it sees the transaction. A wallet whose next unused
+  change address already lies beyond the gap (reservations taken by an earlier version of the plugin) needs NBXplorer's
+  `addresses/cancelreservation` once for those key paths; the fix does not give them back.
+- **Vouchers.** Of the store's vouchers that fit a payout the one with the smallest amount bound is used, then the
+  earliest height; one dated more than 2,016 blocks ahead of the signer's best height does not fit until the chain
+  is that close. A payout is asked plainly before a voucher is looked for, so a voucher is never sent with a payment
+  to a listed address (the enclave would not use it up, and the plugin would drop it). The Send page sends a typed
+  voucher only after the enclave has answered `DEST_UNKNOWN`, never uses a stored one, and hands a signed transaction
+  the node did not take to the delayed broadcaster, with its id and raw bytes on the page.
 - **After the enclave has signed** nothing leaves `Process` as an exception: BTCPay saves the payouts only when
   `Process` returns, so a throw would lose the record of a payout already signed and it would be signed again. A
   later payout's failed lookup, build or signing call ends the one-by-one pass; a broadcast that fails or is refused

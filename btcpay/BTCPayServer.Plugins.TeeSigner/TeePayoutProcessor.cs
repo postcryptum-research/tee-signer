@@ -205,30 +205,46 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
             var id = d.payout.Id;
             var known = _waiting.ContainsKey(id);
             if (!askAll && !known) continue;
-            PayoutBuilder.Mark? mark;
-            string why;
-            Outcome single;
+            PayoutBuilder.Mark? mark = null;
+            var why = "";
+            var single = Outcome.NeedsVoucher;
+            var attempted = false;
             // #108, point 1: BTCPay saves the payouts only after Process has returned, and an exception thrown here
             // loses what this run has already recorded — a payout signed and sent a moment ago would be taken again
             // and paid twice. So nothing a later payout's lookup, build or signing call throws leaves this method:
             // it ends the pass, and the run returns with what was signed in it.
             try
             {
-                (mark, why) = await _builder.FindMark(PayoutProcessorSettings.StoreId, config, Network, d.dest.Destination.ScriptPubKey,
-                    d.dest.Amount, status.BestHeight, settings.MinConfirmations, known && _waiting[id], CancellationToken);
-                // not sent: the enclave has answered for it already (this run's batch of one, or an earlier run)
-                if (mark is null && (known || (batch.Count == 1 && batch[0].payout.Id == id)))
-                    single = Outcome.NeedsVoucher;
-                else if (sent >= MaxSingles)
-                    continue;
-                else
+                var one = new List<(PayoutData payout, CreatePSBTDestination dest)> { d };
+                // the enclave has answered DEST_UNKNOWN for this payout itself already (this run's batch of one, or
+                // an earlier run); any other is asked plainly first — the batch's DEST_UNKNOWN may be another
+                // payout's, and a voucher sent with a payment to a listed address is not used up by the enclave
+                // while the plugin would drop it from the store (#108, point 11)
+                var asked = known || (batch.Count == 1 && batch[0].payout.Id == id);
+                if (!asked)
                 {
+                    if (sent >= MaxSingles) continue;
                     sent = checked(sent + 1);
-                    var one = new List<(PayoutData payout, CreatePSBTDestination dest)> { d };
-                    single = await Attempt(client, config, settings, feeRate, one, mark);
-                    if (single is Outcome.Signed or Outcome.SignedUnsent) { _lastTried.Remove(id); _waiting.Remove(id); }
-                    else _lastTried[id] = _run;
+                    attempted = true;
+                    single = await Attempt(client, config, settings, feeRate, one, null);
                 }
+                if (single == Outcome.NeedsVoucher)
+                {
+                    (mark, why) = await _builder.FindMark(PayoutProcessorSettings.StoreId, config, Network, d.dest.Destination.ScriptPubKey,
+                        d.dest.Amount, status.BestHeight, settings.MinConfirmations, known && _waiting[id], CancellationToken);
+                    if (mark is not null)
+                    {
+                        if (!attempted)
+                        {
+                            if (sent >= MaxSingles) continue;
+                            sent = checked(sent + 1);
+                            attempted = true;
+                        }
+                        single = await Attempt(client, config, settings, feeRate, one, mark);
+                    }
+                }
+                if (single is Outcome.Signed or Outcome.SignedUnsent) { _lastTried.Remove(id); _waiting.Remove(id); }
+                else if (attempted) _lastTried[id] = _run;
             }
             catch (Exception e) when (e is not OperationCanceledException || !CancellationToken.IsCancellationRequested)
             {
@@ -390,6 +406,7 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
                 Candidates = new HashSet<uint256> { txHash }
             });
         }
+        await _builder.ReserveChange(config, Network, tx);
         // #108, point 1: the payouts above are InProgress under this transaction in memory only; BTCPay saves them
         // when Process returns. So from here nothing may throw out of this method: a failed call to NBXplorer or
         // the database is logged, the transaction is handed to the delayed broadcaster, and the answer is "signed".

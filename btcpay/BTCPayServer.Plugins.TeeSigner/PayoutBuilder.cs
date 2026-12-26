@@ -36,13 +36,11 @@ public class PayoutBuilder
     /// <summary>A voucher the store holds that fits, else (unless only a voucher is wanted) a coin the destination
     /// itself paid. Null with the reason a person can act on when there is neither.</summary>
     public async Task<(Mark? mark, string why)> FindMark(string storeId, DerivationSchemeSettings config, BTCPayNetwork network,
-        Script destination, Money amount, uint bestHeight, int minConfirmations, bool voucherOnly, CancellationToken ct)
+        Script destination, Money amount, uint bestHeight, int minConfirmations, bool voucherOnly, CancellationToken ct, bool returnOnly = false)
     {
         var sats = (ulong)amount.Satoshi;
-        foreach (var hex in await _vouchers.Get(storeId))
-            if (PayoutMarks.Hex(hex) is { } bytes && PayoutMarks.DecodeVoucher(bytes) is { } v
-                && PayoutMarks.VoucherFits(v, destination, sats, bestHeight, null))
-                return (new Mark(hex, null, null), "");
+        if (!returnOnly && PayoutMarks.PickVoucher(await _vouchers.Get(storeId), destination, sats, bestHeight) is { } picked)
+            return (new Mark(picked, null, null), "");
         if (voucherOnly) return (null, "the store holds no voucher for it");
 
         var walletId = new WalletId(storeId, network.CryptoCode);
@@ -102,6 +100,23 @@ public class PayoutBuilder
         catch (Exception) { /* a record left behind costs space, nothing else */ }
     }
 
+    /// <summary>Marks the change address of a transaction the enclave has just signed as used in NBXplorer, so that
+    /// the next build takes the next one though this transaction is not yet seen by NBXplorer. Only when the
+    /// wallet's next unused change address is the one this transaction pays; a failure costs nothing but the reuse
+    /// of one change address, so nothing is thrown.</summary>
+    public async Task ReserveChange(DerivationSchemeSettings config, BTCPayNetwork network, Transaction tx)
+    {
+        try
+        {
+            var explorer = _explorers.GetExplorerClient(network.CryptoCode);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var next = await explorer.GetUnusedAsync(config.AccountDerivation, NBXplorer.DerivationStrategy.DerivationFeature.Change, 0, false, cts.Token);
+            if (next is null || !tx.Outputs.Any(o => o.ScriptPubKey == next.ScriptPubKey)) return;
+            await explorer.GetUnusedAsync(config.AccountDerivation, NBXplorer.DerivationStrategy.DerivationFeature.Change, 0, true, cts.Token);
+        }
+        catch (Exception) { /* see the summary */ }
+    }
+
     /// <summary>The PSBT of a payment to these destinations. With a return mark the coin is spent in it (and one
     /// more coin of the wallet's pays the fee when the coin alone does not cover amount and fee); the mark goes on
     /// the first destination, which is then the only one.</summary>
@@ -113,7 +128,10 @@ public class PayoutBuilder
         {
             Destinations = destinations,
             FeePreference = new FeePreference { ExplicitFeeRate = feeRate },
-            ReserveChangeAddress = true,
+            // #108, point 3: not reserved here. A reservation is for good, and the enclave signs a change index only
+            // within ownIndexGap of the highest one it has signed: a hundred refused builds would put every later
+            // payout beyond the gap. The address is reserved by ReserveChange once the enclave has signed.
+            ReserveChangeAddress = false,
             RBF = true,
             MinConfirmations = minConfirmations,
             AlwaysIncludeNonWitnessUTXO = true,            // I2: the enclave needs the full previous transaction

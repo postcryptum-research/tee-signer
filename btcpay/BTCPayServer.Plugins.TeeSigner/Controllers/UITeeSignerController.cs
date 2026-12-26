@@ -36,12 +36,14 @@ public class UITeeSignerController : Controller
     private readonly TeePayoutProcessorFactory _factory;
     private readonly PayoutBuilder _builder;
     private readonly VoucherStore _vouchers;
+    private readonly DelayedTransactionBroadcaster _broadcaster;
 
     public UITeeSignerController(StoreRepository stores, TeeSignerSettingsStore settings, TeeSignerClientFactory clients,
         PaymentMethodHandlerDictionary handlers, PayoutMethodHandlerDictionary payoutHandlers, ExplorerClientProvider explorers,
         BTCPayNetworkProvider networks, PayoutProcessorService processors, EventAggregator events, TeePayoutProcessorFactory factory,
-        PayoutBuilder builder, VoucherStore vouchers)
+        PayoutBuilder builder, VoucherStore vouchers, DelayedTransactionBroadcaster broadcaster)
     {
+        _broadcaster = broadcaster;
         _builder = builder;
         _vouchers = vouchers;
         _stores = stores;
@@ -267,6 +269,7 @@ public class UITeeSignerController : Controller
         // REQ-r20: a voucher typed here rides with the payment; without one the payment is asked plainly, and if
         // the enclave answers that the address is not on the mandate's list, a coin that this address itself paid
         // is looked for and returned to it. A refusal costs nothing, so asking twice is free.
+        PayoutBuilder.Mark? typed = null;
         PayoutBuilder.Mark? mark = null;
         if (!string.IsNullOrWhiteSpace(vm.Voucher))
         {
@@ -274,7 +277,7 @@ public class UITeeSignerController : Controller
             if (PayoutMarks.DecodeVoucher(bytes) is not { } v) { vm.Error = "the voucher is not the hex `owner-cli voucher` prints"; return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm); }
             if (v.Script != dest.ScriptPubKey) { vm.Error = "the voucher is for another address than the destination"; return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm); }
             if ((ulong)amount.Satoshi > v.MaxAmount) { vm.Error = $"the amount is above the voucher's {v.MaxAmount} sat"; return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm); }
-            mark = new PayoutBuilder.Mark(Convert.ToHexString(bytes!).ToLowerInvariant(), null, null);
+            typed = new PayoutBuilder.Mark(Convert.ToHexString(bytes!).ToLowerInvariant(), null, null);
         }
         TeeSignerClient.SignResult result;
         PSBT psbt;
@@ -284,9 +287,14 @@ public class UITeeSignerController : Controller
             catch (NBXplorerException e) { vm.Error = $"CreatePSBT: {e.Error?.Message}"; return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm); }
             try { result = await client.Sign(psbt.ToBase64(), ct); }
             catch (Exception e) { vm.Error = $"signerd: {e.Message}"; return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm); }
-            if (result.Refused is null || attempt > 0 || mark is not null || PayoutMarks.Classify(result.Refused.Reasons) != PayoutMarks.Refusal.NeedsVoucher)
+            if (result.Refused is null || attempt > 0 || PayoutMarks.Classify(result.Refused.Reasons) != PayoutMarks.Refusal.NeedsVoucher)
                 break;
-            var (found, why) = await _builder.FindMark(storeId, scheme, network, dest.ScriptPubKey, amount, status.BestHeight, settings.MinConfirmations, false, ct);
+            // The address is not on the mandate's list. The voucher typed on the page rides now — not before: sent
+            // with a payment to a listed address it is not used up by the enclave (#108, point 11). Without one,
+            // only a return is looked for: the page says so, and a voucher the store holds is left for the payout
+            // it was added for (#108, point 9).
+            if (typed is not null) { mark = typed; continue; }
+            var (found, why) = await _builder.FindMark(storeId, scheme, network, dest.ScriptPubKey, amount, status.BestHeight, settings.MinConfirmations, false, ct, returnOnly: true);
             if (found is null)
             {
                 vm.Error = $"refused by the enclave: the address is not on the mandate's list and {why}. It needs the owner's voucher (owner-cli voucher), pasted below.";
@@ -301,19 +309,53 @@ public class UITeeSignerController : Controller
             vm.Reasons = result.Refused.Reasons;
             return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm);
         }
-        // a voucher the store also holds has just been used up
-        if (mark is { IsVoucher: true }) await _vouchers.Remove(storeId, mark.VoucherHex!);
+        // From here the enclave HAS signed: the window is charged and a voucher is used. Nothing below may lose
+        // the transaction (#108, point 10): what cannot be broadcast now is handed to BTCPay's delayed broadcaster
+        // and shown on the page with its id.
         vm.Rode = mark?.ToString();
-        var signed = PSBT.Parse(result.Ok!.Psbt, network.NBitcoinNetwork);
-        if (!signed.TryFinalize(out var errors)) { vm.Error = "finalize: " + string.Join(";", errors.Select(e => e.ToString())); return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm); }
-        var tx = signed.ExtractTransaction();
-        var br = await explorer.BroadcastAsync(tx, ct);
-        if (!br.Success) { vm.Error = $"broadcast refused by the node: {br.RPCMessage}"; return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm); }
-        await _builder.ForgetSpent(storeId, scheme, network, tx);
-        vm.Txid = tx.GetHash().ToString();
-        vm.Seq = result.Ok.Seq;
+        vm.Seq = result.Ok!.Seq;
         vm.ReceiptHex = result.Ok.ReceiptHex;
         vm.SessionId = result.Ok.SessionId;
+        // a voucher the store also holds has just been used up
+        if (mark is { IsVoucher: true })
+        {
+            try { await _vouchers.Remove(storeId, mark.VoucherHex!); } catch (Exception) { /* the next try with it is answered VOUCHER_USED */ }
+        }
+        Transaction tx;
+        try
+        {
+            var signed = PSBT.Parse(result.Ok.Psbt, network.NBitcoinNetwork);
+            if (!signed.TryFinalize(out var errors))
+            {
+                vm.Error = $"the enclave signed (seq {result.Ok.Seq}) but the result does not finalize: " + string.Join(";", errors.Select(e => e.ToString())) + $". The window is charged; the signed PSBT is: {result.Ok.Psbt}";
+                return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm);
+            }
+            tx = signed.ExtractTransaction();
+        }
+        catch (Exception e)
+        {
+            vm.Error = $"the enclave signed (seq {result.Ok.Seq}) but what the daemon returned is unusable: {e.Message}. The window is charged; check the daemon.";
+            return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm);
+        }
+        vm.Txid = tx.GetHash().ToString();
+        await _builder.ReserveChange(scheme, network, tx);
+        string? unsent = null;
+        try
+        {
+            var br = await explorer.BroadcastAsync(tx, ct);
+            if (!br.Success) unsent = $"broadcast refused by the node: {br.RPCMessage}";
+        }
+        catch (Exception e) { unsent = $"the broadcast did not complete: {e.Message}"; }
+        if (unsent is not null)
+        {
+            var scheduled = true;
+            try { await _broadcaster.Schedule(DateTimeOffset.UtcNow, tx, network); } catch (Exception) { scheduled = false; }
+            vm.Error = $"signed in the enclave (seq {result.Ok.Seq}), not yet with the node: {unsent}. Transaction {vm.Txid} "
+                + (scheduled ? "is scheduled for rebroadcast" : "could NOT be scheduled for rebroadcast")
+                + $"; do not send this payment again. Raw transaction: {tx.ToHex()}";
+            return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm);
+        }
+        try { await _builder.ForgetSpent(storeId, scheme, network, tx); } catch (Exception) { /* a record left behind costs space */ }
         vm.Result = "signed in the enclave and broadcast";
         return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm);
     }
