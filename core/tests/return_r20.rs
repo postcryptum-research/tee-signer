@@ -468,6 +468,120 @@ fn the_caps_of_the_class_and_the_class_switched_off() {
     assert_eq!(verdict(&off, &w, &psbt).err(), Some(vec!["CAP_RETURN_TX"]));
 }
 
+/// Issue #118: the return counter is a sliding window like every other capped sum. Usage leaves it as the heights
+/// pass (both sides of the expiry edge, as `window_r15.rs` walks it for the older counters: W = 144, buckets of 12),
+/// and a longer window — a tightening, in force at once — carries the usage over instead of handing out a fresh
+/// allowance.
+#[test]
+fn return_usage_leaves_the_window_with_the_heights_and_is_carried_into_a_longer_window() {
+    let (w, cold) = (wallet(0x01), wallet(0x02));
+    let mut s = init_state(v2(&w, &cold, caps()), &keys(), H); // 1,500,000 per window
+    let o = s.window.origin;
+    let h = o + 5 * 12 + 3;
+    set_best(&mut s, h);
+    s.roll_window();
+    let head = s.window.head_slot();
+    s.window.ret[head] = 1_500_000;
+    let (t, gs) = paying_tx(&[(payer(), 700_000)], &[(w.spk(0, 6), 600_000)], 8);
+    let coin = [Coin { t: &t, vout: 0, index: 6, branch: 0, gs: Some(&gs) }];
+    let psbt = refund(&w, &coin, &[ret(payer(), 100_000, 0), change(&w, 500_000 - FEE)]);
+    for (at, what) in
+        [(h, "the same block"), (h + 144 - 1, "W − 1 later"), (o + 18 * 12 - 1, "the last block of bucket 5 + N")]
+    {
+        let mut at_h = s.clone();
+        set_best(&mut at_h, at);
+        assert_eq!(verdict(&at_h, &w, &psbt).err(), Some(vec!["CAP_RETURN_WINDOW"]), "{what} ({at}): must refuse");
+    }
+    let mut later = s.clone();
+    set_best(&mut later, o + 18 * 12);
+    let after = verdict(&later, &w, &psbt).expect("the first block of bucket 5 + N + 1: the usage has left the ring");
+    assert_eq!(after.window.ret_sum(), Some(100_000));
+    // a longer window: every past charge in one bucket, nothing dropped, and the cap still refuses
+    let mut longer = s.clone();
+    longer.mandate.limits.window_blocks = 288;
+    longer.roll_window();
+    assert_eq!((longer.window.bucket, longer.window.ret_sum()), (24, Some(1_500_000)));
+    assert_eq!(verdict(&longer, &w, &psbt).err(), Some(vec!["CAP_RETURN_WINDOW"]));
+}
+
+/// Issue #118: under a version 2 mandate the fee cap of the window and the caps of a trusted entry bind as under
+/// version 1 (the judge has no version branch there; this is the same code reached with the other version).
+#[test]
+fn the_fee_window_and_the_trusted_caps_bind_under_version_2() {
+    let (w, cold) = (wallet(0x01), wallet(0x02));
+    let mut m = v2(&w, &cold, caps());
+    m.limits.max_fee_per_window = Some(10_000);
+    m.destinations.trusted[0].max_per_tx = 300_000;
+    m.destinations.trusted[0].max_per_window = 400_000;
+    assert_eq!(m.validate(), Ok(()));
+    let s = init_state(m, &keys(), H);
+    let (t, gs) = paying_tx(&[(payer(), 700_000)], &[(w.spk(0, 6), 600_000)], 8);
+    let coin = [Coin { t: &t, vout: 0, index: 6, branch: 0, gs: Some(&gs) }];
+    // a trusted entry's caps
+    let listed = |amount: u64| refund(&w, &coin, &[out(cold.spk(0, 3), amount), change(&w, 600_000 - amount - FEE)]);
+    assert_eq!(verdict(&s, &w, &listed(300_001)).err(), Some(vec!["CAP_TRUSTED_TX"]));
+    assert!(verdict(&s, &w, &listed(300_000)).is_ok());
+    let mut used = s.clone();
+    let ring = used.window.ring_len();
+    let head = used.window.head_slot();
+    let mut r = vec![0; ring];
+    r[head] = 200_000;
+    used.window.trusted = vec![("cold".into(), r)];
+    assert_eq!(verdict(&used, &w, &listed(200_001)).err(), Some(vec!["CAP_TRUSTED_WINDOW"]));
+    assert!(verdict(&used, &w, &listed(200_000)).is_ok());
+    // the fee cap of the window, on a return
+    let mut fees = s.clone();
+    fees.window.fees[head] = 10_000 - FEE + 1;
+    let refund_100k = refund(&w, &coin, &[ret(payer(), 100_000, 0), change(&w, 500_000 - FEE)]);
+    assert_eq!(verdict(&fees, &w, &refund_100k).err(), Some(vec!["FEE_WINDOW"]));
+    fees.window.fees[head] = 10_000 - FEE;
+    assert!(verdict(&fees, &w, &refund_100k).is_ok());
+}
+
+/// Issue #118, the last sentence of the threat model's version 2 paragraph in one place: with `return` off and no
+/// voucher, no transaction that pays a script outside the wallet and the mandate's list is signed — plain, marked
+/// as a return, to the payer itself, or for a zero amount.
+#[test]
+fn with_return_off_and_no_voucher_nothing_leaves_to_a_script_the_owner_did_not_list() {
+    let (w, cold) = (wallet(0x01), wallet(0x02));
+    let s = init_state(v2(&w, &cold, ClassCaps { max_per_tx: 0, max_per_window: 0 }), &keys(), H);
+    let (t, gs) = paying_tx(&[(payer(), 700_000)], &[(w.spk(0, 6), 600_000)], 8);
+    let coin = [Coin { t: &t, vout: 0, index: 6, branch: 0, gs: Some(&gs) }];
+    let plain = [Coin { t: &t, vout: 0, index: 6, branch: 0, gs: None }];
+    for (what, psbt, why) in [
+        (
+            "an unknown script, unmarked",
+            refund(&w, &plain, &[out(other_payer(), 100_000), change(&w, 500_000 - FEE)]),
+            vec!["DEST_UNKNOWN"],
+        ),
+        (
+            "the payer's script, unmarked",
+            refund(&w, &plain, &[out(payer(), 100_000), change(&w, 500_000 - FEE)]),
+            vec!["DEST_UNKNOWN"],
+        ),
+        (
+            "the payer's script, as a return",
+            refund(&w, &coin, &[ret(payer(), 100_000, 0), change(&w, 500_000 - FEE)]),
+            vec!["CAP_RETURN_TX", "CAP_RETURN_WINDOW"],
+        ),
+        (
+            "a return of nothing",
+            refund(&w, &coin, &[ret(payer(), 0, 0), change(&w, 600_000 - FEE)]),
+            vec!["CAP_RETURN_TX", "CAP_RETURN_WINDOW"],
+        ),
+        (
+            "another script, as a return",
+            refund(&w, &coin, &[ret(other_payer(), 100_000, 0), change(&w, 500_000 - FEE)]),
+            vec!["RETURN_SCRIPT"],
+        ),
+    ] {
+        assert_eq!(verdict(&s, &w, &psbt).err(), Some(why), "{what}");
+    }
+    // what the same mandate still signs: the wallet's own keys and the listed destination
+    assert!(verdict(&s, &w, &refund(&w, &plain, &[out(cold.spk(0, 3), 100_000), change(&w, 500_000 - FEE)])).is_ok());
+    assert!(verdict(&s, &w, &refund(&w, &plain, &[change(&w, 600_000 - FEE)])).is_ok());
+}
+
 /// The addendum of 2026-12-22: a return pays whoever holds the payer's key, and that can be root (the merchant's old
 /// hot wallet, whose seed is on the server, moving money in). The change branch is where the owner's own money goes:
 /// a coin on it does not go back, whoever paid it. The same coin on the receive branch is the accepting case.

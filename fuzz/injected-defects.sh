@@ -209,6 +209,14 @@ case_ "R15: the ring holds N buckets, not N + 1 (REQ-r14 part C's mistake: 2 x c
   core/src/state.rs 's/\.saturating_add\(1\)\.min\(MAX_BUCKETS\);/.min(MAX_BUCKETS);/' 'unwrap_or(MAX_BUCKETS.saturating_sub(1)).min(MAX_BUCKETS);'
 case_ "R15: the buckets the head passes over are not zeroed (a spend never leaves the window)" \
   core/src/state.rs 's/^            self\.outflow\[slot\] = 0;$/            let _ = slot;/' '            let _ = slot;'
+case_core "R20 (issue #118): the return buckets the head passes over are not zeroed (a return never leaves the window)" \
+  core/src/state.rs 's/^            self\.ret\[slot\] = 0;$/            let _ = slot;/' '            let _ = slot;'
+case_core "R20 (issue #118): the voucher buckets the head passes over are not zeroed (a voucher payment never leaves the window)" \
+  core/src/state.rs 's/^            self\.voucher\[slot\] = 0;$/            let _ = slot;/' '            let _ = slot;'
+case_core "R20 (issue #118): a longer window drops the return usage (a fresh return allowance on a message with no timelock)" \
+  core/src/state.rs 's/^        w\.ret\[0\] = all\(&self\.ret\);$/        w.ret[0] = 0;/' '        w.ret[0] = 0;'
+case_core "R20 (issue #118): a longer window drops the voucher usage (a fresh voucher allowance on a message with no timelock)" \
+  core/src/state.rs 's/^        w\.voucher\[0\] = all\(&self\.voucher\);$/        w.voucher[0] = 0;/' '        w.voucher[0] = 0;'
 case_ "R15: a window-length change does not collapse the ring (old buckets read with the new length)" \
   core/src/state.rs 's/^        if self\.window\.bucket != bucket \|\| self\.window\.ring_len\(\) != ring \{$/        if false \&\& (self.window.bucket != bucket || self.window.ring_len() != ring) {/' 'if false && (self.window.bucket'
 case_ "R15: the judge sums only the head bucket, not the ring (the tumbling burst back)" \
