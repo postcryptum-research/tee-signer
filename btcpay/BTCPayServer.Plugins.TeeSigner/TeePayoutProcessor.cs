@@ -51,6 +51,10 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
     /// eight of them at the head of BTCPay's list would keep every payout behind them from being tried. Forgotten
     /// when the mandate changes or the signer restarts (the address may be listed now, the return class on).</summary>
     private readonly Dictionary<string, bool> _waiting = new();
+    /// <summary>The waiting payouts already told that the store holds a voucher for them dated too far ahead. Said
+    /// again whenever that becomes true for a payout: the usual order is that the payout waits first and the owner
+    /// signs the voucher afterwards, and a voucher passed over in silence looks like a plugin that ignores it.</summary>
+    private readonly HashSet<string> _saidTooFar = new();
     private (string? mandate, string? session) _waitingUnder;
     /// <summary>The run a payout was last sent alone and not signed in: those go last in the next run, so that
     /// payouts refused for a cause that clears by itself (a full window) take turns with the rest.</summary>
@@ -172,6 +176,7 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
         if (_waitingUnder != (status.MandateHash, status.SessionId))
         {
             _waiting.Clear();
+            _saidTooFar.Clear();
             _waitingUnder = (status.MandateHash, status.SessionId);
         }
         // A payout the enclave has already answered for under this mandate and this start of the signer is not
@@ -197,6 +202,7 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
         _run = checked(_run + 1);
         var live = destinations.Select(d => d.payout.Id).ToHashSet();
         foreach (var gone in _waiting.Keys.Where(k => !live.Contains(k)).ToList()) _waiting.Remove(gone);
+        _saidTooFar.RemoveWhere(k => !live.Contains(k));
         foreach (var gone in _lastTried.Keys.Where(k => !live.Contains(k)).ToList()) _lastTried.Remove(gone);
         var sent = 0;
         var waiting = 0;
@@ -243,7 +249,7 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
                         single = await Attempt(client, config, settings, feeRate, one, mark);
                     }
                 }
-                if (single is Outcome.Signed or Outcome.SignedUnsent) { _lastTried.Remove(id); _waiting.Remove(id); }
+                if (single is Outcome.Signed or Outcome.SignedUnsent) { _lastTried.Remove(id); _waiting.Remove(id); _saidTooFar.Remove(id); }
                 else if (attempted) _lastTried[id] = _run;
             }
             // every exception, a cancellation too: the processor is stopped whenever its settings are saved or it is
@@ -262,11 +268,21 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
             waiting = checked(waiting + 1);
             var refusedReturn = mark is { IsVoucher: false };
             // a payout that waited for a coin and whose return was then refused is from now looked up for a voucher only
-            if (known) { if (refusedReturn) _waiting[id] = true; continue; }
+            var tooFar = why.Contains("VOUCHER_TOO_FAR", StringComparison.Ordinal);
+            var sayTooFar = tooFar && _saidTooFar.Add(id);
+            if (!tooFar) _saidTooFar.Remove(id);
+            if (known)
+            {
+                if (refusedReturn) _waiting[id] = true;
+                // a voucher added after the payout began to wait, and passed over for its height: said when it appears
+                if (sayTooFar)
+                    _log.LogWarning("tee-signer: payout {Payout} still waits{Why}; nothing was signed", id, why[why.IndexOf("; the store holds a voucher", StringComparison.Ordinal)..]);
+                continue;
+            }
             // said once per payout, mandate and start of the signer; afterwards the one line below
             _waiting[id] = refusedReturn;
             if (refusedReturn)
-                _log.LogWarning("tee-signer: payout {Payout} goes to the address that paid, but the return of its coin was refused or does not fit (the line above): it waits for the owner's voucher (owner-cli voucher, then add it on the plugin's page); nothing was signed and nothing is counted against it", id);
+                _log.LogWarning("tee-signer: payout {Payout} goes to the address that paid, but the return of its coin was refused or does not fit (the line above){Why}: it waits for the owner's voucher (owner-cli voucher, then add it on the plugin's page); nothing was signed and nothing is counted against it", id, why);
             else
                 _log.LogWarning("tee-signer: payout {Payout} goes to an address that is not on the mandate's list and {Why}: it waits for the owner's voucher (owner-cli voucher, then add it on the plugin's page); nothing was signed", id, why);
         }
@@ -297,7 +313,16 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
             // waited forever. They are not added to the payout's error count either (#108, point 13): that is
             // the count a refusal switches the processor off at, and ten minutes of an empty wallet would
             // leave one refusal enough.
-            _log.LogWarning("tee-signer: CreatePSBT failed: {Err} (will retry)", e.Error?.Message);
+            // #108: a build that is short because coins are held says which signed transactions hold them — the
+            // line that reported the refused broadcast may be hours back
+            var held = _builder.HeldTransactions;
+            _log.LogWarning("tee-signer: CreatePSBT failed: {Err} (will retry){Held}", e.Error?.Message,
+                held.Count == 0 ? "" : $"; the coins of {held.Count} signed transaction(s) the node has not taken are left out of this build: {SignerdChecks.Clip(string.Join(" ", held), 700)}. They come back when the node has the transaction (send the raw bytes of the earlier log line), or at a restart of BTCPay — the step for a transaction that can no longer be valid");
+            return Outcome.Retry;
+        }
+        catch (PayoutBuilder.HeldCoinException e)
+        {
+            _log.LogWarning("tee-signer: {Err} (will retry)", e.Message);
             return Outcome.Retry;
         }
 
@@ -308,7 +333,10 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
             _log.LogWarning("tee-signer: the PSBT of the {Mark} is {Size} bytes, above the {Max} the enclave reads; not sent", mark, size, PayoutMarks.MaxPsbtBytes);
             return Outcome.NeedsVoucher;
         }
-        var result = await client.Sign(psbt.ToBase64(), CancellationToken);
+        // Not the processor's token: a stop that landed on this call (the settings saved) would drop the request
+        // while the enclave may finish the signature — a lost answer brought on by a click. The client's own
+        // timeout (60 s) bounds it, and the stop waits for the loop.
+        var result = await client.Sign(psbt.ToBase64(), CancellationToken.None);
         if (result.Refused is not null)
         {
             var reasons = result.Refused.Reasons;

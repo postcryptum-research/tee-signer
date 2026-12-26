@@ -282,14 +282,20 @@ public static class PayoutMarks
     /// <summary>The fee of the whole transaction is above the mandate's maxFeeAbs.</summary>
     public const string FeeAbs = "FEE_ABS";
 
-    /// <summary>Which kept funding records (named by txid) to drop: those of transactions none of whose outputs is
-    /// a coin of the wallet's now, the one just kept excepted, and any whose name is not a txid. A payment that was
-    /// replaced never becomes a coin, and its record — up to 200,000 bytes of transactions — would otherwise stay
-    /// for good; a payer can make many by replacing one payment again and again (#108, point 15). These are the
-    /// candidates only: FundingCapture.Sweep removes one when NBXplorer knows its transaction for this wallet, so
-    /// that a coin list that is short (NBXplorer rebuilt, the wallet not yet rescanned) removes nothing.</summary>
-    public static List<string> StaleFunding(IEnumerable<string> kept, IReadOnlySet<uint256> coinTxids, uint256 justKept)
-        => kept.Where(id => !uint256.TryParse(id, out var t) || (t != justKept && !coinTxids.Contains(t))).ToList();
+    /// <summary>Which kept funding records (named by txid) to drop: those of transactions NBXplorer knows for this
+    /// wallet (<paramref name="known"/>) none of whose outputs is a coin of the wallet's now, the one just kept
+    /// excepted, and any whose name is not a txid. A payment that was replaced never becomes a coin, and its record —
+    /// up to 200,000 bytes of transactions — would otherwise stay for good; a payer can make many by replacing one
+    /// payment again and again (#108, point 15). A transaction that is not among the known keeps its record: a coin
+    /// list that is short (NBXplorer rebuilt, the wallet not yet rescanned) then removes nothing, and a record
+    /// cannot be made again once its payment has confirmed.</summary>
+    public static List<string> StaleFunding(IEnumerable<string> kept, IReadOnlySet<uint256> coinTxids, uint256 justKept, IReadOnlySet<uint256> known)
+        => kept.Where(id => !uint256.TryParse(id, out var t) || (t != justKept && !coinTxids.Contains(t) && known.Contains(t))).ToList();
+
+    /// <summary>The kept records NBXplorer has to be asked about before StaleFunding can decide: txids that are
+    /// neither the one just kept nor a coin's.</summary>
+    public static List<uint256> StaleCandidates(IEnumerable<string> kept, IReadOnlySet<uint256> coinTxids, uint256 justKept)
+        => kept.Select(id => uint256.TryParse(id, out var t) ? t : null).Where(t => t is not null && t != justKept && !coinTxids.Contains(t)).Select(t => t!).ToList();
 
     /// <summary>The size of the batch asked after one of <paramref name="payouts"/> was halved: never zero for two or more.</summary>
     public static int Halved(int payouts) => payouts / 2; // SafeMath is the Rust crates' rule; an int halved cannot overflow

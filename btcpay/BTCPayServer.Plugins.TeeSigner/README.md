@@ -111,7 +111,8 @@ PSBT that carries one.
   wallet's records are gone through once: a record is removed when NBXplorer knows its transaction for this wallet
   and none of its outputs is a coin of the wallet's (a payment that was replaced, a coin spent outside the plugin).
   A transaction NBXplorer does not know for the wallet keeps its record, so a rebuilt NBXplorer or a wiped wallet
-  removes nothing. No gate reaches this (it needs 32 records); it rests on the unit test of the pure part.
+  removes nothing. No gate reaches this (it needs 32 records); the whole rule is one pure function
+  (`PayoutMarks.StaleFunding`) under a unit test, and the code around it only asks NBXplorer which transactions it knows.
 - **Change addresses.** A PSBT is built without reserving its change address (`ReserveChangeAddress = false`): a
   reservation in NBXplorer is for good, and the enclave signs a change index only within `ownIndexGap` of the highest
   one it has signed, so refused builds must take nothing. The address is marked used once the enclave has signed
@@ -120,7 +121,8 @@ PSBT that carries one.
   `addresses/cancelreservation` once for those key paths; the fix does not give them back.
 - **Vouchers.** Of the store's vouchers that fit a payout the one with the smallest amount bound is used, then the
   earliest height; one dated more than 2,016 blocks ahead of the signer's best height does not fit until the chain
-  is that close, and the reason logged for the waiting payout names it. A payout is asked plainly before a voucher is looked for, so a voucher is never sent with a payment
+  is that close. The log names it for the payout it would pay: in the payout's first line, or — when the voucher is
+  added after the payout began to wait — once, in a line of its own. A payout is asked plainly before a voucher is looked for, so a voucher is never sent with a payment
   to a listed address (the enclave would not use it up, and the plugin would drop it). The Send page sends a typed
   voucher only after the enclave has answered `DEST_UNKNOWN`, never uses a stored one, and hands a signed transaction
   the node did not take to the delayed broadcaster (one more try), with its id and raw bytes on the page.
@@ -128,7 +130,10 @@ PSBT that carries one.
   `Process` returns, so a throw would lose the record of a payout already signed and it would be signed again. A
   later payout's failed lookup, build or signing call ends the one-by-one pass; a broadcast that fails or is refused
   hands the transaction to the delayed broadcaster and ends the pass too, since NBXplorer still shows its coins as
-  unspent; those coins are left out of later builds until NBXplorer knows the transaction. A processor stopped in
+  unspent; those coins are left out of later builds until NBXplorer knows the transaction. A transaction the node
+  will never take (an input gone, a fee its policy refuses) is never known, so its coins stay out until BTCPay is
+  restarted; while a build fails for lack of coins the log names the held transactions. The signing call does not
+  take the processor's stop: a stop waits for the enclave's answer (60 seconds at most). A processor stopped in
   the middle of a pass (its settings saved, switched on again) ends the pass the same way and the payouts signed
   before are saved. What this does not cover: a signing call whose answer is lost on the way back (the enclave has
   signed and charged the window, the plugin does not know it); BTCPay killed between a signature and its save of

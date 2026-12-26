@@ -343,13 +343,18 @@ public class PayoutMarksTests
     {
         uint256 T(byte b) => new(Enumerable.Repeat(b, 32).ToArray());
         var coins = new HashSet<uint256> { T(1), T(2) };
-        var kept = new[] { T(1).ToString(), T(2).ToString(), T(3).ToString(), T(4).ToString(), "not-a-txid" };
-        // 3 was replaced, 4 has just been kept and is not yet among the coins, 1 and 2 are coins
-        Assert.Equal(new[] { T(3).ToString(), "not-a-txid" }, PayoutMarks.StaleFunding(kept, coins, T(4)));
-        Assert.Empty(PayoutMarks.StaleFunding(new[] { T(1).ToString() }, coins, T(9)));
-        Assert.Empty(PayoutMarks.StaleFunding(Array.Empty<string>(), coins, T(9)));
+        // 3 was replaced, 4 has just been kept and is not yet among the coins, 1 and 2 are coins; 5 is no coin and
+        // NBXplorer does not know it for this wallet (rebuilt, wiped): its record stays
+        var all = new[] { T(1).ToString(), T(2).ToString(), T(3).ToString(), T(4).ToString(), "not-a-txid", T(5).ToString() };
+        var known = new HashSet<uint256> { T(1), T(2), T(3), T(4) };
+        Assert.Equal(new[] { T(3), T(5) }, PayoutMarks.StaleCandidates(all, coins, T(4)));
+        Assert.Equal(new[] { T(3).ToString(), "not-a-txid" }, PayoutMarks.StaleFunding(all, coins, T(4), known));
+        // nothing known (NBXplorer's database rebuilt): nothing but the malformed name goes, whatever the coin list says
+        Assert.Equal(new[] { "not-a-txid" }, PayoutMarks.StaleFunding(all, new HashSet<uint256>(), T(4), new HashSet<uint256>()));
+        Assert.Empty(PayoutMarks.StaleFunding(new[] { T(1).ToString() }, coins, T(9), known));
+        Assert.Empty(PayoutMarks.StaleFunding(Array.Empty<string>(), coins, T(9), known));
         // a wallet with no coin left keeps only the record just made
-        Assert.Equal(new[] { T(1).ToString() }, PayoutMarks.StaleFunding(new[] { T(1).ToString(), T(4).ToString() }, new HashSet<uint256>(), T(4)));
+        Assert.Equal(new[] { T(1).ToString() }, PayoutMarks.StaleFunding(new[] { T(1).ToString(), T(4).ToString() }, new HashSet<uint256>(), T(4), known));
     }
 
     [Fact]

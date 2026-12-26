@@ -285,6 +285,7 @@ public class UITeeSignerController : Controller
         {
             try { psbt = await _builder.Build(scheme, network, destinations, feeRate, settings.MinConfirmations, mark, ct); }
             catch (NBXplorerException e) { vm.Error = $"CreatePSBT: {e.Error?.Message}"; return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm); }
+            catch (PayoutBuilder.HeldCoinException e) { vm.Error = e.Message; return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm); }
             try { result = await client.Sign(psbt.ToBase64(), ct); }
             catch (Exception e) { vm.Error = $"signerd: {e.Message}"; return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm); }
             if (result.Refused is null || attempt > 0 || PayoutMarks.Classify(result.Refused.Reasons) != PayoutMarks.Refusal.NeedsVoucher)

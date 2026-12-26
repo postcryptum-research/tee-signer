@@ -85,3 +85,8 @@ CI's measurement job on `6d4c158505b0dbe3634a28b81e2ea499abf06473` (run 51978101
 
 which is the value the IMPL-PASS of R20 names. The first of the auditor's three branches applies. The commits after
 `6d4c158` on this branch add only this file.
+
+Added after the merge of pull request #120, at the co-author's request, so that a reader can search for it: the
+measurement the addendum says must never be deployed, in full, is
+`d76417bb91f6a42665037a7e44210e67f2b834e3690ed8a9a41b868531f3e79a`. It existed only on intermediate heads of that pull
+request and is not the measurement of any commit on `main`.

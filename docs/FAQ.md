@@ -477,8 +477,14 @@ and the coins it spends are left out of later payouts. **Your step if the node s
 it:** the plugin's log line ("broadcast refused by the node" or "the broadcast … did not complete")
 ends with the raw transaction; send those bytes yourself — on the node `bitcoin-cli sendrawtransaction
 <hex>`, or the broadcast page of a block explorer of that network. Do not cancel the payout and create
-it again unless the transaction can no longer be valid: that costs a second signature and a second
-charge of the window.
+it again unless the transaction can no longer be valid. The coins of the unsent transaction are kept
+out of later payouts, so a second payout is built from other coins and the first transaction stays
+valid next to it: if it reaches the node later — its bytes are in the log — **the payee is paid
+twice**, each payment signed inside your mandate's limits. If the transaction can no longer be valid
+(an input was spent elsewhere, or the node's policy will never take it), restart BTCPay: that
+releases the coins it held, and until then a payout that needs them fails with "CreatePSBT failed"
+and a log line that names the held transactions. Then cancel the payout and create it again; that
+costs a second signature and a second charge of the window.
 
 ### How do I pay an address that is not on my list — a refund, a new supplier — without an "any address" budget?
 

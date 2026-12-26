@@ -36,6 +36,15 @@ public class PayoutBuilder
     /// knows the transaction.</summary>
     public void Hold(Transaction tx) => _held[tx.GetHash()] = tx.Inputs.Select(i => i.PrevOut).ToArray();
 
+    /// <summary>The transactions held now, for the log: a build that is short because of them says so.</summary>
+    public IReadOnlyList<uint256> HeldTransactions => _held.Keys.ToList();
+
+    /// <summary>The coin a return would spend is held (a hold appeared between the lookup and the build).</summary>
+    public sealed class HeldCoinException : Exception
+    {
+        public HeldCoinException() : base("the coin to return is spent by a signed transaction the node has not taken yet") { }
+    }
+
     /// <summary>The coins held now. A transaction NBXplorer has come to know is let go: its coins are then spent in
     /// NBXplorer's own view. An answer that fails keeps the hold.</summary>
     private async Task<HashSet<OutPoint>> Held(ExplorerClient explorer, CancellationToken ct)
@@ -60,7 +69,8 @@ public class PayoutBuilder
     }
 
     /// <summary>A voucher the store holds that fits, else (unless only a voucher is wanted) a coin the destination
-    /// itself paid. Null with the reason a person can act on when there is neither.</summary>
+    /// itself paid. Null with the reason a person can act on when there is neither. A voucher the store holds that
+    /// is dated too far ahead is named in the reason in either case, with a coin too.</summary>
     public async Task<(Mark? mark, string why)> FindMark(string storeId, DerivationSchemeSettings config, BTCPayNetwork network,
         Script destination, Money amount, uint bestHeight, int minConfirmations, bool voucherOnly, CancellationToken ct, bool returnOnly = false)
     {
@@ -111,7 +121,7 @@ public class PayoutBuilder
             var funders = record.Transactions(network.NBitcoinNetwork);
             if (paying is null || funders is null) continue;
             if (PayoutMarks.SoleFundingScript(paying, funders, out _) != destination) continue;
-            return (new Mark(null, coin.OutPoint, funders), "");
+            return (new Mark(null, coin.OutPoint, funders), tooFar);
         }
         return (null, PayoutMarks.WhyNoCoin(small, pruned, unnamed, unseen) + tooFar);
     }
@@ -158,7 +168,7 @@ public class PayoutBuilder
         var explorer = _explorers.GetExplorerClient(network.CryptoCode);
         var held = await Held(explorer, ct);
         if (mark?.Coin is { } wanted && held.Contains(wanted))
-            throw new InvalidOperationException("the coin to return is spent by a signed transaction the node has not taken yet");
+            throw new HeldCoinException();
         CreatePSBTRequest Request(List<OutPoint>? only) => new()
         {
             Destinations = destinations,

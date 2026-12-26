@@ -116,18 +116,18 @@ public class FundingCapture : EventHostedServiceBase
             var explorer = _explorers.GetExplorerClient(walletId.CryptoCode);
             var utxos = await explorer.GetUTXOsAsync(derivation, ct);
             var coins = utxos.Confirmed.UTXOs.Concat(utxos.Unconfirmed.UTXOs).Select(u => u.Outpoint.Hash).ToHashSet();
-            var kept = (await _wallets.GetWalletObjects(new GetWalletObjectsQuery(walletId, ObjectType, null) { IncludeNeighbours = false })).Keys.Select(k => k.Id);
+            var kept = (await _wallets.GetWalletObjects(new GetWalletObjectsQuery(walletId, ObjectType, null) { IncludeNeighbours = false })).Keys.Select(k => k.Id).ToList();
             // A coin's absence from one read is no proof: after NBXplorer's database is rebuilt, or the wallet's
             // transactions are wiped, the list is short and a record cannot be made again once its payment has
             // confirmed. So a record goes only when NBXplorer knows its transaction FOR THIS WALLET (a replaced
-            // payment is still listed, with what replaced it) and none of its outputs is a coin.
-            var stale = new List<string>();
-            foreach (var id in PayoutMarks.StaleFunding(kept, coins, justKept))
-            {
-                if (uint256.TryParse(id, out var txid) && await explorer.GetTransactionAsync(derivation, txid, ct) is null) continue;
-                stale.Add(id);
+            // payment is still listed, with what replaced it) and none of its outputs is a coin — the rule is
+            // PayoutMarks.StaleFunding, which the unit test covers; here only the questions are asked.
+            var known = new HashSet<uint256>();
+            foreach (var txid in PayoutMarks.StaleCandidates(kept, coins, justKept))
+                if (await explorer.GetTransactionAsync(derivation, txid, ct) is not null) known.Add(txid);
+            var stale = PayoutMarks.StaleFunding(kept, coins, justKept, known);
+            foreach (var id in stale)
                 await _wallets.RemoveWalletObjects(new WalletObjectId(walletId, ObjectType, id));
-            }
             if (stale.Count > 0)
                 _log.LogInformation("tee-signer: {Count} funding record(s) of payments that are no coin of the wallet's (replaced or spent) removed: {Ids}", stale.Count, SignerdChecks.Clip(string.Join(" ", stale), 700));
         }
