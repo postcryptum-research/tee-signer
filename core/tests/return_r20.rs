@@ -468,9 +468,6 @@ fn the_caps_of_the_class_and_the_class_switched_off() {
     assert_eq!(verdict(&off, &w, &psbt).err(), Some(vec!["CAP_RETURN_TX"]));
 }
 
-/// The addendum of 2026-12-22: a return pays whoever holds the payer's key, and that can be root (the merchant's old
-/// hot wallet, whose seed is on the server, moving money in). The change branch is where the owner's own money goes:
-/// a coin on it does not go back, whoever paid it. The same coin on the receive branch is the accepting case.
 /// Issue #118: the return counter is a sliding window like every other capped sum. Usage leaves it as the heights
 /// pass (both sides of the expiry edge, as `window_r15.rs` walks it for the older counters: W = 144, buckets of 12),
 /// and a longer window — a tightening, in force at once — carries the usage over instead of handing out a fresh
@@ -523,6 +520,7 @@ fn the_fee_window_and_the_trusted_caps_bind_under_version_2() {
     // a trusted entry's caps
     let listed = |amount: u64| refund(&w, &coin, &[out(cold.spk(0, 3), amount), change(&w, 600_000 - amount - FEE)]);
     assert_eq!(verdict(&s, &w, &listed(300_001)).err(), Some(vec!["CAP_TRUSTED_TX"]));
+    assert!(verdict(&s, &w, &listed(300_000)).is_ok());
     let mut used = s.clone();
     let ring = used.window.ring_len();
     let head = used.window.head_slot();
@@ -550,23 +548,43 @@ fn with_return_off_and_no_voucher_nothing_leaves_to_a_script_the_owner_did_not_l
     let (t, gs) = paying_tx(&[(payer(), 700_000)], &[(w.spk(0, 6), 600_000)], 8);
     let coin = [Coin { t: &t, vout: 0, index: 6, branch: 0, gs: Some(&gs) }];
     let plain = [Coin { t: &t, vout: 0, index: 6, branch: 0, gs: None }];
-    for (what, psbt) in [
-        ("an unknown script, unmarked", refund(&w, &plain, &[out(other_payer(), 100_000), change(&w, 500_000 - FEE)])),
-        ("the payer's script, unmarked", refund(&w, &plain, &[out(payer(), 100_000), change(&w, 500_000 - FEE)])),
-        ("the payer's script, as a return", refund(&w, &coin, &[ret(payer(), 100_000, 0), change(&w, 500_000 - FEE)])),
-        ("a return of nothing", refund(&w, &coin, &[ret(payer(), 0, 0), change(&w, 600_000 - FEE)])),
+    for (what, psbt, why) in [
+        (
+            "an unknown script, unmarked",
+            refund(&w, &plain, &[out(other_payer(), 100_000), change(&w, 500_000 - FEE)]),
+            vec!["DEST_UNKNOWN"],
+        ),
+        (
+            "the payer's script, unmarked",
+            refund(&w, &plain, &[out(payer(), 100_000), change(&w, 500_000 - FEE)]),
+            vec!["DEST_UNKNOWN"],
+        ),
+        (
+            "the payer's script, as a return",
+            refund(&w, &coin, &[ret(payer(), 100_000, 0), change(&w, 500_000 - FEE)]),
+            vec!["CAP_RETURN_TX", "CAP_RETURN_WINDOW"],
+        ),
+        (
+            "a return of nothing",
+            refund(&w, &coin, &[ret(payer(), 0, 0), change(&w, 600_000 - FEE)]),
+            vec!["CAP_RETURN_TX", "CAP_RETURN_WINDOW"],
+        ),
         (
             "another script, as a return",
             refund(&w, &coin, &[ret(other_payer(), 100_000, 0), change(&w, 500_000 - FEE)]),
+            vec!["RETURN_SCRIPT"],
         ),
     ] {
-        assert!(verdict(&s, &w, &psbt).is_err(), "{what}: signed");
+        assert_eq!(verdict(&s, &w, &psbt).err(), Some(why), "{what}");
     }
     // what the same mandate still signs: the wallet's own keys and the listed destination
     assert!(verdict(&s, &w, &refund(&w, &plain, &[out(cold.spk(0, 3), 100_000), change(&w, 500_000 - FEE)])).is_ok());
     assert!(verdict(&s, &w, &refund(&w, &plain, &[change(&w, 600_000 - FEE)])).is_ok());
 }
 
+/// The addendum of 2026-12-22: a return pays whoever holds the payer's key, and that can be root (the merchant's old
+/// hot wallet, whose seed is on the server, moving money in). The change branch is where the owner's own money goes:
+/// a coin on it does not go back, whoever paid it. The same coin on the receive branch is the accepting case.
 #[test]
 fn a_coin_on_the_change_branch_is_not_returnable() {
     let (w, cold) = (wallet(0x01), wallet(0x02));
