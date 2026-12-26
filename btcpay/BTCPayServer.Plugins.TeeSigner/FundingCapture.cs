@@ -87,7 +87,7 @@ public class FundingCapture : EventHostedServiceBase
                 _log.LogWarning("tee-signer: payment {Txid} could not be read now: {Err}", paid, SignerdChecks.Clip(ex.Message, 300));
                 return;
             }
-            if (seen is not null) await Keep(store, h.Network.CryptoCode, seen, ct);
+            if (seen is not null) await Keep(store, h.Network.CryptoCode, seen, null, ct);
             return;
         }
         if (evt is not NewOnChainTransactionEvent e) return;
@@ -100,11 +100,34 @@ public class FundingCapture : EventHostedServiceBase
         foreach (var storeId in await _stores.GetStoresFromDerivation(e.PaymentMethodId, derivation))
         {
             if (await _settings.Get(storeId) is null) continue; // not a tee-signer store: nothing is kept
-            await Keep(storeId, handler.Network.CryptoCode, tx, ct);
+            await Keep(storeId, handler.Network.CryptoCode, tx, derivation, ct);
         }
     }
 
-    private async Task Keep(string storeId, string cryptoCode, Transaction tx, CancellationToken ct)
+    /// <summary>Every this many records kept, the wallet's records are gone through once (Sweep).</summary>
+    public const int SweepEvery = 32;
+    private int _keptSinceSweep;
+
+    private async Task Sweep(WalletId walletId, DerivationStrategyBase derivation, uint256 justKept, CancellationToken ct)
+    {
+        try
+        {
+            var utxos = await _explorers.GetExplorerClient(walletId.CryptoCode).GetUTXOsAsync(derivation, ct);
+            var coins = utxos.Confirmed.UTXOs.Concat(utxos.Unconfirmed.UTXOs).Select(u => u.Outpoint.Hash).ToHashSet();
+            var kept = (await _wallets.GetWalletObjects(new GetWalletObjectsQuery(walletId, ObjectType, null) { IncludeNeighbours = false })).Keys.Select(k => k.Id);
+            var stale = PayoutMarks.StaleFunding(kept, coins, justKept);
+            foreach (var id in stale)
+                await _wallets.RemoveWalletObjects(new WalletObjectId(walletId, ObjectType, id));
+            if (stale.Count > 0)
+                _log.LogInformation("tee-signer: {Count} funding record(s) of payments that are no coin of the wallet's (replaced, dropped or spent) removed", stale.Count);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _log.LogWarning("tee-signer: the funding records could not be gone through now: {Err}", SignerdChecks.Clip(ex.Message, 300));
+        }
+    }
+
+    private async Task Keep(string storeId, string cryptoCode, Transaction tx, DerivationStrategyBase? derivation, CancellationToken ct)
     {
         var txid = tx.GetHash();
         var id = new WalletObjectId(new WalletId(storeId, cryptoCode), ObjectType, txid.ToString());
@@ -118,6 +141,13 @@ public class FundingCapture : EventHostedServiceBase
             return;
         }
         await _wallets.SetWalletObject(id, record.ToJson());
+        // events are handled one at a time, so the counter needs no lock
+        _keptSinceSweep = checked(_keptSinceSweep + 1);
+        if (derivation is not null && _keptSinceSweep >= SweepEvery)
+        {
+            _keptSinceSweep = 0;
+            await Sweep(id.WalletId, derivation, txid, ct);
+        }
         if (record.NotReturnable is not null)
             _log.LogInformation("tee-signer: payment {Txid} is not returnable to its payer ({Why}); a refund of it needs a voucher", txid, record.NotReturnable);
         else if (!record.Complete)

@@ -331,6 +331,21 @@ public class PayoutMarksTests
         Assert.Equal(tooFar, PayoutMarks.PickVoucher(new[] { tooFar, large }, script, 30_000, 340_000 + 5_000 - PayoutMarks.VoucherMaxAhead));
     }
 
+    // #108, point 15: records of payments that never became a coin do not stay for good
+    [Fact]
+    public void Funding_records_of_payments_that_are_no_coin_are_stale_except_the_one_just_kept()
+    {
+        uint256 T(byte b) => new(Enumerable.Repeat(b, 32).ToArray());
+        var coins = new HashSet<uint256> { T(1), T(2) };
+        var kept = new[] { T(1).ToString(), T(2).ToString(), T(3).ToString(), T(4).ToString(), "not-a-txid" };
+        // 3 was replaced, 4 has just been kept and is not yet among the coins, 1 and 2 are coins
+        Assert.Equal(new[] { T(3).ToString(), "not-a-txid" }, PayoutMarks.StaleFunding(kept, coins, T(4)));
+        Assert.Empty(PayoutMarks.StaleFunding(new[] { T(1).ToString() }, coins, T(9)));
+        Assert.Empty(PayoutMarks.StaleFunding(Array.Empty<string>(), coins, T(9)));
+        // a wallet with no coin left keeps only the record just made
+        Assert.Equal(new[] { T(1).ToString() }, PayoutMarks.StaleFunding(new[] { T(1).ToString(), T(4).ToString() }, new HashSet<uint256>(), T(4)));
+    }
+
     [Fact]
     public void Halving_ends_at_one_payout_from_any_batch()
     {

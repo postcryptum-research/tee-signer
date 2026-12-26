@@ -100,6 +100,9 @@ PSBT that carries one.
   `CAP_VOUCHER_WINDOW`, `VOUCHER_LIST_FULL` and `VOUCHER_TOO_FAR` are retried; the two window answers are also what a
   class that is off gives (for a voucher, alone), so their log line says both readings. Any other refusal of a payout
   that carries a voucher is counted like a refusal that cannot clear.
+- **Funding records** are removed when the wallet spends the coin, and every 32nd record kept the wallet's records
+  are gone through once: those of transactions that are no coin of the wallet's (a payment replaced or dropped from
+  the mempool, a coin spent outside the plugin) are removed.
 - **Change addresses.** A PSBT is built without reserving its change address (`ReserveChangeAddress = false`): a
   reservation in NBXplorer is for good, and the enclave signs a change index only within `ownIndexGap` of the highest
   one it has signed, so refused builds must take nothing. The address is marked used once the enclave has signed

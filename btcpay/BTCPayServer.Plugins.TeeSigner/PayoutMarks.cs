@@ -272,6 +272,14 @@ public static class PayoutMarks
     /// <summary>The fee of the whole transaction is above the mandate's maxFeeAbs.</summary>
     public const string FeeAbs = "FEE_ABS";
 
+    /// <summary>Which kept funding records (named by txid) to drop: those of transactions none of whose outputs is
+    /// a coin of the wallet's now, the one just kept excepted, and any whose name is not a txid. A payment that was
+    /// replaced or dropped from the mempool never becomes a coin, and its record — up to 200,000 bytes of
+    /// transactions — would otherwise stay for good; a payer can make many by replacing one payment again and
+    /// again (#108, point 15). Dropping a record too early costs a voucher for that refund, nothing else.</summary>
+    public static List<string> StaleFunding(IEnumerable<string> kept, IReadOnlySet<uint256> coinTxids, uint256 justKept)
+        => kept.Where(id => !uint256.TryParse(id, out var t) || (t != justKept && !coinTxids.Contains(t))).ToList();
+
     /// <summary>The size of the batch asked after one of <paramref name="payouts"/> was halved: never zero for two or more.</summary>
     public static int Halved(int payouts) => payouts / 2; // SafeMath is the Rust crates' rule; an int halved cannot overflow
 }
