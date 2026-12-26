@@ -273,6 +273,13 @@ PY
   done
   for i in $(seq 1 40); do docker logs --since 2m generated_btcpayserver_1 2>&1 | has "8 payout(s) wait for the owner's voucher" && break; sleep 5; done
   docker logs --since 2m generated_btcpayserver_1 2>&1 | has "8 payout(s) wait for the owner's voucher" || fail "the log does not count eight waiting payouts"
+  # BTCPay refuses a second payout to an address that has one in flight, and gate (R)'s refund to A1 is completed
+  # only when BTCPay has seen its confirmation — which it learns late when NBXplorer was down at that block (gate (P))
+  for i in $(seq 1 160); do
+    curl -s "${H[@]}" "$BT/api/v1/stores/$STORE/payouts" | j "any(p.get('destination')=='$A1' and p.get('state') in ('AwaitingApproval','AwaitingPayment','InProgress') for p in d)" | has False && break
+    [ "$i" = 1 ] && echo "  waiting for BTCPay to complete gate (R)'s refund to A1 (a second payout to an address with one in flight is refused)"
+    sleep 15
+  done
   PO9=$(curl -s "${H[@]}" -X POST "$BT/api/v1/pull-payments/$PP/payouts" -d "{\"destination\":\"$A1\",\"amount\":\"0.0001\",\"payoutMethodId\":\"BTC-CHAIN\"}" | j "d['id']")
   read -r STATE NTX < <(paid "$STORE" "$PO9" 36)
   [ "$STATE" = "InProgress" ] || [ "$STATE" = "Completed" ] || { docker logs --since 4m generated_btcpayserver_1 2>&1 | grep -i "tee-signer" | tail -8 | cut -c1-300; fail "the ninth payout was not paid: $STATE"; }
