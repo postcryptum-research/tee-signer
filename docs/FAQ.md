@@ -471,8 +471,14 @@ per-transaction cap, a destination the mandate forbids) switches the processor o
 after ten attempts — the log says so; cancel it and create a correct one. If the store's balance is
 below what a block explorer shows for the wallet, rescan (step 5 above). Restarting BTCPay does not
 touch the enclave (the sidecar keeps running, no `arm` is needed); restarting the sidecar does.
-A payout is never signed twice: when the node refuses the broadcast, the signed transaction is
-kept and rebroadcast; the enclave is not asked again.
+A payout is never signed twice: when the node refuses the broadcast, the enclave is not asked again.
+The payout stays `InProgress` under the transaction's id, BTCPay tries the same transaction once more,
+and the coins it spends are left out of later payouts. **Your step if the node still does not have
+it:** the plugin's log line ("broadcast refused by the node" or "the broadcast … did not complete")
+ends with the raw transaction; send those bytes yourself — on the node `bitcoin-cli sendrawtransaction
+<hex>`, or the broadcast page of a block explorer of that network. Do not cancel the payout and create
+it again unless the transaction can no longer be valid: that costs a second signature and a second
+charge of the window.
 
 ### How do I pay an address that is not on my list — a refund, a new supplier — without an "any address" budget?
 

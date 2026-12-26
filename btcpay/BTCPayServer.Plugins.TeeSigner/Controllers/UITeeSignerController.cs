@@ -169,7 +169,7 @@ public class UITeeSignerController : Controller
             if (await _vouchers.Add(storeId, vm.NewVoucher) is { } why)
                 TempData.SetStatusMessageModel(new Abstractions.Models.StatusMessageModel { Severity = Abstractions.Models.StatusMessageModel.StatusSeverity.Error, Message = $"Not added: {why}" });
             else
-                TempData.SetStatusSuccess("voucher added; the payout it pays is tried on the processor's next run");
+                TempData.SetStatusSuccess($"voucher added; the payout it pays is tried on the processor's next run. A voucher dated more than {PayoutMarks.VoucherMaxAhead} blocks ahead of the signer's height is not used until the chain is that close (the log then says so)");
         }
         else if (command is not null && command.StartsWith("remove-voucher:", StringComparison.Ordinal))
         {
@@ -349,10 +349,11 @@ public class UITeeSignerController : Controller
         if (unsent is not null)
         {
             var scheduled = true;
+            _builder.Hold(tx);
             try { await _broadcaster.Schedule(DateTimeOffset.UtcNow, tx, network); } catch (Exception) { scheduled = false; }
             vm.Error = $"signed in the enclave (seq {result.Ok.Seq}), not yet with the node: {unsent}. Transaction {vm.Txid} "
-                + (scheduled ? "is scheduled for rebroadcast" : "could NOT be scheduled for rebroadcast")
-                + $"; do not send this payment again. Raw transaction: {tx.ToHex()}";
+                + (scheduled ? "is handed to BTCPay for one more try" : "could NOT be handed to BTCPay for another try")
+                + $"; do not send this payment again. If the node does not have it afterwards, broadcast it by hand. Raw transaction: {tx.ToHex()}";
             return View($"{Plugin.ViewsDirectory}/Send.cshtml", vm);
         }
         try { await _builder.ForgetSpent(storeId, scheme, network, tx); } catch (Exception) { /* a record left behind costs space */ }

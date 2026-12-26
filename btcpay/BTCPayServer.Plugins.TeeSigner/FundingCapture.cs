@@ -106,20 +106,30 @@ public class FundingCapture : EventHostedServiceBase
 
     /// <summary>Every this many records kept, the wallet's records are gone through once (Sweep).</summary>
     public const int SweepEvery = 32;
-    private int _keptSinceSweep;
+    // per wallet: with one counter for the server a payer could time the 32nd record to fall on another store
+    private readonly Dictionary<WalletId, int> _keptSinceSweep = new();
 
     private async Task Sweep(WalletId walletId, DerivationStrategyBase derivation, uint256 justKept, CancellationToken ct)
     {
         try
         {
-            var utxos = await _explorers.GetExplorerClient(walletId.CryptoCode).GetUTXOsAsync(derivation, ct);
+            var explorer = _explorers.GetExplorerClient(walletId.CryptoCode);
+            var utxos = await explorer.GetUTXOsAsync(derivation, ct);
             var coins = utxos.Confirmed.UTXOs.Concat(utxos.Unconfirmed.UTXOs).Select(u => u.Outpoint.Hash).ToHashSet();
             var kept = (await _wallets.GetWalletObjects(new GetWalletObjectsQuery(walletId, ObjectType, null) { IncludeNeighbours = false })).Keys.Select(k => k.Id);
-            var stale = PayoutMarks.StaleFunding(kept, coins, justKept);
-            foreach (var id in stale)
+            // A coin's absence from one read is no proof: after NBXplorer's database is rebuilt, or the wallet's
+            // transactions are wiped, the list is short and a record cannot be made again once its payment has
+            // confirmed. So a record goes only when NBXplorer knows its transaction FOR THIS WALLET (a replaced
+            // payment is still listed, with what replaced it) and none of its outputs is a coin.
+            var stale = new List<string>();
+            foreach (var id in PayoutMarks.StaleFunding(kept, coins, justKept))
+            {
+                if (uint256.TryParse(id, out var txid) && await explorer.GetTransactionAsync(derivation, txid, ct) is null) continue;
+                stale.Add(id);
                 await _wallets.RemoveWalletObjects(new WalletObjectId(walletId, ObjectType, id));
+            }
             if (stale.Count > 0)
-                _log.LogInformation("tee-signer: {Count} funding record(s) of payments that are no coin of the wallet's (replaced, dropped or spent) removed", stale.Count);
+                _log.LogInformation("tee-signer: {Count} funding record(s) of payments that are no coin of the wallet's (replaced or spent) removed: {Ids}", stale.Count, SignerdChecks.Clip(string.Join(" ", stale), 700));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -142,10 +152,11 @@ public class FundingCapture : EventHostedServiceBase
         }
         await _wallets.SetWalletObject(id, record.ToJson());
         // events are handled one at a time, so the counter needs no lock
-        _keptSinceSweep = checked(_keptSinceSweep + 1);
-        if (derivation is not null && _keptSinceSweep >= SweepEvery)
+        var since = checked(_keptSinceSweep.GetValueOrDefault(id.WalletId) + 1);
+        _keptSinceSweep[id.WalletId] = since;
+        if (derivation is not null && since >= SweepEvery)
         {
-            _keptSinceSweep = 0;
+            _keptSinceSweep[id.WalletId] = 0;
             await Sweep(id.WalletId, derivation, txid, ct);
         }
         if (record.NotReturnable is not null)

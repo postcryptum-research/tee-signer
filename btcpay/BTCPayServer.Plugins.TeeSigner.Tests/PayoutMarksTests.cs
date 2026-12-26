@@ -327,6 +327,12 @@ public class PayoutMarksTests
         Assert.Equal(large, PayoutMarks.PickVoucher(new[] { tooFar, passed, other, "zz", "", large }, script, 30_000, 340_000));
         Assert.Null(PayoutMarks.PickVoucher(new[] { tooFar, passed, other }, script, 30_000, 340_000));
         Assert.Null(PayoutMarks.PickVoucher(Array.Empty<string>(), script, 30_000, 340_000));
+        // a voucher passed over only for its height is named, so that the owner is told (the others are not)
+        Assert.True(PayoutMarks.VoucherTooFar(new[] { passed, other, tooFar }, script, 30_000, 340_000));
+        Assert.False(PayoutMarks.VoucherTooFar(new[] { passed, other, large, "zz" }, script, 30_000, 340_000));
+        Assert.False(PayoutMarks.VoucherTooFar(new[] { tooFar }, script, 40_001, 340_000));      // would not cover it anyway
+        Assert.False(PayoutMarks.VoucherTooFar(new[] { tooFar }, script, 30_000, 340_000 + 2_984)); // exactly 2,016 ahead
+        Assert.True(PayoutMarks.VoucherTooFar(new[] { tooFar }, script, 30_000, 340_000 + 2_983));
         // the one dated too far is picked once the chain has come within reach
         Assert.Equal(tooFar, PayoutMarks.PickVoucher(new[] { tooFar, large }, script, 30_000, 340_000 + 5_000 - PayoutMarks.VoucherMaxAhead));
     }

@@ -26,6 +26,32 @@ public class PayoutBuilder
         _vouchers = vouchers;
     }
 
+    // Signed transactions the node has not taken (#108, point 2): txid -> the coins it spends. NBXplorer learns of a
+    // transaction only when the node has it, so until then these coins look unspent, and a later build that spent
+    // them would make a transaction that conflicts with the signed one. In memory only: after a restart of BTCPay
+    // the list is empty (README, "What this does not cover").
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<uint256, OutPoint[]> _held = new();
+
+    /// <summary>Keeps the coins of a signed transaction the node did not take out of later builds, until NBXplorer
+    /// knows the transaction.</summary>
+    public void Hold(Transaction tx) => _held[tx.GetHash()] = tx.Inputs.Select(i => i.PrevOut).ToArray();
+
+    /// <summary>The coins held now. A transaction NBXplorer has come to know is let go: its coins are then spent in
+    /// NBXplorer's own view. An answer that fails keeps the hold.</summary>
+    private async Task<HashSet<OutPoint>> Held(ExplorerClient explorer, CancellationToken ct)
+    {
+        var held = new HashSet<OutPoint>();
+        foreach (var (txid, coins) in _held.ToArray())
+        {
+            var known = false;
+            try { known = await explorer.GetTransactionAsync(txid, ct) is not null; }
+            catch (Exception e) when (e is not OperationCanceledException) { /* held */ }
+            if (known) _held.TryRemove(txid, out _);
+            else held.UnionWith(coins);
+        }
+        return held;
+    }
+
     /// <summary>What a payment to an unlisted address rides on.</summary>
     public sealed record Mark(string? VoucherHex, OutPoint? Coin, IReadOnlyList<Transaction>? Funders)
     {
@@ -41,7 +67,11 @@ public class PayoutBuilder
         var sats = (ulong)amount.Satoshi;
         if (!returnOnly && PayoutMarks.PickVoucher(await _vouchers.Get(storeId), destination, sats, bestHeight) is { } picked)
             return (new Mark(picked, null, null), "");
-        if (voucherOnly) return (null, "the store holds no voucher for it");
+        // #108: a voucher dated beyond what the enclave accepts is passed over, and the owner is told so
+        var tooFar = !returnOnly && PayoutMarks.VoucherTooFar(await _vouchers.Get(storeId), destination, sats, bestHeight)
+            ? $"; the store holds a voucher for it dated more than {PayoutMarks.VoucherMaxAhead} blocks ahead of the signer's height {bestHeight}, which the enclave does not accept yet (VOUCHER_TOO_FAR): it is used once the chain is that close, or sign one with a nearer height"
+            : "";
+        if (voucherOnly) return (null, "the store holds no voucher for it that can be used now" + tooFar);
 
         var walletId = new WalletId(storeId, network.CryptoCode);
         var wallet = _wallets.GetWallet(network);
@@ -51,8 +81,10 @@ public class PayoutBuilder
             .Where(c => c.Confirmations >= minConfirmations && c.Value is Money)
             .OrderBy(c => ((Money)c.Value).Satoshi)
             .ToList();
-        var records = await _funding.LoadMany(walletId, coins.Select(c => c.OutPoint.Hash));
         var explorer = _explorers.GetExplorerClient(network.CryptoCode);
+        var held = await Held(explorer, ct);
+        coins.RemoveAll(c => held.Contains(c.OutPoint));
+        var records = await _funding.LoadMany(walletId, coins.Select(c => c.OutPoint.Hash));
         // what was seen on the way, for the reason given when nothing fits
         int unseen = 0, pruned = 0, unnamed = 0, small = 0;
         foreach (var coin in coins)
@@ -81,7 +113,7 @@ public class PayoutBuilder
             if (PayoutMarks.SoleFundingScript(paying, funders, out _) != destination) continue;
             return (new Mark(null, coin.OutPoint, funders), "");
         }
-        return (null, PayoutMarks.WhyNoCoin(small, pruned, unnamed, unseen));
+        return (null, PayoutMarks.WhyNoCoin(small, pruned, unnamed, unseen) + tooFar);
     }
 
     /// <summary>After a payment was signed and handed to the node: the records of the received transactions it
@@ -124,6 +156,9 @@ public class PayoutBuilder
         FeeRate feeRate, int minConfirmations, Mark? mark, CancellationToken ct)
     {
         var explorer = _explorers.GetExplorerClient(network.CryptoCode);
+        var held = await Held(explorer, ct);
+        if (mark?.Coin is { } wanted && held.Contains(wanted))
+            throw new InvalidOperationException("the coin to return is spent by a signed transaction the node has not taken yet");
         CreatePSBTRequest Request(List<OutPoint>? only) => new()
         {
             Destinations = destinations,
@@ -137,6 +172,7 @@ public class PayoutBuilder
             AlwaysIncludeNonWitnessUTXO = true,            // I2: the enclave needs the full previous transaction
             RebaseKeyPaths = config.GetPSBTRebaseKeyRules().ToList(), // origin hints with the master fingerprint (I1/I3)
             IncludeOnlyOutpoints = only,
+            ExcludeOutpoints = only is null && held.Count > 0 ? held.ToList() : null,
             SpendAllMatchingOutpoints = only is null ? null : true,
         };
         PSBT psbt;
@@ -149,7 +185,7 @@ public class PayoutBuilder
             {
                 // the coin does not cover amount and fee: the largest other coin of the wallet pays the difference
                 var other = (await _wallets.GetWallet(network).GetUnspentCoins(config.AccountDerivation, minConfirmations > 0, ct))
-                    .Where(c => c.OutPoint != coin && c.Confirmations >= minConfirmations && c.Value is Money)
+                    .Where(c => c.OutPoint != coin && !held.Contains(c.OutPoint) && c.Confirmations >= minConfirmations && c.Value is Money)
                     .OrderByDescending(c => ((Money)c.Value).Satoshi).FirstOrDefault();
                 if (other is null) throw;
                 psbt = (await explorer.CreatePSBTAsync(config.AccountDerivation, Request(new List<OutPoint> { coin, other.OutPoint }), ct)).PSBT;

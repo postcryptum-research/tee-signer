@@ -179,6 +179,12 @@ public static class PayoutMarks
         return best;
     }
 
+    /// <summary>Does the store hold a voucher that would fit this payout but for its height, which lies further ahead
+    /// than the enclave accepts. PickVoucher passes such a voucher over; this is what lets the plugin say so.</summary>
+    public static bool VoucherTooFar(IEnumerable<string> stored, Script script, ulong amountSats, uint bestHeight)
+        => stored.Any(hex => Hex(hex) is { } bytes && DecodeVoucher(bytes) is { } v
+            && v.Script == script && amountSats <= v.MaxAmount && (ulong)v.NotAfter > (ulong)bestHeight + VoucherMaxAhead);
+
     /// <summary>Why no coin of the wallet's can go back to this address, the most telling cause first.</summary>
     public static string WhyNoCoin(int small, int pruned, int unnamed, int unseen)
     {
@@ -199,7 +205,10 @@ public static class PayoutMarks
     /// it then comes alone, so the log line for these two says both readings. FEE_RATE and FEE_ABS are here
     /// because the fee comes from the node's estimate at the moment of the build: it falls again, and a refund or
     /// a payout asked in a fee spike must not be counted out, or made voucher-only, for it (#108, points 4 and 5).
-    /// FEE_ABS of several payouts together is the one case that may never clear: AfterRefusal halves that batch.</summary>
+    /// FEE_ABS of several payouts together may never clear: AfterRefusal halves that batch. Two more do not clear
+    /// by themselves and are asked every minute all the same: the store's fallback rate above the mandate's
+    /// maxFeeRate where the node gives no estimate, and one payout funded from so many small coins that its fee is
+    /// above maxFeeAbs. The log line for a fee refusal names the three settings to look at.</summary>
     public static readonly IReadOnlySet<string> TransientReasons = new HashSet<string>
     {
         "CAP_WINDOW", "CAP_UNLISTED_WINDOW", "CAP_TRUSTED_WINDOW", "TRUSTED_USAGE_FULL", "FEE_WINDOW",
@@ -256,9 +265,10 @@ public static class PayoutMarks
     /// <summary>What follows a refusal of payouts sent without a return or a voucher. A refusal that cannot clear
     /// is counted only against a payout that was asked alone: several together can be refused for what none of
     /// them is refused for alone — the total above a cap of one transaction (CAP_TX, CAP_UNLISTED_TX,
-    /// CAP_TRUSTED_TX), the fee that grows with the outputs (FEE_ABS), more outputs or coins than the mandate
-    /// allows (TOO_MANY_OUTPUTS, TOO_MANY_INPUTS) — and the plugin, which does not know the mandate, cannot tell
-    /// these from a refusal every one of them would get. So the batch is halved until one payout answers for itself.</summary>
+    /// CAP_TRUSTED_TX), more outputs or coins than the mandate allows (TOO_MANY_OUTPUTS, TOO_MANY_INPUTS) — and the
+    /// plugin, which does not know the mandate, cannot tell these from a refusal every one of them would get. So the
+    /// batch is halved until one payout answers for itself. The fee that grows with the outputs (FEE_ABS) halves a
+    /// batch too, and alone it is retried, not counted.</summary>
     public static Step AfterRefusal(IReadOnlyCollection<string> reasons, int payouts) => Classify(reasons) switch
     {
         // the fee of one transaction grows with its outputs: for one payout FEE_ABS clears when the estimate
@@ -274,9 +284,10 @@ public static class PayoutMarks
 
     /// <summary>Which kept funding records (named by txid) to drop: those of transactions none of whose outputs is
     /// a coin of the wallet's now, the one just kept excepted, and any whose name is not a txid. A payment that was
-    /// replaced or dropped from the mempool never becomes a coin, and its record — up to 200,000 bytes of
-    /// transactions — would otherwise stay for good; a payer can make many by replacing one payment again and
-    /// again (#108, point 15). Dropping a record too early costs a voucher for that refund, nothing else.</summary>
+    /// replaced never becomes a coin, and its record — up to 200,000 bytes of transactions — would otherwise stay
+    /// for good; a payer can make many by replacing one payment again and again (#108, point 15). These are the
+    /// candidates only: FundingCapture.Sweep removes one when NBXplorer knows its transaction for this wallet, so
+    /// that a coin list that is short (NBXplorer rebuilt, the wallet not yet rescanned) removes nothing.</summary>
     public static List<string> StaleFunding(IEnumerable<string> kept, IReadOnlySet<uint256> coinTxids, uint256 justKept)
         => kept.Where(id => !uint256.TryParse(id, out var t) || (t != justKept && !coinTxids.Contains(t))).ToList();
 

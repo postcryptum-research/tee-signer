@@ -246,10 +246,13 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
                 if (single is Outcome.Signed or Outcome.SignedUnsent) { _lastTried.Remove(id); _waiting.Remove(id); }
                 else if (attempted) _lastTried[id] = _run;
             }
-            catch (Exception e) when (e is not OperationCanceledException || !CancellationToken.IsCancellationRequested)
+            // every exception, a cancellation too: the processor is stopped whenever its settings are saved or it is
+            // switched on again, the calls above then throw, and BTCPay saves the payouts signed earlier in this pass
+            // only if Process returns (its save takes no token, and the stop waits for the loop)
+            catch (Exception e)
             {
                 _lastTried[id] = _run;
-                _log.LogWarning(e, "tee-signer: payout {Payout} could not be asked in this run (nothing was signed for it); the run ends here and the rest is tried in the next", id);
+                _log.LogWarning(e, "tee-signer: payout {Payout} could not be asked in this run (no signed transaction came back for it); the run ends here and the rest is tried in the next", id);
                 break;
             }
             // #108, point 2: the node has not taken this transaction, so the coins it spends still look unspent to
@@ -330,6 +333,7 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
             var transient = kind == PayoutMarks.Refusal.Transient;
             var note = !transient ? ""
                 : reasons.Any(PayoutMarks.ClassWindowReasons.Contains) ? " (will retry: this class's window is full — or the class is off in the mandate, and then only a new mandate clears it)"
+                : reasons.Contains("FEE_RATE") || reasons.Contains("FEE_ABS") ? $" (will retry: the fee of this build, at {feeRate.SatoshiPerByte} sat/vB, is above the mandate's maxFeeRate or maxFeeAbs. It clears when the node's estimate falls; it does not clear by itself if the store's fallback rate is above maxFeeRate, or if the payout needs so many small coins that its fee is above maxFeeAbs)"
                 : " (transient, will retry)";
             _log.LogWarning("tee-signer: enclave refused the payout batch{Mark}: {Reasons}{Note}", mark is null ? "" : $" ({mark})", string.Join(",", reasons), note);
             if (transient)
@@ -418,7 +422,8 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
         }
         catch (Exception e)
         {
-            _log.LogError(e, "tee-signer: the broadcast of {Txid} (enclave seq {Seq}) did not complete; it is scheduled for rebroadcast, the payout stays InProgress and is NOT signed again", txHash, result.Ok!.Seq);
+            _log.LogError(e, "tee-signer: the broadcast of {Txid} (enclave seq {Seq}) did not complete; it is handed to BTCPay for one more try, the payout stays InProgress and is NOT signed again. If the node does not have it afterwards, broadcast it by hand: {Hex}", txHash, result.Ok!.Seq, tx.ToHex());
+            _builder.Hold(tx);
             await ScheduleQuietly(tx);
             return Outcome.SignedUnsent;
         }
@@ -427,9 +432,12 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
             // The enclave has signed and charged the mandate's window for THIS transaction, so the
             // payout is never handed back to be signed again (every retry used to cost one more
             // signature — three in three minutes on T1, 2026-11-10). It stays InProgress with the
-            // txid as its proof, and BTCPay's delayed broadcaster retries the same transaction
-            // (persisted in PlannedTransactions) until the node takes it.
-            _log.LogError("tee-signer: broadcast refused by the node: {Err}; {Txid} (enclave seq {Seq}) is scheduled for rebroadcast, the payout stays InProgress", broadcast.RPCMessage, txHash, result.Ok!.Seq);
+            // txid as its proof. BTCPay's delayed broadcaster (PlannedTransactions) tries the same
+            // transaction ONCE more and then drops its record whatever the node answered (v2.4.7,
+            // DelayedTransactionBroadcaster.cs:85-114), so the raw bytes go to the log for a person,
+            // and the coins it spends are kept out of later builds (PayoutBuilder.Hold).
+            _log.LogError("tee-signer: broadcast refused by the node: {Err}; {Txid} (enclave seq {Seq}) is handed to BTCPay for one more try, the payout stays InProgress and is NOT signed again. If the node does not have it afterwards, broadcast it by hand: {Hex}", broadcast.RPCMessage, txHash, result.Ok!.Seq, tx.ToHex());
+            _builder.Hold(tx);
             await ScheduleQuietly(tx);
             return Outcome.SignedUnsent;
         }
@@ -448,8 +456,8 @@ public class TeePayoutProcessor : BaseAutomatedPayoutProcessor<OnChainAutomatedP
         _log.LogInformation("tee-signer: payout batch signed in the enclave (seq {Seq}, session {Session}{Mark}) and broadcast as {Txid}", result.Ok!.Seq, result.Ok!.SessionId, mark is null ? "" : $", {mark}", txHash);
         return Outcome.Signed;
     }
-    /// <summary>Hands a signed transaction to BTCPay's delayed broadcaster; a failure is logged, never thrown — the
-    /// payouts it pays are already held InProgress under its id, and a person can broadcast it from the log's id.</summary>
+    /// <summary>Hands a signed transaction to BTCPay's delayed broadcaster, which tries it once; a failure is logged,
+    /// never thrown — the payouts it pays are already held InProgress under its id, and the raw bytes are in the log.</summary>
     private async Task ScheduleQuietly(Transaction tx)
     {
         try { await _broadcaster.Schedule(DateTimeOffset.UtcNow, tx, Network); }
