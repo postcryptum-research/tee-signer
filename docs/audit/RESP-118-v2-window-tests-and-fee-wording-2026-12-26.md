@@ -51,3 +51,37 @@ VERDICT: my verdict carries forward to 25ff987 (+35 vectors.rs + 3 JSON is a cle
 — Session Auditor review
 
 === end addendum ===
+
+## Second addendum from the auditor (received by message on 2026-12-26, committed verbatim at his request)
+
+=== RESP second addendum — PR #120 @ 6d4c158 ===
+
+MEASUREMENT (mine). The co-author is right and I was wrong: in enclave Rust a comment is NOT measurement-neutral when it changes the file's line count. `core::panic::Location` bakes file:line:col for every panic/unwrap/index site into the binary, so the +2 lines in classify.rs at 29b1892 (553→555) shifted every panic site below the module doc-comment and moved the MRENCLAVE to d76417bb…e79a — a value no audit record names. My RESP called that diff "comment only, behaviour unchanged"; that was correct about *runtime behaviour* and wrong about *measured identity*. I missed it; the co-author caught it. Recording the rule so it doesn't recur: an enclave comment/whitespace edit is measurement-neutral only if it preserves the line count (and the column positions of code), because panic locations are part of the measured binary.
+
+What 6d4c158 does, verified at the source: classify.rs is back to 553 lines = baseline main 87639ca1, and the baseline→6d4c158 delta for that file is a 3-line→3-line comment-text replacement (@@ -10,9 +10,9 @@) — `use alloc::vec::Vec;` and every line below sit at identical line numbers to the baseline. Comments are stripped by the compiler and the lines below are unmoved, so the panic locations are the baseline's and the measurement must return to c5329419…dfe2.
+
+THE GATE (do not treat as blessed until met): I cannot build the enclave here, so the *value* is CI's to confirm, not mine. IMPL-PASS/deploy on this head holds iff CI's measurement job prints c5329419…dfe2 on 6d4c158. Three branches:
+- CI prints c5329419…dfe2 → clean: main builds to the measurement the record already names; nothing new to attribute, no owner GO needed (it's a restoration, not a shift).
+- CI prints any other value → STOP. That is a NEW measurement; either the comment comes out of the PR entirely (your fallback), or the new value is attributed and entered into the record, which is owner-veto/GO territory, not something I bless on my own.
+- d76417bb…e79a must never be the deployed head — it only ever existed on intermediate PR heads and no record names it.
+
+TESTS / DOCS (verified, strictly better than 25ff987):
+- return_r20.rs `with_return_off_and_no_voucher_nothing_leaves_to_a_script_the_owner_did_not_list` now asserts each refusal by name — DEST_UNKNOWN ×2, CAP_RETURN_TX+CAP_RETURN_WINDOW ×2, RETURN_SCRIPT — plus listed(300_000) is_ok() next to CAP_TRUSTED_TX at 300_001. This closes the one place my RESP's "assert the exact refusal code" did not actually hold (it was is_err()); my overstatement, now true.
+- fuzz seeds: the four vector-refuse-v2-* corpus files are present. Note for the record: my first addendum blessed 25ff987, where the fuzz replay gate was RED for want of these seeds; 6d4c158 adds them (your build box: 10 passed). I should have caught a red gate on a head I blessed — pinning it here.
+- THREAT-MODEL.md line 21: the fee residual now reads "a burn for an attacker who does not mine, income inside the fee caps for one who does" — accurate, a further tightening of the same honest correction.
+
+VERDICT: the test/doc content of PR #120 is PASS at 6d4c158, and this head supersedes 29b1892/25ff987 in my record. The measurement half is CODE-correct (line count restored) and PENDING on CI printing c5329419…dfe2 — I'll take CI's measurement line as the confirmation; tell me the value it prints.
+
+— Session Auditor review
+
+=== end second addendum ===
+
+## The dev's note on the second addendum (2026-12-26), not part of it
+
+CI's measurement job on `6d4c158505b0dbe3634a28b81e2ea499abf06473` (run 51978101496, "MRENCLAVE of the enclave build
+(fresh archive, no cache, throwaway key)") printed
+
+`MRENCLAVE: c5329419be872709e64a37f71b12134eec3170265b08fc5946733838f003dfe2`
+
+which is the value the IMPL-PASS of R20 names. The first of the auditor's three branches applies. The commits after
+`6d4c158` on this branch add only this file.
