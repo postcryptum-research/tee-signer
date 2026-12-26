@@ -12,6 +12,7 @@ using BTCPayServer.Services.Invoices;
 using BTCPayServer.Services.Stores;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging;
 using NBitcoin;
 using NBXplorer;
 using NBXplorer.Models;
@@ -37,13 +38,15 @@ public class UITeeSignerController : Controller
     private readonly PayoutBuilder _builder;
     private readonly VoucherStore _vouchers;
     private readonly DelayedTransactionBroadcaster _broadcaster;
+    private readonly ILogger<UITeeSignerController> _log;
 
     public UITeeSignerController(StoreRepository stores, TeeSignerSettingsStore settings, TeeSignerClientFactory clients,
         PaymentMethodHandlerDictionary handlers, PayoutMethodHandlerDictionary payoutHandlers, ExplorerClientProvider explorers,
         BTCPayNetworkProvider networks, PayoutProcessorService processors, EventAggregator events, TeePayoutProcessorFactory factory,
-        PayoutBuilder builder, VoucherStore vouchers, DelayedTransactionBroadcaster broadcaster)
+        PayoutBuilder builder, VoucherStore vouchers, DelayedTransactionBroadcaster broadcaster, ILogger<UITeeSignerController> log)
     {
         _broadcaster = broadcaster;
+        _log = log;
         _builder = builder;
         _vouchers = vouchers;
         _stores = stores;
@@ -360,6 +363,9 @@ public class UITeeSignerController : Controller
         {
             var scheduled = true;
             _builder.Hold(tx);
+            // the page may be closed by now (the signing call and the broadcast finish without it): the bytes go to
+            // the log too, as the processor's do
+            _log.LogError("tee-signer: Send page: signed in the enclave (seq {Seq}), not yet with the node: {Why}; {Txid} is handed to BTCPay for one more try and is NOT signed again. If the node does not have it afterwards, broadcast it by hand. Raw transaction: {Hex}", result.Ok.Seq, unsent, vm.Txid, tx.ToHex());
             try { await _broadcaster.Schedule(DateTimeOffset.UtcNow, tx, network); } catch (Exception) { scheduled = false; }
             vm.Error = $"signed in the enclave (seq {result.Ok.Seq}), not yet with the node: {unsent}. Transaction {vm.Txid} "
                 + (scheduled ? "is handed to BTCPay for one more try" : "could NOT be handed to BTCPay for another try")
