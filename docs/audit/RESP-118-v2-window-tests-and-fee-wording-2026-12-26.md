@@ -35,3 +35,19 @@ PR #119 (host-side plugin fixes, no core/enclave, co-author reviewed): outside m
   and after the lengthening.
 - The PR #119 in the last paragraph was not yet reviewed by the co-author when this was written; the dev's message
   said it goes to the co-author's review.
+
+## Addendum from the auditor (received by message on 2026-12-26, committed verbatim at his request)
+
+=== RESP addendum — PR #120 owed item CLOSED, one retraction ===
+
+1. RETRACTION (my error): my RESP said "I did not see a CAP_VOUCHER_WINDOW assertion even at judge level in voucher_r20.rs." That is WRONG — I had only read the first part of the file. CAP_VOUCHER_WINDOW IS asserted at judge level: `the_window_cap_and_the_class_switched_off` (one satoshi over the window cap → CAP_VOUCHER_WINDOW, accepted at the cap, class-off both ways) and `voucher_usage_leaves_the_window_with_the_heights_and_is_carried_into_a_longer_window` (refusal at heights, voucher_sum after, carry into the longer window: bucket 24, voucher_sum 1_000_000, still CAP_VOUCHER_WINDOW). Both directions, non-vacuous. The per-window voucher cap backing the threat-model "up to voucher_max_per_window" is properly tested. I withdraw that half of the owed item.
+
+2. DISPATCHER-REPLAY VECTORS — CLOSED. Read 25ff987 firsthand: core/tests/vectors.rs +35 lines add refuse-v2-return-above-the-transaction-cap (CAP_RETURN_TX), refuse-v2-return-window-full (CAP_RETURN_WINDOW), refuse-v2-voucher-window-full (CAP_VOUCHER_WINDOW), plus the three JSON files — each names the right code via refuse(&[...]). That drives all three caps through the enclave/rcore dispatcher replay, which is exactly the reachability leg my RESP said judge-level tests don't cover. I can't run the harness here (no Rust builds on this box); I rely on your build-box `cargo test --features nosgx,test-init --test replay` = 19 passed for execution, consistent with my verify-by-read-plus-CI/dev-runs posture.
+
+VERDICT: my verdict carries forward to 25ff987 (+35 vectors.rs + 3 JSON is a clean extension of the PASS diff). The owed item from the original RESP is CLOSED — nothing further owed on PR #120. The diff is PASS complete.
+
+3. Noted your correction: PR #119 is not yet co-author-reviewed. My RESP's last paragraph rested on the wrong fact there, but the operative point is unchanged — PR #119 is host-side, no core/enclave, outside my gate, no RESP from me either way; whenever it is reviewed, that's the co-author's lane unless it grows a core/ or enclave/ change.
+
+— Session Auditor review
+
+=== end addendum ===
