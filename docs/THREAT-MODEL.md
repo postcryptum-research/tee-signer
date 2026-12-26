@@ -18,7 +18,7 @@ Five properties, and where this signer stands on each **today** (the build of 20
 
 | Property | What it asks | Today | After REQ-r20 |
 |---|---|---|---|
-| **Non-vacuity** | no rule admits effectively everything | **fails for `unlisted`**: "any address up to a cap" bounds the amount and leaves the destination free. A server's root, with no rollback and no fault in the enclave, takes `unlisted.maxPerWindow` in every window until the owner freezes (issue #94). The fee is a weaker residual of the same family: one transaction's fee is bounded twice (`maxFeeAbs`, and `maxFeeRate` × a lower bound of the size, both required), but the total per window is bounded only by the window's outflow unless `limits.maxFeePerWindow` is set; it goes to whoever mines, a burn, not to an address the attacker names | a version-2 mandate cannot say "any address": a payout is own, trusted, a `return` to an address that funded the coin being spent, or a `voucher` the owner signed; anything else is refused. `maxFeePerWindow` required |
+| **Non-vacuity** | no rule admits effectively everything | **fails for `unlisted`**: "any address up to a cap" bounds the amount and leaves the destination free. A server's root, with no rollback and no fault in the enclave, takes `unlisted.maxPerWindow` in every window until the owner freezes (issue #94). The fee is a weaker residual of the same family: one transaction's fee is bounded twice (`maxFeeAbs`, and `maxFeeRate` × a lower bound of the size, both required), but the total per window is bounded only by the window's outflow unless `limits.maxFeePerWindow` is set; it goes to whoever mines the transaction — a burn for an attacker who does not mine, income inside the fee caps for one who does — not to an address the attacker names | a version-2 mandate cannot say "any address": a payout is own, trusted, a `return` to an address that funded the coin being spent, or a `voucher` the owner signed; anything else is refused. `maxFeePerWindow` required |
 | **Completeness** | every path that releases value is judged | every output of every transaction gets exactly one class and is counted (`core/src/classify.rs`, `judge.rs`); signing a PSBT is the only path that moves coins; the seed leaves only inside the recovery blob, to the recovery key pinned at init | unchanged |
 | **Consistency** | no two rules together permit what each forbids; no change loosens silently | a change that widens any allowance is a loosening and waits the timelock, including the removal of a trusted entry whose addresses would fall under `unlisted` (R17, `POLICY.md` §6) | class precedence fixed (own, trusted, `return`, `voucher`, else refuse); removing a class refuses its outputs, a tightening |
 | **Enforceability** | enforced at the point of release, over what the enclave holds, fail-closed | judged inside the enclave over sealed state; nothing the host asserts decides a signature (§4, I1 to I3); unknown or missing data refuses. Freshness of the sealed state is its own rows below (rollback, fork) | `return` rests on transactions the enclave re-hashes down from the outpoint it signs for; a spend of a coin that was never mined is worthless, the property every own input already rests on |
@@ -79,10 +79,17 @@ trusted: cold descriptor only) the attacker's take is 0.05 BTC/day instead of th
 **Under a version 2 mandate (REQ-r20; in the source, not deployed)** there is no address of the attacker's choice
 to pay. What a compromised server can still make the enclave sign, per window: returns of received coins to the
 addresses that paid them, up to `return.maxPerWindow` (the customers get their money back, the merchant loses the
-sales; see the residual "a return goes to whoever can spend the paying address" in §5); payments by vouchers the
-owner already signed and that are not yet paid, to the addresses the owner named; trusted destinations; and fees up
-to `maxFeePerWindow`. With `return` off and no voucher outstanding, the take at an address the attacker controls is
-zero.
+sales; see the residual "a return goes to whoever can spend the paying address" in §5); payments by vouchers already
+signed — by the owner key, or by the voucher key when the mandate names one — that the enclave has not yet signed a
+payment for, to the addresses they name, each for any amount up to its maximum (the server picks the amount, so it
+can use a voucher up on a smaller payment to the same address: that costs a voucher, not funds); trusted
+destinations; and fees, up to `maxFeeAbs` a transaction and `maxFeePerWindow` a window, on these and on transactions
+that pay nobody outside (transfers to the wallet's own keys; a zero-value `OP_RETURN` or a payjoin where the mandate
+allows them). Every bound here is on what is signed, not on what confirms: a server can hold signed transactions and
+broadcast them later, and a new mandate takes back nothing already signed (`docs/POLICY.md`, `window.blocks`). With
+`return` off and no voucher outstanding, the take at an address the attacker controls is zero — apart from fees,
+which go to whoever mines the block: an attacker who mines, or has a deal with a miner, collects them, inside the
+fee caps.
 
 ### V3 — host root
 
@@ -172,7 +179,7 @@ the mandate. "`signerd` checked it" or "BTCPay only sends valid PSBTs" is never 
 |---|---|---|
 | I1 | Every signed input is the wallet's own: its `scriptPubKey` equals the one derived in-enclave from the sealed master key at the PSBT's claimed path, and the path is under the wallet's account | derivation in-enclave, match, refuse otherwise |
 | I2 | Every input's amount is the one in the **full previous transaction** whose txid equals the outpoint's txid | `non_witness_utxo` required for **every** input, own and foreign; txid recomputed in-enclave; `witness_utxo` alone, or one that disagrees, is refused |
-| I3 | An output is *own* only if its `scriptPubKey` equals an in-enclave derivation under the wallet's account on branch 0 or 1 at an index within the sealed bound + gap | derivation + match; host `bip32_derivation` on outputs is a hint, never a decision — a hint that does not reproduce the script refuses, a missing hint makes the output unlisted |
+| I3 | An output is *own* only if its `scriptPubKey` equals an in-enclave derivation under the wallet's account on branch 0 or 1 at an index within the sealed bound + gap | derivation + match; host `bip32_derivation` on outputs is a hint, never a decision — a hint that does not reproduce the script refuses; without a hint the output is not own: under a version 1 mandate it is charged as unlisted, under version 2 it is a script the owner did not list and is refused (`DEST_UNKNOWN`) unless it is a return or carries a voucher |
 | I4 | An output is *trusted* only if it matches an address or descriptor-derived address of the installed mandate within that descriptor's gap limit | derivation from the mandate's xpub in-enclave |
 | I5 | Net outflow = Σ own inputs − Σ own outputs; it is ≤ `limits.maxPerTx` and, added to the current window's usage, ≤ `limits.window.maxOutflow`; per-class caps likewise | arithmetic in-enclave, checked overflow, state updated **before** the signature is released (sign-then-commit is refused by construction: commit, seal, then sign) |
 | I6 | Fee = Σ all inputs − Σ all outputs ≤ `limits.maxFeeAbs` and ≤ `limits.maxFeeRate` × vsize, where the vsize is a **lower-bound** estimate (so the computed rate is never below the real one) | arithmetic in-enclave |

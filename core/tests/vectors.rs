@@ -970,6 +970,41 @@ fn vectors() -> Vec<Vector> {
             refuse(&["VOUCHER_EXPIRED"]),
             false,
         );
+        // issue #118: the three cap refusals of the two classes, so that the enclave's dispatcher replays them too
+        {
+            let mut low = v2.clone();
+            low.destinations.payouts.as_mut().unwrap().ret.max_per_tx = 600_000; // the return is 700,000
+            push(
+                "refuse-v2-return-above-the-transaction-cap",
+                state_with(&f, low),
+                return_psbt(&f, &[payer.clone(), payer.clone()], 0, payer.clone(), true),
+                None,
+                refuse(&["CAP_RETURN_TX"]),
+                false,
+            );
+            let mut s = state_with(&f, v2.clone());
+            let head = s.window.head_slot();
+            s.window.ret[head] = 1_300_001; // + 700,000 is one above the 2,000,000 of the window
+            push(
+                "refuse-v2-return-window-full",
+                s,
+                return_psbt(&f, &[payer.clone(), payer.clone()], 0, payer.clone(), true),
+                None,
+                refuse(&["CAP_RETURN_WINDOW"]),
+                false,
+            );
+            let mut s = state_with(&f, v2.clone());
+            let head = s.window.head_slot();
+            s.window.voucher[head] = 700_001; // + 300,000 is one above the 1,000,000 of the window
+            push(
+                "refuse-v2-voucher-window-full",
+                s,
+                voucher_psbt(&f, &voucher),
+                None,
+                refuse(&["CAP_VOUCHER_WINDOW"]),
+                false,
+            );
+        }
         push(
             "refuse-v2-voucher-too-far-ahead",
             state_with(&f, v2),

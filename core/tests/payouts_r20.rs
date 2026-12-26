@@ -1,5 +1,5 @@
 //! REQ-r20, enforcement: what a version 2 mandate does with a payment to a script the owner did not list.
-//! (`return` has its own file, `return_r20.rs`; `voucher` is not wired in yet, so a payment that is not a return is
+//! (`return` has its own file, `return_r20.rs`, and `voucher` has `voucher_r20.rs`; a payment that is neither is
 //! refused.)
 
 mod common;
