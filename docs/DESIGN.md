@@ -59,7 +59,7 @@ are worked in `audit/CONDITIONS.md`; implementation proceeds on branches per rou
    vector proves it (C-R8c).
 2. **Owner verifies off-box.** `owner-cli` on the owner's machine checks that the blob decrypts to
    a mnemonic whose `m/84'/coin'/0'` xpub equals the one the enclave returned (the decryption runs
-   on an offline machine, per TPM_sign `KEY_POLICY.md` rule 5), records the xpub and fingerprint,
+   there too, with the recovery key read from its own medium), records the xpub and fingerprint,
    and on T2 verifies the DCAP quote binding the enclave identity key and the xpub. On T1 this is
    trust-on-first-use, said plainly.
 3. **BTCPay import.** The plugin (or the merchant, by hand) creates the store wallet from
@@ -205,7 +205,8 @@ The enclave keeps a header chain from an **owner-pinned checkpoint** in the mand
 the retarget rule for the network, and the accepted chain is the one with most cumulative work.
 The enclave exposes `best_height`; windows, validity and timelocks are heights. `signerd` feeds
 headers from the merchant's own `bitcoind` (already present in btcpayserver-docker). A withheld
-feed cannot loosen anything: windows simply stop rolling, the budget of the current window is all
+feed cannot loosen anything by itself (with the owner key it shortens the timelock: a loosening submitted after the
+feed stood still activates as soon as the withheld headers arrive, THREAT-MODEL V5): windows simply stop rolling, the budget of the current window is all
 that remains, and the owner's monitor sees `best_height` standing still. There is no in-enclave
 notion of "stale" because there is no in-enclave time; staleness is a monitoring concern.
 
@@ -284,13 +285,15 @@ separate voucher key, which the core supports, but `owner-cli` writes no such ke
 Why the floor is sound: the owner key is not a theft-capable key on its own — a thief with it can
 only submit a loosening (timelocked, cancellable by the cold recovery key) or a tightening (DoS),
 so its compromise is bounded by the same timelock + recovery backstop as V5 whichever backend holds
-it. The label the file option carries: *a file-based owner key is extractable on a compromised
+it. **That timelock holds only while the signer keeps up with the chain** (THREAT-MODEL V5, corrected 2026-12-27):
+against a thief who is also root on the server, or on a signer that stood still for a timelock, the loosening is in
+force at once and the floor is not sound. The label the file option carries: *a file-based owner key is extractable on a compromised
 owner signing machine, so a persistent compromise of that machine can forge future owner
 signatures silently; a hardware backend with touch requires per-use presence. With a file key a
 compromise of the owner's machine breaks both WYSIWYS and key secrecy at once; hardware + touch
 splits them.* The test-only plaintext feature is compile-gated and provably absent from release
-builds (C-R9). **The recovery key is held separately from the owner key — different medium,
-different machine** — because it is the backstop that makes a file-based owner key tolerable
+builds (C-R9). **The recovery key is held separately from the owner key — on a medium of its own; a separate
+machine is not required (the owner's decision, 2026-12-27; THREAT-MODEL, the row on the two keys)** — because it is the backstop that makes a file-based owner key tolerable
 (C-D3b). Rules carried from
 TPM_sign `KEY_POLICY.md`: the owner key never lives on the merchant's BTCPay box; the recovery
 key is cold (encrypted keyfile on removable media, decrypted only off the box); the agent (here:

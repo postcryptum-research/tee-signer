@@ -880,7 +880,9 @@ fn payout_lines(m: &Mandate) -> Vec<String> {
                      the recovery key cannot cancel it. If that thief is also root on the server, the cap does not \
                      hold: each restart of the signer on an old copy of its state, re-armed by an `anchor` the \
                      owner key signs, gives the cap again, up to the whole balance. With the class off, a stolen \
-                     owner key can only submit a change that waits. If the owner key is stolen, what holds is `owner-cli recover` with the recovery key \
+                     owner key can only submit a change that waits the timelock; that wait is counted in blocks the \
+                     signer has seen, and a thief who is also root, or a signer that stood still that long, cuts it to \
+                     nothing. If the owner key is stolen, what holds is `owner-cli recover` with the recovery key \
                      (at once; it voids what is pending) — a freeze does not: the owner key unfreezes.",
                     p.voucher_max_per_window
                 ));

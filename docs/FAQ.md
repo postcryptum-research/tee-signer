@@ -408,7 +408,9 @@ transaction and 0.05 BTC per window of 144 blocks.
    laptop can also show you one mandate and have the device sign another; a device with its own
    display is a later round.
 5. **The recovery key and the recovery blob, stolen together.** That is the seed: the whole hot
-   wallet. Keep them on different media in different places.
+   wallet. Keep them on different media in different places. The setup above opens the recovery key on your laptop, next to
+   `wallet.json`, which holds the blob: a laptop that is controlled at that moment has both. A separate machine for the
+   recovery key would remove that; the project does not require one.
 6. **Physical access to the CPU, Intel-level attacks** (side channels, microcode). Out of scope on
    every tier.
 
@@ -422,7 +424,7 @@ BTCPay — the attack that happened — the mandate is the hard bound: the encla
 beyond it, at 3 a.m. or at noon, and by the time you look in the morning the loss is one
 window's budget, not the wallet. A thief with your *owner* key can change nothing before the
 mandate's timelock runs out; the timelock is yours to set (`timelockBlocks`: a day, a week —
-longer than your longest absence), and the recovery key cancels. (One exception, yours to choose:
+longer than your longest absence), and the recovery key cancels. The timelock is counted in blocks the signer has seen, so it lasts its full length only while the signer keeps up with the chain. A thief who has the owner key and root can start an old copy of the state, or hold blocks back from the signer, and the change is then in force at once. When the signer has seen no new block for the length of the timelock (the node down or cut off), root is not needed for that. (One exception, yours to choose:
 a version 2 mandate with vouchers on. There the owner key signs payments, and a thief who has it
 and the server pays up to the voucher cap per window without waiting.) Against root on the server: a
 rollback needs a restart, and a restarted enclave signs nothing until you approve that start with
@@ -507,7 +509,7 @@ Neither is on unless you write it; `owner-cli policy-build`, `policy-show` and `
 gives away before you sign the mandate.
 
 **What turning vouchers on costs you: your owner key becomes a key that pays.** Without vouchers a stolen owner key
-can only submit a change that waits the timelock, and you cancel it. With vouchers on, whoever holds the owner key
+can only submit a change that waits the timelock, and you cancel it (the timelock is counted in blocks the signer has seen: against a thief who is also root, or on a signer that stood still that long, it does not hold). With vouchers on, whoever holds the owner key
 *and* can reach the signer (the server) pays any address up to `voucher.maxPerWindow` per window, at once: a voucher
 does not wait and the recovery key cannot cancel it. **The cap is the limit only while that thief is not root on
 the server.** Root can restart the signer on an old copy of its state; the signer then refuses to work until the
@@ -614,7 +616,7 @@ immediately, and every payout to the destination is refused `CAP_TRUSTED_TX(labe
 entry afterwards if you wish; that update waits the timelock like any other change of the list.
 
 The point: a thief with your owner key can only submit a loosening, and during the timelock you
-(or the recovery key) **cancel** it. (With vouchers on in a version 2 mandate the owner key also signs
+(or the recovery key) **cancel** it. That time is counted in blocks the signer has seen: a thief who is also root on the server, or a signer that stood still for a timelock, leaves you none. (With vouchers on in a version 2 mandate the owner key also signs
 payments, which do not wait: see "How do I pay an address that is not on my list" above.) One change in flight at a time: while one is pending, every
 further update is refused (`POLICY_PENDING`), tightening included — your answer to a change you
 did not make is `freeze` + `cancel`, never a tightening over it. `status` shows the pending hash

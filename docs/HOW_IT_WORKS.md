@@ -112,7 +112,9 @@ transaction and 0.05 BTC per window of 144 blocks.
    laptop can also show you one mandate and have the device sign another; a device with its own
    display is a later round.
 5. **The recovery key and the recovery blob, stolen together.** That is the seed: the whole hot
-   wallet. Keep them on different media in different places.
+   wallet. Keep them on different media in different places. The setup above opens the recovery key on your laptop, next to
+   `wallet.json`, which holds the blob: a laptop that is controlled at that moment has both. A separate machine for the
+   recovery key would remove that; the project does not require one.
 6. **Physical access to the CPU, Intel-level attacks** (side channels, microcode). Out of scope on
    every tier.
 
@@ -126,7 +128,7 @@ BTCPay — the attack that happened — the mandate is the hard bound: the encla
 beyond it, at 3 a.m. or at noon, and by the time you look in the morning the loss is one
 window's budget, not the wallet. A thief with your *owner* key can change nothing before the
 mandate's timelock runs out; the timelock is yours to set (`timelockBlocks`: a day, a week —
-longer than your longest absence), and the recovery key cancels. (One exception, yours to choose:
+longer than your longest absence), and the recovery key cancels. The timelock is counted in blocks the signer has seen, so it lasts its full length only while the signer keeps up with the chain. A thief who has the owner key and root can start an old copy of the state, or hold blocks back from the signer, and the change is then in force at once. When the signer has seen no new block for the length of the timelock (the node down or cut off), root is not needed for that. (One exception, yours to choose:
 a version 2 mandate with vouchers on. There the owner key signs payments, and a thief who has it
 and the server pays up to the voucher cap per window without waiting.) Against root on the server: a
 rollback needs a restart, and a restarted enclave signs nothing until you approve that start with

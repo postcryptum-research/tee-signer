@@ -58,11 +58,11 @@ The recipe below uses the current commit; substitute the commit of the row you a
 ```bash
 git clone https://github.com/postcryptum-research/tee-signer.git && cd tee-signer
 git checkout fcdd5be                      # the commit of the measurement you are verifying (7aab5535…)
-git checkout c61f185 -- docker/Dockerfile.enclave-build   # for a commit before 2026-12-18 only: see below
+git checkout c61f185 -- docker/Dockerfile.enclave-build   # for a commit from before #98 only: see below
 SIGN=dev ENCLAVE_KEY=$PWD/out/dev-key.pem OUT=$PWD/out/build-1 docker/build-enclave.sh
 ```
 
-**A commit from before 2026-12-18 needs the second line.** Its recipe checks the file with Intel's repository key
+**A commit from before #98 (merged 2026-12-19) needs the second line.** Its recipe checks the file with Intel's repository key
 against a recorded sha256. On 2026-12-18 Intel added a second key to that file, the hash no longer matches, and the
 build stops at that check. The recipe on `main` since then pins the key itself, by its fingerprint, and under
 `docker/` the two commits differ in that step of that one file. Checked by a build, not by reading: a fresh clone at
@@ -78,7 +78,7 @@ What happens:
    the SGX SDK installer checked against its recorded sha256 — R13, L-02 of the 2026-12-02 re-audit; before it the base
    was `ubuntu:22.04` by tag — the Intel SGX SDK and PSW packages at `2.28.100.1` / DCAP `1.25.100.1` from Intel's repository, whose signing key is
    pinned by its fingerprint (`1504 34D1 488B F803 08B6 9398 E5C7 F0FA 1C6C 6C3C`): only that key is exported into
-   apt's keyring, and a served file without it fails the build (before 2026-12-18 the file was checked against a
+   apt's keyring, and a served file without it fails the build (before #98 the file was checked against a
    recorded sha256), Rust `1.92.0` as the standalone installer of that release
    checked against its recorded sha256 (before the re-audit of 2026-12-06 it was installed by the `rustup` script fetched
    at build time, pinned by version only). **The repository key expires on 2027-03-20.** After that date apt refuses
