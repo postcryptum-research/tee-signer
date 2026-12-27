@@ -230,7 +230,10 @@ btcpay)
   pass "closed after the attempts: the four payouts cancelled, the pull payment archived"
   [ "$SEQB1" = "$(pseq)" ] || fail "the signer's seq moved while the payouts were closed"
   # which signer this part saw (the plugin's status: the daemon's word); `attack` compares it with its verified read
-  echo "- signer seen through the plugin: $(pstatus | j "' '.join(['fingerprint', str(d['enclave']['fingerprint']), 'mandate', str(d['enclave']['mandate_hash']), 'seq', str(d['enclave']['seq'])])")" >> "$REC"
+  # (BTCPay writes its answers in camel case: mandateHash, not the daemon's mandate_hash)
+  SEENP=$(pstatus | j "' '.join(['fingerprint', str(d['enclave']['fingerprint']), 'mandate', str(d['enclave']['mandateHash']), 'seq', str(d['enclave']['seq'])])") || SEENP=
+  [ -n "$SEENP" ] || fail "the plugin's status did not give the signer's fingerprint, mandate hash and seq"
+  echo "- signer seen through the plugin: $SEENP" >> "$REC"
   echo "record part: $REC (copy it to \$ATK/record-btcpay.md on the machine that runs \`attack\`)";;
 
 attack)
@@ -271,7 +274,7 @@ attack)
     echo "$hex" > "$ATK/signed-$RUN-$n.hex"
     # the tool's exit status decides (a refusal's text may name a transaction id); the same bytes may be sent again
     txid=; for try in 1 2 3; do
-      if bout=$("$OC" broadcast --esplora "$ESPLORA" --tx-hex "$hex" 2>"$err"); then txid=$(echo "$bout" | grep -o '[0-9a-f]\{64\}' | head -1); break; fi
+      if bout=$("$OC" broadcast --esplora "$ESPLORA" --tx-hex "$hex" 2>"$err"); then txid=$(echo "$bout" | grep -o '[0-9a-f]\{64\}' | head -1 || true); break; fi
       [ "$try" = 3 ] || sleep 20
     done
     [ -n "$txid" ] || fail "$1: SIGNED, and the window is charged, but not broadcast after 3 tries (the last error: $err). The signed PSBT is $ATK/signed-$RUN-$n.psbt, the raw transaction $ATK/signed-$RUN-$n.hex (owner-cli broadcast --tx-hex …). A second run inside this window will not pass its refunds"
@@ -315,7 +318,7 @@ attack)
   echo "$CMP" | grep -E "^  ok +hash +$HASH0\$" >/dev/null || fail "policy-show printed no line \"ok hash $HASH0\": $MANDATE is not the mandate the verified status names"
   # the BTCPay part, if it was given, is of this signer, this mandate, and ended on the seq this run starts from
   if [ -f "$ATK/record-btcpay.md" ]; then
-    SEEN=$(grep -m1 "^- signer seen through the plugin: " "$ATK/record-btcpay.md" | sed 's/^.*plugin: //')
+    SEEN=$(grep -m1 "^- signer seen through the plugin: " "$ATK/record-btcpay.md" | sed 's/^.*plugin: //' || true)
     [ "$SEEN" = "fingerprint $(echo "$ST" | j "d['fingerprint']") mandate $HASH0 seq $SEQ0" ] || fail "the BTCPay part is of another signer, mandate or moment (it saw: ${SEEN:-nothing}; the verified status: fingerprint $(echo "$ST" | j "d['fingerprint']") mandate $HASH0 seq $SEQ0). Run \`btcpay\` first, then \`attack\`"
   fi
   LISTED=${LISTED:-$(cat "$ATK/listed")}
