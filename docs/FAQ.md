@@ -1030,8 +1030,13 @@ file as it is:
 It asks the current passphrase, then the new one twice, opens the new file with the new passphrase and compares
 its public key with the old file's. Nothing changes for the wallet or the signer: the key is the same, so no new
 wallet is needed. What the command cannot do is take the old passphrase out of the world: **every old copy still
-opens with the old passphrase.** Put the new file on fresh media, check it there, then destroy the old media;
-deleting a file from a flash drive does not erase it. The old hint is not carried over, because it described the
+opens with the old passphrase.** The order matters, because the last step leaves no way back: make every new
+copy you mean to keep (run the command once per copy, or copy the new file), unmount each drive, plug it in again
+and run `recovery-verify` on the copy there, and only then destroy the old media; deleting a file from a flash
+drive does not erase it. The command flushes the new file to the drive before it says it is done, but a check
+made while the drive is still mounted can be answered from the computer's memory, which is why the drive is
+plugged in again first. If the new passphrase you type is the old one, the command still writes the file and says
+that the passphrase is the same as before. The old hint is not carried over, because it described the
 old passphrase. If someone else may already hold an old copy, a new passphrase does not help: that needs a new
 wallet ([CONTINUITY.md](CONTINUITY.md)).
 

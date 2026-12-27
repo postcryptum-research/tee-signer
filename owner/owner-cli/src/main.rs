@@ -224,10 +224,31 @@ fn write_keyfile(
     };
     use std::os::unix::fs::OpenOptionsExt;
     let f = std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(path)?;
-    serde_json::to_writer_pretty(f, &kf)?;
+    // from here the file is ours: a write that stops half way (a full drive) must not leave an unusable file
+    // behind that the next run with the same path would refuse to overwrite
+    if let Err(e) =
+        serde_json::to_writer_pretty(&f, &kf).map_err(anyhow::Error::from).and_then(|()| sync_file_and_dir(&f, path))
+    {
+        drop(f);
+        let _ = std::fs::remove_file(path);
+        return Err(e.context(format!("writing {} failed; the partial file was removed", path.display())));
+    }
     let mut out = [0u8; 65];
     out.copy_from_slice(pk.as_bytes());
     Ok(out)
+}
+
+/// A keyfile lives on removable media that get pulled out: flush the file and its directory entry to the device
+/// before anything says "done" (as `signerd` does for its sealed state). A read-back straight after a write can be
+/// answered from memory, so it proves nothing about the drive without this.
+fn sync_file_and_dir(f: &std::fs::File, path: &Path) -> Result<()> {
+    f.sync_all()?;
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    std::fs::File::open(dir)?.sync_all()?;
+    Ok(())
 }
 
 /// `key-passphrase` (issue #135): the SAME key in a NEW file under a NEW passphrase. The old file is opened with
@@ -245,10 +266,15 @@ fn rekey_keyfile(old: &Path, old_pass: &str, new: &Path, new_pass: &str, hint: O
     let opened = open_key_with(old, old_pass)?;
     let Signer::File(sk) = &opened.signer else { bail!("not a keyfile") };
     let pk = write_keyfile(new, sk, &kf.role, &new_pass, hint)?;
-    let check = open_key_with(new, &new_pass)?;
-    if check.pk != opened.pk || pk != opened.pk || pubkey_of(new)? != pubkey_of(old)? {
-        std::fs::remove_file(new)?;
-        bail!("check failed: the new file does not hold the same key; it was removed, the old file is untouched");
+    // the check: the new file opens with the new passphrase and holds the same key. On ANY failure the new file
+    // goes (it was created by this run), so a second run with the same --out is not refused over a bad file.
+    let same = (|| -> Result<bool> {
+        let check = open_key_with(new, &new_pass)?;
+        Ok(check.pk == opened.pk && pk == opened.pk && pubkey_of(new)? == pubkey_of(old)?)
+    })();
+    if !matches!(same, Ok(true)) {
+        let _ = std::fs::remove_file(new);
+        bail!("check failed: the new file does not open as the same key; it was removed, the old file is untouched");
     }
     Ok(pk)
 }
@@ -2968,7 +2994,14 @@ fn main() -> Result<()> {
             {
                 use std::os::unix::fs::OpenOptionsExt;
                 let f = std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&tmp)?;
-                serde_json::to_writer_pretty(f, &kf)?;
+                if let Err(e) = serde_json::to_writer_pretty(&f, &kf)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|()| sync_file_and_dir(&f, &tmp))
+                {
+                    drop(f);
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(e.context("writing the hint failed; keyfile untouched"));
+                }
             }
             let check: KeyFile = serde_json::from_str(&std::fs::read_to_string(&tmp)?)?;
             if check.ct_hex != kf.ct_hex || check.pubkey_hex != kf.pubkey_hex {
@@ -2976,6 +3009,7 @@ fn main() -> Result<()> {
                 bail!("rewrite check failed; keyfile untouched");
             }
             std::fs::rename(&tmp, &path)?;
+            sync_file_and_dir(&std::fs::File::open(&path)?, &path)?;
             println!("hint {} for {}", if kf.hint.is_some() { "set" } else { "cleared" }, path.display());
             return Ok(());
         }
@@ -3003,11 +3037,20 @@ fn main() -> Result<()> {
                 }
             };
             let pk = rekey_keyfile(key, &old_pass, out, &new_pass, hint.as_deref())?;
-            println!("same key ({}…), new passphrase: {}", &hex::encode(pk)[..16], out.display());
+            if new_pass == old_pass {
+                println!(
+                    "same key ({}…), and THE SAME PASSPHRASE AS BEFORE (nothing about the passphrase changed): {}",
+                    &hex::encode(pk)[..16],
+                    out.display()
+                );
+            } else {
+                println!("same key ({}…), new passphrase: {}", &hex::encode(pk)[..16], out.display());
+            }
             println!(
-                "the old file {} is unchanged and STILL OPENS WITH THE OLD PASSPHRASE, and so does every copy of it: \
-                 move the new file to fresh media, check it there (recovery key: `recovery-verify`), then destroy the \
-                 old media — deleting the file from a flash drive does not erase it",
+                "written and flushed to the drive. The old file {} is unchanged and STILL OPENS WITH THE OLD PASSPHRASE, \
+                 and so does every copy of it. Before any old copy is destroyed: make every new copy you mean to keep, \
+                 unmount the drive, plug it in again and check each new copy there (recovery key: `recovery-verify`). \
+                 Only then destroy the old media — deleting the file from a flash drive does not erase it",
                 key.display()
             );
             if hint.is_none() {
@@ -4390,6 +4433,10 @@ mod hint_tests {
         assert_eq!((kf.role.as_str(), kf.hint.as_deref()), ("recovery", Some("the manager")));
         // never over an existing file
         assert!(rekey_keyfile(&old, "1234", &new, "another long passphrase", None).is_err());
+        // a new passphrase equal to the old one is accepted (the owner's decision, 2026-12-27): the same key again
+        let same = d.join("same.key");
+        assert_eq!(rekey_keyfile(&old, "1234", &same, "1234", None).unwrap(), pk);
+        std::fs::remove_file(&same).unwrap();
         std::fs::remove_file(&old).unwrap();
         std::fs::remove_file(&new).unwrap();
         std::fs::remove_dir(&d).unwrap();
