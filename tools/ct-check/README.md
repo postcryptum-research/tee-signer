@@ -153,7 +153,7 @@ the record run above is the one to read for control flow and memory access.
 
 - **Whole operations as one piece.** `ct-check.sh` checks functions one at a time. `ChainKey::sign`,
   `ChainKey::derive` and `recovery::encrypt` are followed from entry to return only in the stubbed form of the
-  section above, with its assumptions; for the deployed binary `7aab5535` no such scripts exist.
+  section above, with its assumptions; for the binary `7aab5535` (retired 2026-12-27) no such scripts exist.
 - **Instructions whose time depends on their operands.** A jump-free, table-free function can still use `div`, or
   `mul` on a processor outside Intel's list of data-operand-independent timing. The tool does not list such
   instructions yet.
@@ -171,11 +171,11 @@ the record run above is the one to read for control flow and memory access.
 
 `records/<first 8 hex digits of MRENCLAVE>/` holds, per measured binary: `ct-check.log` (the run), `overflow-sites.txt`,
 `raw.txt` (the tool's output and the script per function), and `BUILD` (the full MRENCLAVE, the commit and the
-runner's run with the same measurement). Both records are one complete run each of the script as committed
+runner's run with the same measurement). The node runs `c5329419` (R19 and R20) since 2026-12-27; it has no record here yet. Both records are one complete run each of the script as committed
 (2026-12-17 21:26Z to 2026-12-18 06:54Z, limits 900 s and 6000 s); the earlier logs, made while the script was
 still changing and patched by partial reruns, are in the branch's history only.
 
-| | `7aab5535` (deployed, R18) | `b4a68619` (R19) |
+| | `7aab5535` (R18, on the node until 2026-12-27) | `b4a68619` (R19, never on the node) |
 |---|---|---|
 | addresses checked | 43 | 63 |
 | `secure` | 43 | 50 |

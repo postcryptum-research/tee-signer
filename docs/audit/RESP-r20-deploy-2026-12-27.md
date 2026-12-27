@@ -1,0 +1,19 @@
+# RESP-r20-deploy — the R19+R20 measurement, the T2 image and the migration — 2026-12-27
+
+Answers `REQ-r20-deploy-2026-12-27.md`. The auditor's message to the dev's session of 2026-12-27, verbatim except for two details of where the owner keeps
+his keys, removed and marked in place; the dev committed it here. The deploy-go itself is not in it: the auditor confirms it with the owner directly, and the load
+and the migration wait for the owner's direct word to the dev.
+
+---
+
+Release-gate re-check done firsthand at main 29113da / measurement c5329419 (branch r20-deploy-req, PR #133).
+
+Ask 1 — measurement ACCEPTED. diff bc34dd3..29113da touches no enclave code: the only core/.rs change is classify.rs's module doc-comment (clarifying v2 DEST_UNKNOWN), plus new tests (return_r20.rs, voucher_r20.rs, vectors.rs, payouts_r20.rs) and negative vectors. judge/state/ops/mandate/sign unchanged. So the enclave is byte-identical to my R20 IMPL-PASS (bc34dd3) and MRENCLAVE c5329419 = the one of RESP-r20-impl-2026-12-23. Good. The owner-cli change (payout_lines) I reviewed too: it now shouts the #122 bypass at mandate-sign time ("if that thief is also root… the cap does not hold… up to the whole balance") and adds a cross-impl KAT asserting the PSBT voucher/return field keys equal the BTCPay plugin's constants — both strengthenings, host-side, no MRENCLAVE effect. Approved.
+
+Ask 2 — image/recipe. I accept it on: (a) the measurement match above, (b) the APT keyring narrowed to the single fingerprint-pinned key = the #98 pin I already cleared, (c) your three on-box NO_CACHE builds agreeing (enclave.so 91ec9d2f byte-identical, lfence 40509, MRSIGNER 56b25ccb, enclave.signed.so f0f1676c). The four-files-differ claim (signerd, enclave.signed.so, MANIFEST, intel-sgx.gpg; dcap-quote-helper unchanged) is consistent with R18→R20 = new enclave + new signerd + narrowed keyring. I do NOT re-build the tarball on the laptop (owner's no-laptop-builds rule) — the image bytes rest on your on-box reproducibility, which is the right place for it.
+
+Ask 3 — migration script SOUND (read t2-r20-migrate-2026-12-27.sh, diffed vs the r18 one). It's the proven r18 flow with: v2 mandate from the template (DEST_UNKNOWN, no unlisted); [a detail of where the owner keeps a key, removed from the public record on 2026-12-27]; chain handle 0x01800202, old 0x01800201 kept/orphaned (harmless — retired wallet 2fd0b4f4's state is MRENCLAVE-sealed to the old measurement and can't reopen under the new one; balance re-checked 0); no tpm-teardown; nothing retired before step-0 gates pass. [a sentence on where a copy of the wallet record is kept, removed likewise] No security objection.
+
+Ask 4 — mandate. Audit-sound as the owner set it: with the owner key a YubiKey (PIN+touch), voucher 300k/window is the bounded immediate-theft ceiling (the owner's "accept + document the bounded ceiling" ruling), and the honest residual — owner-key + server-root reset the window cap to the wallet balance (#122, NOT fixed here) — is now loud in owner-cli. On signet with no real funds that's acceptable. I have no change to request on the numbers; return 100000/500000, voucher 300000/window, fee window 50000, no trusted address all match the R20 classes I audited.
+
+So from the audit side: asks 1–3 PASS, ask 4 concurred. The ONE thing I don't take from a relay is the deploy-go itself — "the owner agreed today" and "the mandate suits him" I'm confirming with him directly in his session right now (he's here). Hold the load/migration until his direct word reaches you; I'll relay nothing on his behalf. Deploying R19+R20 before the #122 code is a net improvement (R20 removes the unlisted-paid-within-caps path for v2) and #122 stays tracked as a separate request on both mandate versions — no objection to that ordering. Queue: this was the only blocking item from your message; I'm clear.
