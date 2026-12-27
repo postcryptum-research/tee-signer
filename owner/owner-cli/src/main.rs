@@ -231,8 +231,8 @@ fn write_keyfile(
 }
 
 /// `key-passphrase` (issue #135): the SAME key in a NEW file under a NEW passphrase. The old file is opened with
-/// the old passphrase and is not touched; the new file must not exist; the new passphrase must differ from the old
-/// one; the new file is then opened with the new passphrase and its public key compared with the old file's. The old
+/// the old passphrase and is not touched; the new file must not exist; the new passphrase may be
+/// the old one (the owner's decision, 2026-12-27: a fresh file under the same passphrase is his to make); the new file is then opened with the new passphrase and its public key compared with the old file's. The old
 /// hint is not carried over: it says where the OLD passphrase is kept. Old copies still open with the old
 /// passphrase — the caller says so.
 fn rekey_keyfile(old: &Path, old_pass: &str, new: &Path, new_pass: &str, hint: Option<&str>) -> Result<[u8; 65]> {
@@ -240,9 +240,6 @@ fn rekey_keyfile(old: &Path, old_pass: &str, new: &Path, new_pass: &str, hint: O
         bail!("{} exists; refusing to overwrite a key", new.display());
     }
     let kf: KeyFile = serde_json::from_str(&std::fs::read_to_string(old)?)?;
-    if new_pass == old_pass {
-        bail!("REFUSED: the new passphrase is the old one");
-    }
     let new_pass = passphrase_floor(new_pass.to_string(), true)?;
     let hint = hint.map(|h| check_hint(h, &new_pass)).transpose()?;
     let opened = open_key_with(old, old_pass)?;
@@ -4380,9 +4377,8 @@ mod hint_tests {
         let sk = random_p256_key();
         let pk = write_keyfile(&old, &sk, "recovery", "1234", Some("the envelope".into())).unwrap();
         let before = std::fs::read(&old).unwrap();
-        // refusals first: a wrong old passphrase, the same passphrase, a short one, a hint that holds the new one
+        // refusals first: a wrong old passphrase, a short new one, a hint that holds the new one
         assert!(rekey_keyfile(&old, "4321", &new, "five random words here ok", None).is_err());
-        assert!(rekey_keyfile(&old, "1234", &new, "1234", None).is_err());
         assert!(rekey_keyfile(&old, "1234", &new, "abc", None).is_err());
         assert!(rekey_keyfile(&old, "1234", &new, "five random words", Some("five random words")).is_err());
         assert!(!new.exists(), "a refused run leaves no file");
