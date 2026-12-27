@@ -107,7 +107,8 @@ transaction and 0.05 BTC per window of 144 blocks.
    on an old copy of its state, the owner key signs the `anchor` that a rolled-back signer asks for, and the
    window is empty again — one cap per restart, up to the whole balance (the same for the `unlisted`
    budget of a version 1 mandate). Your answer is `owner-cli recover` with the recovery key: it replaces the owner key at once
-   and voids whatever is pending. A `freeze` does not hold (the stolen owner key unfreezes), and the
+   and voids whatever is pending. If the laptop may be controlled, do not open the recovery key on it: the recovery
+   blob is there too, and the two together are the seed. Use another computer, with a copy of `wallet.json`. A `freeze` does not hold (the stolen owner key unfreezes), and the
    zero cap is refused while the thief has a change pending. A controlled
    laptop can also show you one mandate and have the device sign another; a device with its own
    display is a later round.
