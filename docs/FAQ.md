@@ -494,8 +494,8 @@ costs a second signature and a second charge of the window.
 
 ### How do I pay an address that is not on my list — a refund, a new supplier — without an "any address" budget?
 
-*Version 2 mandates (REQ-r20). In the source from the R20 change; the deployed build of 2026-12-15 knows version 1
-only, so nothing here applies to it yet.*
+*Version 2 mandates (REQ-r20). In the source from the R20 change, and on the project's node since the build of
+2026-12-27; a node on an earlier build knows version 1 only.*
 
 A version 2 mandate has no `unlisted` budget. An address you did not list is paid in one of two ways
 ([`POLICY.md`](POLICY.md), "`destinations`, version 2"):
