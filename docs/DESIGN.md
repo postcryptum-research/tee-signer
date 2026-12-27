@@ -273,8 +273,11 @@ Both are P-256 so that TPM_sign's `hw-signer` backends apply unchanged: `yubikey
 key signs payments: together with access to the server it pays up to `voucher.maxPerWindow` per window at once,
 with no timelock and no cancel (THREAT-MODEL V5). The owner's decision of 2026-12-23 (recorded in
 `docs/audit/RESP-r20-impl-2026-12-23.md`): a file-based owner key stays the accepted floor for such a mandate too.
-What a stolen file-based owner key can take at once is then bounded by `voucher.maxPerWindow` per window, and the
-class is off unless the mandate turns it on. `owner-cli` prints this before it signs a mandate with the class on;
+What a stolen file-based owner key can take at once is then bounded by `voucher.maxPerWindow` per window **when
+the thief has no root on the server**; with root as well it is bounded by the wallet's balance, because the same key
+signs the `Anchor` that re-arms a rolled-back state with an empty window (THREAT-MODEL V5; the decision was taken
+with the cap named as the ceiling in both cases and is with the owner again). The class is off unless the mandate
+turns it on. `owner-cli` prints this before it signs a mandate with the class on;
 nothing refuses a file-based key. A hardware owner key takes that power from a thief of the file. So would a
 separate voucher key, which the core supports, but `owner-cli` writes no such key today (THREAT-MODEL V5).
 

@@ -877,8 +877,10 @@ fn payout_lines(m: &Mandate) -> Vec<String> {
                 v.push(format!(
                     "!! voucher: with this class on, your OWNER KEY pays. Whoever holds it and can reach the signer \
                      takes up to {} sat per window to any address, at once: a voucher does not wait the timelock and \
-                     the recovery key cannot cancel it. With the class off, a stolen owner key can only submit a \
-                     change that waits. If the owner key is stolen, what holds is `owner-cli recover` with the recovery key \
+                     the recovery key cannot cancel it. If that thief is also root on the server, the cap does not \
+                     hold: each restart of the signer on an old copy of its state, re-armed by an `anchor` the \
+                     owner key signs, gives the cap again, up to the whole balance. With the class off, a stolen \
+                     owner key can only submit a change that waits. If the owner key is stolen, what holds is `owner-cli recover` with the recovery key \
                      (at once; it voids what is pending) — a freeze does not: the owner key unfreezes.",
                     p.voucher_max_per_window
                 ));

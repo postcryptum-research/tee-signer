@@ -105,8 +105,15 @@ no SGX hardware is needed:
 ```sh
 git clone https://github.com/postcryptum-research/tee-signer.git && cd tee-signer
 git checkout fcdd5be            # the source of the build the T2 node runs
+git checkout c61f185 -- docker/Dockerfile.enclave-build   # the build recipe of today: see the note below
 SIGN=dev ENCLAVE_KEY=$PWD/out/dev-key.pem OUT=$PWD/out/build-1 docker/build-enclave.sh
 ```
+
+The second `checkout` takes one file, the build recipe, from a later commit. The recipe of `fcdd5be` checks the
+file with Intel's repository key against a recorded hash, Intel changed that file on 2026-12-18, and the check now
+stops the build. The later recipe pins the same key by its fingerprint and differs in nothing else; a build made
+this way on 2026-12-27 gave the same measurement
+([details](docs/REPRODUCIBLE-BUILD.md#build)).
 
 The run ends with its verdict, and the `MRENCLAVE` line must equal the published one:
 
@@ -152,7 +159,7 @@ adversaries, invariants and residual risks: [`docs/THREAT-MODEL.md`](docs/THREAT
 ## Status
 
 > [!WARNING]
-> **No external audit yet.** Every round so far, from the policy core (R1) to the TPM chain index (R18), merged
+> **No external audit yet.** Every round so far, from the policy core (R1) to the second version of the mandate (R20), merged
 > only after an IMPL-PASS from an internal AI auditor answering a written request
 > ([`docs/audit/`](docs/audit/PROTOCOL.md)). That is not a professional third-party audit; one comes before any
 > mainnet funds. tee-signer runs on signet; nothing here has touched mainnet.

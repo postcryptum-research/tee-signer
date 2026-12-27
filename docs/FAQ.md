@@ -399,7 +399,10 @@ transaction and 0.05 BTC per window of 144 blocks.
    trusted), which waits the timelock and which you cancel with the recovery key. **If your mandate
    has vouchers on (version 2), the owner key also signs payments:** with the key *and* access to
    the server they pay any address up to `voucher.maxPerWindow` per window at once — no timelock, no
-   cancel. Your answer is `owner-cli recover` with the recovery key: it replaces the owner key at once
+   cancel. **If they are also root on the server, that cap does not hold them:** root restarts the signer
+   on an old copy of its state, the owner key signs the `anchor` that a rolled-back signer asks for, and the
+   window is empty again — one cap per restart, up to the whole balance (the same for the `unlisted`
+   budget of a version 1 mandate). Your answer is `owner-cli recover` with the recovery key: it replaces the owner key at once
    and voids whatever is pending. A `freeze` does not hold (the stolen owner key unfreezes), and the
    zero cap is refused while the thief has a change pending. A controlled
    laptop can also show you one mandate and have the device sign another; a device with its own
@@ -506,8 +509,11 @@ gives away before you sign the mandate.
 **What turning vouchers on costs you: your owner key becomes a key that pays.** Without vouchers a stolen owner key
 can only submit a change that waits the timelock, and you cancel it. With vouchers on, whoever holds the owner key
 *and* can reach the signer (the server) pays any address up to `voucher.maxPerWindow` per window, at once: a voucher
-does not wait and the recovery key cannot cancel it. So set that cap to what you can lose in one window, keep the
-owner key on a YubiKey (touch for every signature). If the key is gone, the one answer that holds is
+does not wait and the recovery key cannot cancel it. **The cap is the limit only while that thief is not root on
+the server.** Root can restart the signer on an old copy of its state; the signer then refuses to work until the
+owner's `anchor`, and the stolen owner key signs it. The window comes back empty, so each restart gives the cap once
+more, up to the whole balance. So set that cap to what you can lose in one window, keep on the hot wallet only what
+you can lose altogether, and keep the owner key on a YubiKey (touch for every signature). If the key is gone, the one answer that holds is
 `owner-cli recover` with the recovery key: it replaces the owner key at once and voids whatever is pending, and
 vouchers of the old key are refused from then on. `freeze` does not hold against this thief (the owner key
 unfreezes), and a zero cap is refused while a change of theirs is pending (`POLICY_PENDING`).
