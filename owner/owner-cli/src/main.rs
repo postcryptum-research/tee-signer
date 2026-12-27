@@ -87,8 +87,8 @@ fn passphrase(prompt: &str, confirm: bool) -> Result<String> {
 }
 
 /// Owner's rule (2026-11-10): a floor of 4 characters, not 8 — a passphrase the owner forgets or
-/// sticks to the monitor protects nothing; the keyfile relies on scrypt (N=2^18) and on never
-/// leaving the owner's machine. Checked when a passphrase is SET (`setting`), not when it is used —
+/// sticks to the monitor protects nothing. A floor, not advice: a keyfile on removable media faces offline
+/// guessing, and the FAQ asks for a long passphrase there (#134). Checked when a passphrase is SET (`setting`), not when it is used —
 /// from the prompt and from `OWNER_PASSPHRASE` alike (#20: an empty variable in a script is not a
 /// passphrase).
 fn passphrase_floor(a: String, setting: bool) -> Result<String> {
@@ -157,14 +157,10 @@ fn kdf(pass: &str, salt: &[u8], log_n: u8, r: u32, p: u32) -> Result<[u8; 32]> {
 }
 
 fn keygen(path: &Path, role: &str, hint: Option<&str>) -> Result<[u8; 65]> {
-    use aes_gcm::aead::{Aead, KeyInit};
-    use aes_gcm::{Aes256Gcm, Nonce};
-    use rand::RngCore;
     if path.exists() {
         bail!("{} exists; refusing to overwrite a key", path.display());
     }
     let sk = random_p256_key();
-    let pk = sk.verifying_key().to_sec1_point(false);
     let pass = passphrase(&format!("passphrase for the {role} key"), true)?;
     // The hint is written at creation, because the owner will not remember it either (owner, 2026-11-12):
     // without --hint, ask for it when a human is at the terminal (Enter = none). Non-interactive runs
@@ -186,12 +182,28 @@ fn keygen(path: &Path, role: &str, hint: Option<&str>) -> Result<[u8; 65]> {
         None => None,
     };
     let hint = hint.map(|h| check_hint(h, &pass)).transpose()?;
+    write_keyfile(path, &sk, role, &pass, hint)
+}
+
+/// Encrypt a P-256 key under `pass` and write it as a NEW keyfile (never over an existing one): a fresh salt and
+/// nonce, scrypt N = 2^18, AES-256-GCM. The body of `keygen`, and of `key-passphrase`.
+fn write_keyfile(
+    path: &Path,
+    sk: &p256::ecdsa::SigningKey,
+    role: &str,
+    pass: &str,
+    hint: Option<String>,
+) -> Result<[u8; 65]> {
+    use aes_gcm::aead::{Aead, KeyInit};
+    use aes_gcm::{Aes256Gcm, Nonce};
+    use rand::RngCore;
+    let pk = sk.verifying_key().to_sec1_point(false);
     let mut salt = [0u8; 16];
     rand::thread_rng().fill_bytes(&mut salt);
     let mut nonce = [0u8; 12];
     rand::thread_rng().fill_bytes(&mut nonce);
     let (log_n, r, p) = (18u8, 8u32, 1u32);
-    let mut key = kdf(&pass, &salt, log_n, r, p)?;
+    let mut key = kdf(pass, &salt, log_n, r, p)?;
     let cipher = Aes256Gcm::new((&key).into());
     let mut scalar = sk.to_bytes();
     let ct = cipher.encrypt(Nonce::from_slice(&nonce), scalar.as_slice()).map_err(|_| anyhow!("gcm"))?;
@@ -216,6 +228,32 @@ fn keygen(path: &Path, role: &str, hint: Option<&str>) -> Result<[u8; 65]> {
     let mut out = [0u8; 65];
     out.copy_from_slice(pk.as_bytes());
     Ok(out)
+}
+
+/// `key-passphrase` (issue #135): the SAME key in a NEW file under a NEW passphrase. The old file is opened with
+/// the old passphrase and is not touched; the new file must not exist; the new passphrase must differ from the old
+/// one; the new file is then opened with the new passphrase and its public key compared with the old file's. The old
+/// hint is not carried over: it says where the OLD passphrase is kept. Old copies still open with the old
+/// passphrase — the caller says so.
+fn rekey_keyfile(old: &Path, old_pass: &str, new: &Path, new_pass: &str, hint: Option<&str>) -> Result<[u8; 65]> {
+    if new.exists() {
+        bail!("{} exists; refusing to overwrite a key", new.display());
+    }
+    let kf: KeyFile = serde_json::from_str(&std::fs::read_to_string(old)?)?;
+    if new_pass == old_pass {
+        bail!("REFUSED: the new passphrase is the old one");
+    }
+    let new_pass = passphrase_floor(new_pass.to_string(), true)?;
+    let hint = hint.map(|h| check_hint(h, &new_pass)).transpose()?;
+    let opened = open_key_with(old, old_pass)?;
+    let Signer::File(sk) = &opened.signer else { bail!("not a keyfile") };
+    let pk = write_keyfile(new, sk, &kf.role, &new_pass, hint)?;
+    let check = open_key_with(new, &new_pass)?;
+    if check.pk != opened.pk || pk != opened.pk || pubkey_of(new)? != pubkey_of(old)? {
+        std::fs::remove_file(new)?;
+        bail!("check failed: the new file does not hold the same key; it was removed, the old file is untouched");
+    }
+    Ok(pk)
 }
 
 /// Where a P-256 owner/recovery/witness key lives. The enclave never learns which: the message
@@ -2376,6 +2414,20 @@ enum Cmd {
         #[arg(long)]
         clear: bool,
     },
+    /// Write the SAME key into a NEW keyfile under a NEW passphrase (issue #135). Asks the old passphrase, then the
+    /// new one twice. The old file is not changed and still opens with the old passphrase: put the new file on fresh
+    /// media and destroy the old copies.
+    KeyPassphrase {
+        /// The existing keyfile.
+        #[arg(long)]
+        key: PathBuf,
+        /// The new keyfile; must not exist.
+        #[arg(long)]
+        out: PathBuf,
+        /// Where the NEW passphrase is kept (the old hint is not carried over).
+        #[arg(long)]
+        hint: Option<String>,
+    },
     /// Print a key's public key (keyfile path, `tpm:<handle>` or `piv:<slot>[@<serial>]`; a YubiKey needs no PIN for this).
     Pubkey {
         #[arg(long)]
@@ -2928,6 +2980,42 @@ fn main() -> Result<()> {
             }
             std::fs::rename(&tmp, &path)?;
             println!("hint {} for {}", if kf.hint.is_some() { "set" } else { "cleared" }, path.display());
+            return Ok(());
+        }
+        Cmd::KeyPassphrase { key, out, hint } => {
+            if out.exists() {
+                bail!("{} exists; refusing to overwrite a key", out.display());
+            }
+            let kf: KeyFile = serde_json::from_str(&std::fs::read_to_string(key)?)?;
+            check_keyfile_params(&kf)?;
+            if let (Some(h), Err(_)) = (kf.hint.as_deref(), std::env::var("OWNER_PASSPHRASE")) {
+                eprintln!("hint for the {} key: {h}", kf.role);
+            }
+            let old_pass = passphrase(&format!("CURRENT passphrase for the {} key", kf.role), false)?;
+            let probe = open_key_with(key, &old_pass)?; // a wrong passphrase stops here, before the new one is asked
+            drop(probe);
+            // scripts and tests: OWNER_PASSPHRASE is the current one, OWNER_NEW_PASSPHRASE the new one
+            let new_pass = match std::env::var("OWNER_NEW_PASSPHRASE") {
+                Ok(p) => p,
+                Err(_) => {
+                    let a = rpassword::prompt_password(format!("NEW passphrase for the {} key: ", kf.role))?;
+                    if rpassword::prompt_password("again: ")? != a {
+                        bail!("passphrases differ");
+                    }
+                    a
+                }
+            };
+            let pk = rekey_keyfile(key, &old_pass, out, &new_pass, hint.as_deref())?;
+            println!("same key ({}…), new passphrase: {}", &hex::encode(pk)[..16], out.display());
+            println!(
+                "the old file {} is unchanged and STILL OPENS WITH THE OLD PASSPHRASE, and so does every copy of it: \
+                 move the new file to fresh media, check it there (recovery key: `recovery-verify`), then destroy the \
+                 old media — deleting the file from a flash drive does not erase it",
+                key.display()
+            );
+            if hint.is_none() {
+                println!("no hint in the new file (the old hint described the old passphrase); set one with `key-hint --key {} --set …`", out.display());
+            }
             return Ok(());
         }
         Cmd::Keygen { out, role, backend, handle, hint } => {
@@ -4282,7 +4370,34 @@ mod piv_locator_tests {
 
 #[cfg(test)]
 mod hint_tests {
-    use super::check_hint;
+    use super::{check_hint, open_key_with, random_p256_key, rekey_keyfile, write_keyfile, KeyFile};
+
+    #[test]
+    fn key_passphrase_writes_the_same_key_under_the_new_passphrase() {
+        let d = std::env::temp_dir().join(format!("owner-cli-rekey-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (old, new) = (d.join("old.key"), d.join("new.key"));
+        let sk = random_p256_key();
+        let pk = write_keyfile(&old, &sk, "recovery", "1234", Some("the envelope".into())).unwrap();
+        let before = std::fs::read(&old).unwrap();
+        // refusals first: a wrong old passphrase, the same passphrase, a short one, a hint that holds the new one
+        assert!(rekey_keyfile(&old, "4321", &new, "five random words here ok", None).is_err());
+        assert!(rekey_keyfile(&old, "1234", &new, "1234", None).is_err());
+        assert!(rekey_keyfile(&old, "1234", &new, "abc", None).is_err());
+        assert!(rekey_keyfile(&old, "1234", &new, "five random words", Some("five random words")).is_err());
+        assert!(!new.exists(), "a refused run leaves no file");
+        // the run
+        assert_eq!(rekey_keyfile(&old, "1234", &new, "five random words here ok", Some("the manager")).unwrap(), pk);
+        assert!(open_key_with(&new, "1234").is_err(), "the old passphrase does not open the new file");
+        assert_eq!(std::fs::read(&old).unwrap(), before, "the old file is untouched");
+        let kf: KeyFile = serde_json::from_str(&std::fs::read_to_string(&new).unwrap()).unwrap();
+        assert_eq!((kf.role.as_str(), kf.hint.as_deref()), ("recovery", Some("the manager")));
+        // never over an existing file
+        assert!(rekey_keyfile(&old, "1234", &new, "another long passphrase", None).is_err());
+        std::fs::remove_file(&old).unwrap();
+        std::fs::remove_file(&new).unwrap();
+        std::fs::remove_dir(&d).unwrap();
+    }
 
     #[test]
     fn hint_never_contains_the_passphrase() {

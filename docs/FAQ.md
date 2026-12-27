@@ -1016,6 +1016,25 @@ lives:** the coins are safe but the backstop is gone — `rotate-owner` cannot c
 key, so initialise a new wallet with a new recovery key and sweep to it under the mandate. **Both
 lost:** the coins are gone. That is the two-of-two the design rests on; hence two media, two places.
 
+### Can I change a keyfile's passphrase?
+
+Yes, for a key kept as a file (the recovery key, or an owner key file); a TPM or YubiKey key has a PIN of its
+device instead. The command writes the **same key** into a **new file** under a new passphrase and leaves the old
+file as it is:
+
+```sh
+./owner-cli key-passphrase --key /media/USB1/recovery.key --out /media/USB3/recovery.key --hint "password manager, entry tee-recovery"
+./owner-cli recovery-verify --wallet ~/tee-owner/wallet.json --recovery-key /media/USB3/recovery.key   # the new file opens the blob
+```
+
+It asks the current passphrase, then the new one twice, opens the new file with the new passphrase and compares
+its public key with the old file's. Nothing changes for the wallet or the signer: the key is the same, so no new
+wallet is needed. What the command cannot do is take the old passphrase out of the world: **every old copy still
+opens with the old passphrase.** Put the new file on fresh media, check it there, then destroy the old media;
+deleting a file from a flash drive does not erase it. The old hint is not carried over, because it described the
+old passphrase. If someone else may already hold an old copy, a new passphrase does not help: that needs a new
+wallet ([CONTINUITY.md](CONTINUITY.md)).
+
 ### I forget passphrases. Can a key carry a hint?
 
 Yes — a hint that says **where** the passphrase is kept, never **what** it is or what it looks like.
