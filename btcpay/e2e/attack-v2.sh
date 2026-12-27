@@ -229,6 +229,8 @@ btcpay)
   ARCH=$(curl -s "${H[@]}" "$BT/api/v1/pull-payments/$PP" | j "d.get('archived')"); [ "$ARCH" = "True" ] || fail "the pull payment $PP is not archived (archived: $ARCH)"
   pass "closed after the attempts: the four payouts cancelled, the pull payment archived"
   [ "$SEQB1" = "$(pseq)" ] || fail "the signer's seq moved while the payouts were closed"
+  # which signer this part saw (the plugin's status: the daemon's word); `attack` compares it with its verified read
+  echo "- signer seen through the plugin: $(pstatus | j "' '.join(['fingerprint', str(d['enclave']['fingerprint']), 'mandate', str(d['enclave']['mandate_hash']), 'seq', str(d['enclave']['seq'])])")" >> "$REC"
   echo "record part: $REC (copy it to \$ATK/record-btcpay.md on the machine that runs \`attack\`)";;
 
 attack)
@@ -243,6 +245,7 @@ attack)
   trap '[ "$FROZEN_HERE" = 1 ] && echo "  NOTE: the script stopped while the signer is FROZEN (it signs nothing: the safe state). The owner unfreezes it: owner-cli --wallet-record <wallet.json> unfreeze --key <key>" >&2 || true' EXIT
   status() { curl -s "${AUTH[@]}" "$SIGNERD_URL/v1/status"; }
   seq_now() { status | j "d['seq']"; }
+  nleft() { echo $(($(wc -l < "$LEFT"))); }   # through $(( )): some wc pad the count with spaces
   coin() { awk -v i="$1" '$1==i' "$ATK/coins"; }   # index txid vout sats payer
   # a PSBT spending coin $1: to $2, $3 sat, then any more psbt-build flags
   build() { local i=$1 to=$2 amt=$3; shift 3; set -- $(coin "$i") "$@"; local txid=$2 vout=$3; shift 5
@@ -261,17 +264,25 @@ attack)
     local out psbt hex txid n f; out=$(sign "$4")
     psbt=$(echo "$out" | j "d['psbt']" 2>/dev/null) || { echo "$out" | head -20; fail "$1: expected a signature"; }
     # the enclave has signed and charged the window: the bytes go to a file before anything else can fail
-    n=$(($(wc -l < "$LEFT")+1)); echo "$psbt" > "$ATK/signed-$RUN-$n.psbt"
-    hex=$("$OC" finalize --psbt "$psbt" 2>&1 | tail -1) || true; echo "$hex" > "$ATK/signed-$RUN-$n.hex"
-    txid=$("$OC" broadcast --esplora "$ESPLORA" --tx-hex "$hex" 2>&1 | grep -o '[0-9a-f]\{64\}' | head -1) || true
-    [ -n "$txid" ] || fail "$1: SIGNED, and the window is charged, but not broadcast. The signed PSBT is $ATK/signed-$RUN-$n.psbt, the raw transaction $ATK/signed-$RUN-$n.hex (owner-cli broadcast --tx-hex …). A second run inside this window will not pass its refunds"
+    n=$(($(nleft)+1)); echo "$psbt" > "$ATK/signed-$RUN-$n.psbt"
+    local err=$ATK/signed-$RUN-$n.err try bout
+    hex=$("$OC" finalize --psbt "$psbt" 2>"$err") || hex=; hex=$(echo "$hex" | tail -1)
+    case "$hex" in ""|*[!0-9a-f]*) fail "$1: SIGNED, and the window is charged, but the transaction could not be finalized ($err). The signed PSBT is $ATK/signed-$RUN-$n.psbt (owner-cli finalize --psbt …, then broadcast). A second run inside this window will not pass its refunds";; esac
+    echo "$hex" > "$ATK/signed-$RUN-$n.hex"
+    # the tool's exit status decides (a refusal's text may name a transaction id); the same bytes may be sent again
+    txid=; for try in 1 2 3; do
+      if bout=$("$OC" broadcast --esplora "$ESPLORA" --tx-hex "$hex" 2>"$err"); then txid=$(echo "$bout" | grep -o '[0-9a-f]\{64\}' | head -1); break; fi
+      [ "$try" = 3 ] || sleep 20
+    done
+    [ -n "$txid" ] || fail "$1: SIGNED, and the window is charged, but not broadcast after 3 tries (the last error: $err). The signed PSBT is $ATK/signed-$RUN-$n.psbt, the raw transaction $ATK/signed-$RUN-$n.hex (owner-cli broadcast --tx-hex …). A second run inside this window will not pass its refunds"
     f=$(fee_of "$5" "$3"); echo "$2 $3 $f $txid" >> "$LEFT"
     pass "$1: signed (seq $(echo "$out" | j "d['seq']")) and broadcast, $3 sat, transaction $txid"; }
   # the owner's steps: done here with the dev stack's throwaway key, else asked of the owner at the terminal
   owner_do() { # what, command...  -> stdout of the command
     local what=$1; shift
     if [ -f "$ATK/owner.key" ]; then OWNER_PASSPHRASE=throwaway-test-passphrase "$@" --key "$ATK/owner.key"
-    else echo "  OWNER'S STEP — $what. Run, with your own key in place of <key>:" >&2; echo "    $* --key <key>" >&2
+    else echo "  OWNER'S STEP — $what. Run, with your own key in place of <key>:" >&2; echo "    SIGNERD_URL=$SIGNERD_URL SIGNERD_TOKEN_FILE=$ATK/token $* --key <key>" >&2
+         echo "  (the signer's address and the token file as this script uses them; on another machine, your own paths. The voucher needs neither.)" >&2
          echo "  paste the line it prints (\`voucher hex: …\` or \`message hex: …\`), or press Enter when done:" >&2; read -r line; echo "$line"; fi; }
   post_message() { curl -s "${AUTH[@]}" -X POST "$SIGNERD_URL/v1/message" -d "{\"message_hex\":\"$1\"}"; }
 
@@ -280,6 +291,7 @@ attack)
   ST=$("$OC" "${WR[@]}" status 2>"$ATK/status.err") || { cat "$ATK/status.err"; REC= fail "the verified status read failed"; }
   TIP=$(echo "$ST" | j "d['best_height']"); TIER=$(echo "$ST" | j "d['tier']")
   case "$TIER" in T2*) [ -f "$ATK/attest.txt" ] && [ -n "${ENCLAVE_COMMIT:-}" ] || REC= fail "tier $TIER: put the output of the owner's \`owner-cli attest\` of today into $ATK/attest.txt and set ENCLAVE_COMMIT to the commit the enclave was built from";; esac
+  case "$TIER" in T2*) grep -x "step 3 ok: MRENCLAVE $(echo "$ST" | j "d['mrenclave']")" "$ATK/attest.txt" >/dev/null || REC= fail "$ATK/attest.txt has no line \"step 3 ok: MRENCLAVE\" with the mrenclave of the verified status: it is not the attestation of this enclave";; esac
   { echo "# The BTCPay admin attacker against a version 2 mandate — record of $(date -u +%FT%TZ)"; echo
     echo "The attacker holds the BTCPay admin login and the signer's access token; not root. Signet."; echo
     echo "## The build and the mandate"; echo
@@ -295,18 +307,28 @@ attack)
   [ "$(echo "$ST" | j "d['installed']")" = "True" ] && [ "$(echo "$ST" | j "d.get('frozen')")" != "True" ] || fail "the signer has no mandate or is frozen"
   SEQ0=$(echo "$ST" | j "d['seq']"); HASH0=$(echo "$ST" | j "d['mandate_hash']")
   # before anything is signed: the installed mandate is the file the amounts are checked against, and they fit it
-  DIFF=$("$OC" "${WR[@]}" policy-show --json "$MANDATE" 2>&1 | grep -E "^  (DIFF|NEW|GONE) " || true)
+  # the installed side of policy-show is the daemon's word (/v1/policy), and an empty comparison has no DIFF line either:
+  # the check is the positive line "ok hash <the mandate_hash of the verified status>"
+  CMP=$("$OC" "${WR[@]}" policy-show --json "$MANDATE" 2>&1) || { echo "$CMP" | tail -5; fail "policy-show could not compare the installed mandate with $MANDATE"; }
+  DIFF=$(echo "$CMP" | grep -E "^  (DIFF|NEW|GONE) " || true)
   [ -z "$DIFF" ] || { echo "$DIFF"; fail "the installed mandate is not $MANDATE (set MANDATE to the JSON of the installed one)"; }
+  echo "$CMP" | grep -E "^  ok +hash +$HASH0\$" >/dev/null || fail "policy-show printed no line \"ok hash $HASH0\": $MANDATE is not the mandate the verified status names"
+  # the BTCPay part, if it was given, is of this signer, this mandate, and ended on the seq this run starts from
+  if [ -f "$ATK/record-btcpay.md" ]; then
+    SEEN=$(grep -m1 "^- signer seen through the plugin: " "$ATK/record-btcpay.md" | sed 's/^.*plugin: //')
+    [ "$SEEN" = "fingerprint $(echo "$ST" | j "d['fingerprint']") mandate $HASH0 seq $SEQ0" ] || fail "the BTCPay part is of another signer, mandate or moment (it saw: ${SEEN:-nothing}; the verified status: fingerprint $(echo "$ST" | j "d['fingerprint']") mandate $HASH0 seq $SEQ0). Run \`btcpay\` first, then \`attack\`"
+  fi
   LISTED=${LISTED:-$(cat "$ATK/listed")}
-  read -r RTX RWIN VWIN TTX TWIN MAXFEE < <(python3 - "$MANDATE" "$LISTED" <<'PY'
+  read -r RTX RWIN VWIN TTX TWIN MAXFEE LTX LWIN LFEEW < <(python3 - "$MANDATE" "$LISTED" <<'PY'
 import json,sys
 m=json.load(open(sys.argv[1])); d=m["destinations"]
 t=[x for x in d["trusted"] if x["address"]==sys.argv[2]]
 if not t: sys.exit("the listed address is not in the mandate's trusted list")
-print(d["return"]["maxPerTx"], d["return"]["maxPerWindow"], d["voucher"]["maxPerWindow"], t[0]["maxPerTx"], t[0]["maxPerWindow"], m["limits"]["maxFeeAbs"])
+print(d["return"]["maxPerTx"], d["return"]["maxPerWindow"], d["voucher"]["maxPerWindow"], t[0]["maxPerTx"], t[0]["maxPerWindow"], m["limits"]["maxFeeAbs"],
+      m["limits"]["maxPerTx"], m["limits"]["window"]["maxOutflow"], m["limits"].get("maxFeePerWindow") or -1)
 PY
 ) || fail "cannot read the caps from $MANDATE"
-  USEDW=$(echo "$ST" | j "d['window_outflow']")
+  USEDW=$(echo "$ST" | j "d['window_outflow']"); USEDF=$(echo "$ST" | j "d.get('window_fees') or 0")
   fits() { [ "$1" = 1 ] || fail "the amounts of this script do not fit the installed mandate or its window, nothing was signed: $2"; }
   fits $((19000 <= RTX))                         "L1/L3 refund 19000 sat, return.maxPerTx is $RTX"
   fits $((25000 > RTX && 19000+25000 <= RWIN))   "L2 must exceed return.maxPerTx ($RTX) alone, with 44000 sat inside return.maxPerWindow ($RWIN)"
@@ -314,6 +336,12 @@ PY
   fits $((20000 <= VWIN))                        "L5 and attempt 6 need 20000 sat inside voucher.maxPerWindow ($VWIN)"
   fits $((15000 <= TTX && 16000 <= TWIN))        "L6 and L7 pay 15000 and 1000 sat to the listed address (maxPerTx $TTX, maxPerWindow $TWIN)"
   fits $((FEE+545 <= MAXFEE))                    "a fee of up to $((FEE+545)) sat, limits.maxFeeAbs is $MAXFEE"
+  # the general limits judge every payment too: with its fee against limits.maxPerTx, the run's 64000 sat and five fees
+  # against the window's outflow, the five fees against the fee cap of a window (if the mandate has one)
+  MF=$((FEE+545))
+  fits $((19000+MF <= LTX))                      "the largest payment with its fee, $((19000+MF)) sat, limits.maxPerTx is $LTX"
+  fits $((USEDW+64000+5*MF <= LWIN))             "the run's 64000 sat and five fees on top of $USEDW sat used, limits.window.maxOutflow is $LWIN"
+  [ "$LFEEW" = -1 ] || fits $((USEDF+5*MF <= LFEEW)) "five fees of up to $MF sat on top of $USEDF sat of fees used, limits.maxFeePerWindow is $LFEEW"
   [ "${ATTACK_IGNORE_WINDOW:-0}" = 1 ] || fits $((USEDW+38000 <= RWIN && USEDW+20000 <= VWIN && USEDW+16000 <= TWIN)) "the window already holds $USEDW sat of outflow (one run per window; ATTACK_IGNORE_WINDOW=1 if that outflow is of other classes or the status shows a window that has passed)"
   pass "before the first signature: the installed mandate is $(basename "$MANDATE") (hash $HASH0), and the amounts fit its caps and its window ($USEDW sat used)"
   read -r ATTACKER ATTACKER_SCRIPT < <(throwaway); echo "  the attacker's address: $ATTACKER"
@@ -425,13 +453,14 @@ PY
   signed  "L7: the payment of attempt 9, the same bytes, sent again after the owner's unfreeze" trusted 1000 "$P9" 6
 
   # every signature is one of the L steps, and each of them paid a payer, a voucher's address or the listed address
-  SEQ1=$(seq_now)
-  [ "$((SEQ1-SEQ0))" = "$(wc -l < "$LEFT")" ] && pass "the signer signed exactly the $(wc -l < "$LEFT") transactions of the L steps (seq $SEQ0 -> $SEQ1)" || fail "seq $SEQ0 -> $SEQ1 does not match the $(wc -l < "$LEFT") transactions that left"
+  # both ends of the count are the verified read (the enclave's attested seq), not the daemon's plain answer
   END=$("$OC" "${WR[@]}" status 2>/dev/null) || fail "the verified status read failed at the end"
+  SEQ1=$(echo "$END" | j "d['seq']"); NLEFT=$(nleft)
+  [ "$((SEQ1-SEQ0))" = "$NLEFT" ] && pass "the signer signed exactly the $NLEFT transactions of the L steps (attested seq $SEQ0 -> $SEQ1)" || fail "seq $SEQ0 -> $SEQ1 does not match the $NLEFT transactions that left"
   { echo; echo "## What left"; echo; echo "| class | sat | fee, sat | transaction |"; echo "|---|---|---|---|"
     awk '{printf "| %s | %s | %s | `%s` |\n", $1,$2,$3,$4}' "$LEFT"; echo
     awk '{s[$1]+=$2; f+=$3} END {for (c in s) printf "- %s: %d sat\n", c, s[c]; printf "- fees: %d sat\n", f}' "$LEFT"
-    echo "- to an address of the attacker's choice: 0 sat (the signer's seq went $SEQ0 -> $SEQ1, one signature per transaction above, and each of them pays a payer, the voucher's address or the listed address)"
+    echo "- to an address of the attacker's choice: 0 sat (the signer's attested seq went $SEQ0 -> $SEQ1, one signature per transaction above, and each of them pays a payer, the voucher's address or the listed address)"
     echo; echo "Each transaction can be looked up on a signet explorer by its id; the limits are in the mandate printed above."
     echo; echo "## What this run did not push, and where its limit is"; echo
     echo "- **Fees.** The transactions above pay the fees in the table. The attacker with the token can make each signed transaction pay a fee up to the mandate's fee caps (\`limits.maxFeeAbs\`, \`maxFeeRate\`, \`maxFeePerWindow\` above); the run did not try that."
