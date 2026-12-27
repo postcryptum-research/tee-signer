@@ -95,6 +95,13 @@ permitted floor). Write the passphrases down somewhere safe: nothing can recover
 characters — pick one you will still know in a year; the keyfile is scrypt-hardened and must never
 leave your machine, which is what a short passphrase relies on.
 
+**The recovery key's passphrase must be long.** That key is the one file here that is made to leave the machine: it
+lives on removable media. Whoever holds such a medium can try passphrases for as long as they like, and scrypt only
+makes each try slower: four digits are ten thousand tries, a matter of hours on one ordinary computer. If the recovery
+blob is within the same person's reach (a copy of `wallet.json`), the passphrase is then all that stands between them
+and the seed. Use several random words, or fifteen or more random characters; the tool's floor of 4 is a floor, not
+advice. The same holds for an owner key kept as a file on a drive.
+
 Carry the two public keys to the server:
 
 ```sh
