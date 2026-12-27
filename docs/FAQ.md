@@ -101,6 +101,7 @@ blob is within the same person's reach (a copy of `wallet.json`), the passphrase
 and the seed. Use five or more random words, or fifteen or more random characters; the tool's floor of 4 is a floor, not
 advice. A passphrase this long gets written down: keep the note apart from the drives (a password manager will do);
 beside the drive it protects nothing. The same holds for an owner key kept as a file on a drive.
+If the passphrase of a key you already have is short, see [Can I change a keyfile's passphrase?](#can-i-change-a-keyfiles-passphrase).
 
 Carry the two public keys to the server:
 
