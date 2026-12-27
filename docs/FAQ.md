@@ -92,15 +92,15 @@ cd owner/owner-cli/target/debug
 The recovery key asks a passphrase and goes on two USB drives in two places; the owner key lives
 inside the laptop's TPM (a YubiKey is setup 2; an encrypted keyfile on a third drive is the
 permitted floor). Write the passphrases down somewhere safe: nothing can recover them. A passphrase is at least 4
-characters — pick one you will still know in a year; the keyfile is scrypt-hardened and must never
-leave your machine, which is what a short passphrase relies on.
+characters — pick one you will still know in a year.
 
 **The recovery key's passphrase must be long.** That key is the one file here that is made to leave the machine: it
 lives on removable media. Whoever holds such a medium can try passphrases for as long as they like, and scrypt only
-makes each try slower: four digits are ten thousand tries, a matter of hours on one ordinary computer. If the recovery
+makes each try slower: four digits are ten thousand tries, less than half an hour on an ordinary eight-core computer (one try takes about 0.6 s on one core). If the recovery
 blob is within the same person's reach (a copy of `wallet.json`), the passphrase is then all that stands between them
-and the seed. Use several random words, or fifteen or more random characters; the tool's floor of 4 is a floor, not
-advice. The same holds for an owner key kept as a file on a drive.
+and the seed. Use five or more random words, or fifteen or more random characters; the tool's floor of 4 is a floor, not
+advice. A passphrase this long gets written down: keep the note apart from the drives (a password manager will do);
+beside the drive it protects nothing. The same holds for an owner key kept as a file on a drive.
 
 Carry the two public keys to the server:
 
