@@ -179,7 +179,7 @@ the record run above is the one to read for control flow and memory access.
 `raw.txt` (the tool's output and the script per function), and `BUILD` (the full MRENCLAVE, the commit and the
 runner's run with the same measurement). The node runs `c5329419` (R19 and R20) since 2026-12-27; its record is one complete run of the same script
 (2026-12-27 19:48Z to 2026-12-28 05:04Z), function by function only: the whole-operation scripts and the multiplication
-pass below are tied to `b4a68619`'s addresses and were not repeated on it. The two earlier records are one complete run each of the script as committed
+pass below are tied to `b4a68619`'s addresses and were not repeated on it. What ties the two builds instead is `compare-builds.py` (this directory): it compares the instructions of the checked crates' functions, and of any function named after them, between two `enclave.so`, with addresses normalised; its output for the two builds is `records/c5329419/compare-builds.txt`, the command in `BUILD`. The two earlier records are one complete run each of the script as committed
 (2026-12-17 21:26Z to 2026-12-18 06:54Z, limits 900 s and 6000 s); the earlier logs, made while the script was
 still changing and patched by partial reruns, are in the branch's history only.
 

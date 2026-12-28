@@ -19,7 +19,13 @@ alone on 2026-12-28 under MEMORY=16g, both passes were killed at the limit, afte
 diffie_hellman-memory-2026-12-28/ (ct.log, raw.txt, and mem.log with the container's memory every 30 s; the first
 container in mem.log is the control).
 same instructions as b4a68619 (2026-12-28, tools/ct-check/compare-builds.py on the two enclave.so, sha256 6f57e585… and
-91ec9d2f…): the 63 checked function names (69 copies) have the same instructions in both builds once addresses are
-normalised, and so have the four whole operations of records/b4a68619/whole that are not among them (ChainKey::derive,
-ChainKey::sign, recovery::encrypt, recovery::kdf). Not compared: data, and callees outside those names (memcpy, the
-allocator, sgx_read_rand). This is a comparison of code, not a run of the whole-operation scripts on this binary.
+91ec9d2f…; output in compare-builds.txt): all 69 functions of the crates the check takes its names from (63 names; the
+check covers 63 of the 69) have the same instructions in both builds once addresses are normalised, and so have the
+four whole operations of records/b4a68619/whole (ChainKey::derive, ChainKey::sign, recovery::encrypt, recovery::kdf)
+and the functions those operations ran without a stub where they are functions of their own (the digest and HMAC
+finalisation, the AES-GCM tag, polyval, black_box, the memcpy family): the "OP same" lines. The script keeps the name
+of a function called through the +lvi-cfi thunk (the name stands in the address load's comment; the first version of
+the script dropped it — the co-author's read; the result is the same with it kept). Not compared: data, the
+allocator, sgx_read_rand. This is a comparison of code, not a run of the whole-operation scripts on this binary.
+command: compare-builds.py <enclave.so of b4a68619> <enclave.so of c5329419> "ChainKey.*::(derive|sign)$"
+  "recovery::(encrypt|kdf)$" "hkdf::|hmac::|digest::|aes_gcm::|ctr::|polyval::|black_box|memcpy"
