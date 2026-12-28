@@ -1,0 +1,92 @@
+binary: enclave.so
+MRENCLAVE: not given
+commit: not given
+sha256: 91ec9d2f05c46b030a942c5b52c2005d848b3c29b60dda40768ad3f4b7fff1f5
+image:  binsec/binsec@sha256:2a51e455f055874d71cbf030a778e8be19455876bcd57c1845c163fed6fc482f
+limit:  900 s per function, 6000 s for the pass under the overflow assumption
+overflow checks in the binary: 211 jumps
+
+== 1. control (must be insecure)
+  <p256::arithmetic::scalar::Scalar as crypto_bigint::traits::Invert>::invert_vartime: insecure
+
+== 2. every function of the curve stack that is not public-input, and the hash / cipher leaves
+  secure    000000000003ec30  aes::soft::fixslice::aes256_encrypt
+  secure    000000000003f170  aes::soft::fixslice::aes256_key_schedule
+  secure    000000000006a430  crypto_bigint::limb::ct::<impl ctutils::traits::ct_eq::CtEqSlice for crypto_bigint::limb::Limb>::ct_eq_slice
+  secure*   0000000000065b10  crypto_bigint::modular::mul::mul_montgomery_form
+  secure    0000000000065e60  crypto_bigint::modular::mul::square_montgomery_form
+  secure    000000000006a700  crypto_bigint::modular::pow::pow_init
+  secure*   0000000000066f10  crypto_bigint::modular::safegcd::invert_odd_mod_precomp
+  public    0000000000067660  crypto_bigint::modular::safegcd::invert_odd_mod_precomp
+      by reach (insecure on secret inputs, and nothing but public-input code refers to it): <p256::arithmetic::scalar::Scalar as crypto_bigint::traits::Invert>::invert_vartime
+  secure    0000000000066300  crypto_bigint::modular::safegcd::shr_in_place_wide
+  secure    0000000000066480  crypto_bigint::modular::safegcd::SignedInt<_>::lincomb_int
+  secure    0000000000066870  crypto_bigint::modular::safegcd::SignedInt<_>::lincomb_int_reduce_shift_mod
+  secure    0000000000066d80  crypto_bigint::modular::safegcd::SignedInt<_>::norm
+  secure    000000000006a490  crypto_bigint::uint::encoding::fill_limbs_from_be_slice_truncated
+  secure    0000000000065950  crypto_bigint::uint::mul::karatsuba::widening_mul_fixed
+  secure    000000000006a670  crypto_bigint::uint::ref_type::bits::<impl crypto_bigint::uint::ref_type::UintRef>::leading_zeros
+  secure    000000000006a600  crypto_bigint::uint::ref_type::invert_mod::<impl crypto_bigint::odd::Odd<crypto_bigint::uint::ref_type::UintRef>>::invert_mod_u64
+  secure    000000000005dd30  crypto_bigint::uint::shr::<impl crypto_bigint::uint::Uint<_>>::shr
+  unknown   0000000000023420  elliptic_curve::ecdh::diffie_hellman
+      the time limit (6000 s) ended the run
+  public    0000000000022710  elliptic_curve::public_key::PublicKey<C>::from_sec1_bytes
+  outcome   000000000005df30  elliptic_curve::scalar::value::ScalarValue<C>::from_slice
+      the only secret-dependent jumps are the library's flag-to-result conversion, at: 5e073
+      the outcome: whether 32 candidate bytes are a scalar in [1, n), returned as Ok/Err. The two callers on a secret (ChainKey::derive, the ephemeral key of the recovery blob) drop a refused candidate and draw the next (2^-32 a try): the jump tells that a discarded candidate was out of range, and of the key in use only that it is in range, which is true of every key
+  outcome   00000000000231f0  elliptic_curve::secret_key::SecretKey<C>::from_slice
+      the only secret-dependent jumps are the library's flag-to-result conversion, at: 23318 2336e
+      the outcome: whether 32 candidate bytes are a scalar in [1, n), returned as Ok/Err. The two callers on a secret (ChainKey::derive, the ephemeral key of the recovery blob) drop a refused candidate and draw the next (2^-32 a try): the jump tells that a discarded candidate was out of range, and of the key in use only that it is in range, which is true of every key
+  secure    0000000000068120  p256::arithmetic::field::FieldElement::add
+  secure    0000000000069720  <p256::arithmetic::field::FieldElement as core::cmp::PartialEq>::eq
+  secure    0000000000069980  <p256::arithmetic::field::FieldElement as crypto_bigint::modular::Retrieve>::retrieve
+  secure*   0000000000069500  <p256::arithmetic::field::FieldElement as crypto_bigint::traits::Invert>::invert
+  secure    0000000000069810  <p256::arithmetic::field::FieldElement as ctutils::traits::ct_eq::CtEq>::ct_eq
+  secure    0000000000068190  <p256::arithmetic::field::FieldElement as ff::Field>::double
+  secure*   0000000000068b70  <p256::arithmetic::field::FieldElement as ff::Field>::sqrt
+  secure    00000000000681b0  <p256::arithmetic::field::FieldElement as ff::Field>::square
+  secure    000000000003a490  <p256::arithmetic::field::FieldElement as ff::PrimeField>::from_repr
+  secure    00000000000629c0  <p256::arithmetic::field::FieldElement as ff::PrimeField>::from_repr
+  secure    0000000000069920  <p256::arithmetic::field::FieldElement as subtle::ConditionallySelectable>::conditional_select
+  secure    0000000000068210  p256::arithmetic::field::FieldElement::multiply
+  secure    0000000000068140  p256::arithmetic::field::FieldElement::neg
+  secure    0000000000068170  p256::arithmetic::field::FieldElement::sub
+  secure    0000000000067ea0  p256::arithmetic::field::field_impl::add
+  secure    0000000000067c80  p256::arithmetic::field::field_impl::montgomery_reduce
+  secure    0000000000067fd0  p256::arithmetic::field::field_impl::sub
+  secure    00000000000688f0  p256::arithmetic::scalar::<impl core::convert::From<&p256::arithmetic::scalar::Scalar> for hybrid_array::Array<u8,typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UTerm,typenum::bit::B1>,typenum::bit::B0>,typenum::bit::B0>,typenum::bit::B0>,typenum::bit::B0>,typenum::bit::B0>>>::from
+  secure    00000000000688b0  p256::arithmetic::scalar::<impl core::convert::From<p256::arithmetic::scalar::Scalar> for hybrid_array::Array<u8,typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UInt<typenum::uint::UTerm,typenum::bit::B1>,typenum::bit::B0>,typenum::bit::B0>,typenum::bit::B0>,typenum::bit::B0>,typenum::bit::B0>>>::from
+  secure    0000000000068930  p256::arithmetic::scalar::Scalar::add
+  secure    0000000000069760  <p256::arithmetic::scalar::Scalar as core::ops::arith::Add>::add
+  secure    0000000000069780  <p256::arithmetic::scalar::Scalar as core::ops::arith::Mul>::mul
+  secure    0000000000065790  <p256::arithmetic::scalar::Scalar as core::ops::arith::Mul<&p256::arithmetic::scalar::Scalar>>::mul
+  secure*   0000000000068af0  <p256::arithmetic::scalar::Scalar as crypto_bigint::traits::Invert>::invert
+  public    0000000000069840  <p256::arithmetic::scalar::Scalar as crypto_bigint::traits::Invert>::invert_vartime
+  secure    00000000000657f0  <p256::arithmetic::scalar::Scalar as crypto_bigint::traits::Reduce<crypto_bigint::uint::Uint<4_usize>>>::reduce
+  secure    0000000000069610  <p256::arithmetic::scalar::Scalar as ff::PrimeField>::from_repr
+  secure    00000000000698c0  <p256::arithmetic::scalar::Scalar as subtle::ConditionallySelectable>::conditional_select
+  secure    00000000000697e0  <p256::arithmetic::scalar::Scalar as subtle::ConstantTimeEq>::ct_eq
+  secure    0000000000068270  p256::arithmetic::scalar::scalar_impl::barrett_reduce
+  secure    000000000003d750  <polyval::backend::soft::U64x2 as core::ops::arith::Mul>::mul
+  public    000000000001b550  <primeorder::affine::AffinePoint<C> as elliptic_curve::point::DecompressPoint<C>>::decompress
+  public    0000000000040cc0  <primeorder::affine::AffinePoint<C> as elliptic_curve::point::DecompressPoint<C>>::decompress
+  secure    0000000000021b70  <primeorder::point_arithmetic::EquationAIsMinusThree as primeorder::point_arithmetic::sealed::PointArithmetic<C>>::add_assign
+  secure    000000000005cf20  <primeorder::point_arithmetic::EquationAIsMinusThree as primeorder::point_arithmetic::sealed::PointArithmetic<C>>::add_assign
+  secure    000000000005d770  <primeorder::point_arithmetic::EquationAIsMinusThree as primeorder::point_arithmetic::sealed::PointArithmetic<C>>::double_in_place
+  secure    000000000003c2e0  <primeorder::projective::ProjectivePoint<C> as core::ops::arith::Mul<S>>::mul
+  secure*   000000000003ba70  <primeorder::projective::ProjectivePoint<C> as group::Curve>::to_affine
+  secure*   00000000000640b0  <primeorder::projective::ProjectivePoint<C> as group::Curve>::to_affine
+  secure    00000000000642c0  <primeorder::projective::ProjectivePoint<C> as group::Group>::mul_by_generator
+  secure*   000000000001b880  primeorder::tables::lookup::LookupTable<Point>::select
+  secure*   0000000000040ff0  primeorder::tables::lookup::LookupTable<Point>::select
+  secure    00000000000631a0  rfc6979::bits2int
+  secure    0000000000063330  rfc6979::hmac_drbg::HmacDrbg<D>::update
+  secure    0000000000063dd0  rfc6979::hmac_drbg::HmacDrbg<D>::update_v
+  secure    00000000000a9c50  sha2::sha256::compress256
+  public    0000000000069ac0  wnaf::limb_buffer::LimbBuffer::get
+  public    0000000000069bd0  wnaf::limb_buffer::LimbBuffer::new
+
+checked: 63 addresses; public-input by name: 6, by reach: 1
+secure* (secure under the assumption that the compiler's overflow checks do not fire): 9
+outcome (the one secret-dependent jump is a declared validity result): 2
+RESULT: NOT CLEAN — see the lines marked insecure, unknown or absent
