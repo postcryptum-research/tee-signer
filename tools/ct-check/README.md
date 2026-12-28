@@ -178,12 +178,12 @@ pass below are tied to `b4a68619`'s addresses and were not repeated on it. The t
 still changing and patched by partial reruns, are in the branch's history only.
 
 | | `7aab5535` (R18, on the node until 2026-12-27) | `b4a68619` (R19, never on the node) | `c5329419` (R19 and R20, on the node since 2026-12-27) |
-|---|---|---|
-| addresses checked | 43 | 63 |
-| `secure` | 43 | 50 |
-| `secure*` | 0 | 9 |
-| `outcome` | 0 | 2 |
-| public-input by reach | 0 | 1 |
-| `unknown` | 0 | 1 (`diffie_hellman`; its two-part check is `whole/diffie_hellman.*`) |
-| public-input by name (not run) | 4 | 6 |
-| result line | every checked function is secure | NOT CLEAN, for the one `unknown` |
+|---|---|---|---|
+| addresses checked | 43 | 63 | 63 |
+| `secure` | 43 | 50 | 50 |
+| `secure*` | 0 | 9 | 9 |
+| `outcome` | 0 | 2 | 2 |
+| public-input by reach | 0 | 1 | 1 |
+| `unknown` | 0 | 1 (`diffie_hellman`; its two-part check is `whole/diffie_hellman.*`) | 1 (`diffie_hellman`; no two-part check on this binary) |
+| public-input by name (not run) | 4 | 6 | 6 |
+| result line | every checked function is secure | NOT CLEAN, for the one `unknown` | NOT CLEAN, for the one `unknown` |
