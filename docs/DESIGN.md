@@ -110,8 +110,7 @@ the hot wallet's balance (`THREAT-MODEL.md §5`). Three layers; the third is wha
 relies on, the first two are developer and audit tooling:
 
 - **Detection** (always on): the receipt sequence inside the blob; the owner's monitor sees `seq`
-  go backwards. Bound without the next layer: one window's budget for every window the restored copy is behind the
-  chain, and at least one, per rollback (the headers that already exist can be fed one window at a time, #138).
+  go backwards. Bound without the next layer: one window's budget for every window begun since the copy was made, and at least one, per rollback (the headers that already exist can be fed one window at a time, #138).
 - **Prevention as a liveness pause** (`freshness.required = true` in the mandate): a **freshness
   witness** — the owner's monitor, off the box, holding a low-privilege P-256 key — periodically
   signs a token `{tip_hash, tip_height, last_seen_seq, nonce}`. The enclave signs a transaction
@@ -151,7 +150,7 @@ relies on, the first two are developer and audit tooling:
   `owner-cli arm` keeps the highest sequence the owner has seen in the wallet record **on the
   owner's machine** and refuses to arm an enclave that remembers less, with a loud, logged,
   explicit override. Residual, per start the owner approves over a rollback they did not notice: one window's
-  budget for every window the restored copy is behind the chain, and at least one (#138: the approval compares
+  budget for every window begun since the copy was made, and at least one (#138: the approval compares
   counts, not the block height, and the existing headers can then be fed one window at a time). Opt-out only at build time (`AUTO_ARM=1`: the pause compiled out, its own
   MRENCLAVE, `auto_arm` in the card and status, never ceremony-signed); never a runtime switch.
   The chain-anchored budget (a control coin every signed transaction spends and recreates, so a
@@ -208,8 +207,8 @@ the retarget rule for the network, and the accepted chain is the one with most c
 The enclave exposes `best_height`; windows, validity and timelocks are heights. `signerd` feeds
 headers from the merchant's own `bitcoind` (already present in btcpayserver-docker). A withheld
 feed cannot loosen anything by itself (with the owner key it shortens the timelock: a loosening submitted after the
-feed stood still activates as soon as the withheld headers arrive, THREAT-MODEL V5): windows simply stop rolling, the budget of the current window is all
-that remains, and the owner's monitor sees `best_height` standing still. There is no in-enclave
+feed stood still activates as soon as the withheld headers arrive, THREAT-MODEL V5): windows stop rolling, the budget of the current window is all
+that remains while the feed is withheld, and the owner's monitor sees `best_height` standing still. When the held headers arrive, every window they begin brings its budget, within minutes; the rate holds (never more than one budget per window that has passed), the owner's time to react does not. There is no in-enclave
 notion of "stale" because there is no in-enclave time; staleness is a monitoring concern.
 
 Port shape: trust-bridge `enclave/src/btc_spv.cpp` (C++) proves the verifier shape in this stack;
