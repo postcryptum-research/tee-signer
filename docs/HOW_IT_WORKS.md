@@ -80,8 +80,9 @@ transaction and 0.05 BTC per window of 144 blocks.
    same window again — a restart takes seconds. Assume root drains the hot wallet's balance, a
    window at a time — *that was the gap R7 closes.* Restoring an old state file needs a restart,
    and a restarted enclave judges and signs nothing until you approve that start with your key
-   (`arm`): root gets a silent enclave, not a drain, while you are away. What remains: one
-   window's budget per start you approve after a rollback you did not notice — `arm` refuses when
+   (`arm`): root gets a silent enclave, not a drain, while you are away. What remains, per start you approve after a rollback you did not notice: one
+   window's budget for every window the restored copy is behind the chain, and at least one (root can feed
+   the blocks that already exist one window at a time, #138) — `arm` refuses when
    the enclave remembers fewer operations than you last saw, unless you override it in writing.
    **With a TPM** (R9) the TPM's monotonic counter stands in for your approval: a restarted enclave
    arms itself when the TPM proves its state is the latest, and refuses an older copy, so there is
