@@ -171,11 +171,13 @@ the record run above is the one to read for control flow and memory access.
 
 `records/<first 8 hex digits of MRENCLAVE>/` holds, per measured binary: `ct-check.log` (the run), `overflow-sites.txt`,
 `raw.txt` (the tool's output and the script per function), and `BUILD` (the full MRENCLAVE, the commit and the
-runner's run with the same measurement). The node runs `c5329419` (R19 and R20) since 2026-12-27; it has no record here yet. Both records are one complete run each of the script as committed
+runner's run with the same measurement). The node runs `c5329419` (R19 and R20) since 2026-12-27; its record is one complete run of the same script
+(2026-12-27 19:48Z to 2026-12-28 05:04Z), function by function only: the whole-operation scripts and the multiplication
+pass below are tied to `b4a68619`'s addresses and were not repeated on it. The two earlier records are one complete run each of the script as committed
 (2026-12-17 21:26Z to 2026-12-18 06:54Z, limits 900 s and 6000 s); the earlier logs, made while the script was
 still changing and patched by partial reruns, are in the branch's history only.
 
-| | `7aab5535` (R18, on the node until 2026-12-27) | `b4a68619` (R19, never on the node) |
+| | `7aab5535` (R18, on the node until 2026-12-27) | `b4a68619` (R19, never on the node) | `c5329419` (R19 and R20, on the node since 2026-12-27) |
 |---|---|---|
 | addresses checked | 43 | 63 |
 | `secure` | 43 | 50 |
