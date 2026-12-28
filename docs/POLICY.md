@@ -13,7 +13,7 @@ heights are block heights; there are no wall-clock fields.
 > much per window, to any address, with no fault in the signer. Set it to `0` unless you accept exactly that
 > (issue #94). A **version 2** mandate has no such class: it pays an address you did not list only as a `return` of a
 > received coin to the address that paid it, or by a `voucher` you signed (REQ-r20, "`destinations`, version 2" below).
-> Version 2 is in the source from the R20 change; **the deployed build (2026-12-15) knows version 1 only.**
+> Version 2 is in the source from the R20 change; **the project's node runs it since the build of 2026-12-27; an earlier build knows version 1 only.**
 
 ## 1. The one rule: the file is intent, the sealed state is law
 
@@ -109,7 +109,7 @@ caps **and** toward `limits.window.maxOutflow`.
 outputs in one transaction; `maxPerWindow` their sum over the window. Set both to `0` to refuse
 unlisted destinations entirely (a sweep-only wallet).
 
-#### `destinations`, version 2: `return` and `voucher` (REQ-r20; in the source, not in the deployed build)
+#### `destinations`, version 2: `return` and `voucher` (REQ-r20; deployed on the project's node 2026-12-27)
 
 ```json
 "version": 2,
