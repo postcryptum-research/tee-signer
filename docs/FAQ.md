@@ -360,8 +360,9 @@ the BTCPay container) and talking to `signerd` with the token. Then they can:
   server, they can read the enclave's memory — exactly as root can read today's BTCPay seed; see
   "What does root see?");
 - **break things** — stop the feed, delete files, restart `signerd` with an older sealed state.
-  None of that loosens the mandate. A withheld feed stops the windows from rolling (the current
-  window's remaining budget is all there is); an older state is a **rollback** — but restoring the
+  None of that loosens the mandate. A withheld feed stops the windows from rolling (while it is withheld, the current
+  window's remaining budget is all there is; when the held headers arrive, every window they begin brings its
+  budget, within minutes and never more than the windows that have passed — `monitor` reports the standing feed as `FEED_STALL`); an older state is a **rollback** — but restoring the
   sidecar's state file needs root on the server, not a BTCPay login, and the restart it needs
   leaves the enclave unarmed until your key says otherwise (scenario 3 of "What can an attacker
   still steal?").
@@ -395,8 +396,9 @@ transaction and 0.05 BTC per window of 144 blocks.
    same window again — a restart takes seconds. Assume root drains the hot wallet's balance, a
    window at a time — *that was the gap R7 closes.* Restoring an old state file needs a restart,
    and a restarted enclave judges and signs nothing until you approve that start with your key
-   (`arm`): root gets a silent enclave, not a drain, while you are away. What remains: one
-   window's budget per start you approve after a rollback you did not notice — `arm` refuses when
+   (`arm`): root gets a silent enclave, not a drain, while you are away. What remains, per start you approve after a rollback you did not notice: one
+   window's budget for every window begun since the copy was made, and at least one (root can feed
+   the blocks that already exist one window at a time, #138) — `arm` refuses when
    the enclave remembers fewer operations than you last saw, unless you override it in writing.
    *Pause build only: an `AUTO_ARM` build forfeits this, and the loss bound against root reverts
    to the hot-wallet float.* Keep the float small anyway: move what you do not need to cold storage
@@ -409,9 +411,12 @@ transaction and 0.05 BTC per window of 144 blocks.
    the server they pay any address up to `voucher.maxPerWindow` per window at once — no timelock, no
    cancel. **If they are also root on the server, that cap does not hold them:** root restarts the signer
    on an old copy of its state, the owner key signs the `anchor` that a rolled-back signer asks for, and the
-   window is empty again — one cap per restart, up to the whole balance (the same for the `unlisted`
-   budget of a version 1 mandate). Your answer is `owner-cli recover` with the recovery key: it replaces the owner key at once
-   and voids whatever is pending. If the laptop may be controlled, do not open the recovery key on it: the recovery
+   window is empty again — at least one cap per restart, up to the whole balance (the same for the `unlisted`
+   budget of a version 1 mandate). Against a thief who is not root, your answer is `owner-cli recover` with the recovery key: it replaces the owner key at once
+   and voids whatever is pending. Against one who is also root it does not hold: root restores a copy of the state from before the
+   `recover`, in which the stolen key is still the owner key, and the thief signs that copy's `anchor`. If they may be
+   root, move the coins: restore the seed from the recovery blob on another machine and send everything to a
+   wallet with a new seed (["The server died…"](#the-server-died--the-disk-is-gone--the-provider-deleted-the-vm-are-the-coins-lost)). If the laptop may be controlled, do not open the recovery key on it: the recovery
    blob is there too, and the two together are the seed. Use another computer, with a copy of `wallet.json`. A `freeze` does not hold (the stolen owner key unfreezes), and the
    zero cap is refused while the thief has a change pending. A controlled
    laptop can also show you one mandate and have the device sign another; a device with its own
@@ -522,11 +527,13 @@ can only submit a change that waits the timelock, and you cancel it (the timeloc
 *and* can reach the signer (the server) pays any address up to `voucher.maxPerWindow` per window, at once: a voucher
 does not wait and the recovery key cannot cancel it. **The cap is the limit only while that thief is not root on
 the server.** Root can restart the signer on an old copy of its state; the signer then refuses to work until the
-owner's `anchor`, and the stolen owner key signs it. The window comes back empty, so each restart gives the cap once
+owner's `anchor`, and the stolen owner key signs it. The window comes back empty, so each restart gives the cap at least once
 more, up to the whole balance. So set that cap to what you can lose in one window, keep on the hot wallet only what
-you can lose altogether, and keep the owner key on a YubiKey (touch for every signature). If the key is gone, the one answer that holds is
+you can lose altogether, and keep the owner key on a YubiKey (touch for every signature). If the key is gone and the thief is not root, the answer is
 `owner-cli recover` with the recovery key: it replaces the owner key at once and voids whatever is pending, and
-vouchers of the old key are refused from then on. `freeze` does not hold against this thief (the owner key
+vouchers of the old key are refused from then on. A thief who is also root can undo it (root restores a copy of the
+state from before the `recover`, and the stolen key signs that copy's `anchor`): there, restore the seed from the
+recovery blob on another machine and send everything to a wallet with a new seed. `freeze` does not hold against this thief (the owner key
 unfreezes), and a zero cap is refused while a change of theirs is pending (`POLICY_PENDING`).
 
 **Signing a voucher** (on your machine; no connection to the server is made):

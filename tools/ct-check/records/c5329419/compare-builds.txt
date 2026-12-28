@@ -1,0 +1,23 @@
+names 63 copies identical 69 names differing 0 in one build only 0
+OP same [('dd49d47f6561', 423)] [('dd49d47f6561', 423)] signer_core::tpm_chain::ChainKey::derive
+OP same [('f9e1a4d69852', 807)] [('f9e1a4d69852', 807)] signer_core::tpm_chain::ChainKey::sign
+OP same [('71cc3bcbb171', 663)] [('71cc3bcbb171', 663)] rcore::recovery::encrypt
+OP same [('b14c2f19fc73', 269)] [('b14c2f19fc73', 269)] rcore::recovery::kdf
+OP same [('5566aa9deba9', 92)] [('5566aa9deba9', 92)] <aes_gcm::AesGcm<Aes,NonceSize,TagSize> as core::convert::From<Aes>>::from
+OP same [('4aa7e1cb1061', 113)] [('4aa7e1cb1061', 113)] <digest::block_api::ct_variable::CtOutWrapper<T,OutSize> as digest::block_api::FixedOutputCore>::fin
+OP same [('ebcb1425b7fc', 218)] [('ebcb1425b7fc', 218)] <hmac::simple::SimpleHmac<D> as digest::FixedOutput>::finalize_into
+OP same [('229903a07383', 19)] [('229903a07383', 19)] <polyval::backend::soft::Polyval as universal_hash::UhfBackend>::proc_block
+OP same [('83bc1f2a9787', 9)] [('83bc1f2a9787', 9)] <polyval::backend::soft::Polyval as universal_hash::UniversalHash>::finalize
+OP same [('80cb8980bfb3', 606)] [('80cb8980bfb3', 606)] <polyval::backend::soft::U64x2 as core::ops::arith::Mul>::mul
+OP same [('a5083cbfd415', 66)] [('a5083cbfd415', 66)] __memcpy.part.0
+OP same [('32eb12070c46', 9)] [('32eb12070c46', 9)] __memcpy_8a
+OP same [('8d5b7c885a75', 21)] [('8d5b7c885a75', 21)] __memcpy_verw
+OP same [('dedd806cf114', 146)] [('dedd806cf114', 146)] aes_gcm::AesGcm<Aes,NonceSize,TagSize>::compute_tag
+OP same [('62bd12e6b691', 161)] [('62bd12e6b691', 161)] bitcoin_hashes::hmac::HmacEngine<T>::new
+OP same [('2766785c13ad', 177), ('9cb2c08cf76d', 177), ('fd1560278221', 211)] [('2766785c13ad', 177), ('9cb2c08cf76d', 177), ('fd1560278221', 211)] digest::FixedOutput::finalize_fixed
+OP same [('36630ce9c5a5', 112)] [('36630ce9c5a5', 112)] memcpy
+OP same [('7ca50c82b8f5', 50)] [('7ca50c82b8f5', 50)] memcpy_s
+OP same [('4d51468ee710', 77)] [('4d51468ee710', 77)] memcpy_verw
+OP same [('a36a67253e09', 50)] [('a36a67253e09', 50)] memcpy_verw_s
+OP same [('6f5b6bb4b96f', 10)] [('6f5b6bb4b96f', 10)] polyval::backend::soft::Polyval::new_with_init_block
+OP same [('059c95d2df07', 5)] [('059c95d2df07', 5)] subtle::black_box

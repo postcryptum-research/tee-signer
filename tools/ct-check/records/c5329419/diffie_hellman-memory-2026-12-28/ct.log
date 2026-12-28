@@ -1,0 +1,20 @@
+binary: enclave.so
+MRENCLAVE: c5329419be872709e64a37f71b12134eec3170265b08fc5946733838f003dfe2
+commit: 29113da
+sha256: 91ec9d2f05c46b030a942c5b52c2005d848b3c29b60dda40768ad3f4b7fff1f5
+image:  binsec/binsec@sha256:2a51e455f055874d71cbf030a778e8be19455876bcd57c1845c163fed6fc482f
+limit:  900 s per function, 6000 s for the pass under the overflow assumption
+overflow checks in the binary: 211 jumps
+
+== 1. control (must be insecure)
+  <p256::arithmetic::scalar::Scalar as crypto_bigint::traits::Invert>::invert_vartime: insecure
+
+== 2. every function of the curve stack that is not public-input, and the hash / cipher leaves
+  unknown   0000000000023420  elliptic_curve::ecdh::diffie_hellman
+      the run was killed (exit 137): out of memory, most likely
+
+checked: 1 addresses; public-input by name: 0, by reach: 0
+secure* (secure under the assumption that the compiler's overflow checks do not fire): 0
+outcome (the one secret-dependent jump is a declared validity result): 0
+RESULT: NOT CLEAN — see the lines marked insecure, unknown or absent
+exit 1

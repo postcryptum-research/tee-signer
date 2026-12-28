@@ -54,7 +54,7 @@ the budget by moving the clock.
 | A malicious plugin, or code execution inside the BTCPay container | same | same: the plugin can only *ask* the enclave |
 | Malware with the merchant's user rights on the server | same | same, plus the sealed state can be read but not opened |
 | **Root** on the server | same — root reads everything BTCPay reads | **T1** (SGX1 without Flexible Launch Control): root can read the enclave's memory, as it can read today's seed — no worse than today, and no better on this one front. **T2** (FLC + DCAP): the seed stays out of root's reach, and from R7 so does the balance while you are away: a restart needs your key, or with a TPM the TPM's proof that the state is the latest (scenario 3 below) |
-| The host's clock or block feed is manipulated | the wallet does not care | windows run on verified block headers; a withheld feed only stops windows from rolling (the current window's remaining budget is the cap) |
+| The host's clock or block feed is manipulated | the wallet does not care | windows run on verified block headers; a withheld feed stops windows from rolling (while it is withheld, the current window's remaining budget is the cap; when the held headers arrive, every window they begin brings its budget, within minutes and never more than the windows that have passed — watch for `FEED_STALL`) |
 | The merchant's owner device is stolen | — | the thief can only submit a *loosening*, which waits a **timelock** (one day by default) during which the merchant cancels with the recovery key; a tightening would only hurt the thief |
 | The server dies, the disk is lost | the seed is in the database backup — or gone | the seed also exists in the **recovery blob**, encrypted to the merchant's offline recovery key: restore into any BIP84 wallet ([`CONTINUITY.md`](CONTINUITY.md)) |
 
@@ -80,12 +80,14 @@ transaction and 0.05 BTC per window of 144 blocks.
    same window again — a restart takes seconds. Assume root drains the hot wallet's balance, a
    window at a time — *that was the gap R7 closes.* Restoring an old state file needs a restart,
    and a restarted enclave judges and signs nothing until you approve that start with your key
-   (`arm`): root gets a silent enclave, not a drain, while you are away. What remains: one
-   window's budget per start you approve after a rollback you did not notice — `arm` refuses when
+   (`arm`): root gets a silent enclave, not a drain, while you are away. What remains, per start you approve after a rollback you did not notice: one
+   window's budget for every window begun since the copy was made, and at least one (root can feed
+   the blocks that already exist one window at a time, #138) — `arm` refuses when
    the enclave remembers fewer operations than you last saw, unless you override it in writing.
    **With a TPM** (R9) the TPM's monotonic counter stands in for your approval: a restarted enclave
-   arms itself when the TPM proves its state is the latest, and refuses an older copy, so there is
-   no start to approve and no rollback to miss (against root inside the machine; a cloud provider
+   arms itself when the TPM proves its state is the latest, and refuses an older copy, so an
+   ordinary restart needs no approval. After a mismatch, which root can cause, the signer asks for your
+   `anchor`, and signed over a rollback you did not notice it costs the same (the TPM's proof holds against root inside the machine; a cloud provider
    that restores the disk and the virtual TPM together is a stated residual, `THREAT-MODEL.md`, V7).
    Since R18 (on `main`, not yet in a release) the TPM also holds a *chain index* that only the
    enclave's own key can move, so of several copies run from one state only one can sign. A wallet
@@ -105,9 +107,12 @@ transaction and 0.05 BTC per window of 144 blocks.
    the server they pay any address up to `voucher.maxPerWindow` per window at once — no timelock, no
    cancel. **If they are also root on the server, that cap does not hold them:** root restarts the signer
    on an old copy of its state, the owner key signs the `anchor` that a rolled-back signer asks for, and the
-   window is empty again — one cap per restart, up to the whole balance (the same for the `unlisted`
-   budget of a version 1 mandate). Your answer is `owner-cli recover` with the recovery key: it replaces the owner key at once
-   and voids whatever is pending. If the laptop may be controlled, do not open the recovery key on it: the recovery
+   window is empty again — at least one cap per restart, up to the whole balance (the same for the `unlisted`
+   budget of a version 1 mandate). Against a thief who is not root, your answer is `owner-cli recover` with the recovery key: it replaces the owner key at once
+   and voids whatever is pending. Against one who is also root it does not hold: root restores a copy of the state from before the
+   `recover`, in which the stolen key is still the owner key, and the thief signs that copy's `anchor`. If they may be
+   root, move the coins: restore the seed from the recovery blob on another machine and send everything to a
+   wallet with a new seed (the FAQ entry ["The server died…"](FAQ.md#the-server-died--the-disk-is-gone--the-provider-deleted-the-vm-are-the-coins-lost)). If the laptop may be controlled, do not open the recovery key on it: the recovery
    blob is there too, and the two together are the seed. Use another computer, with a copy of `wallet.json`. A `freeze` does not hold (the stolen owner key unfreezes), and the
    zero cap is refused while the thief has a change pending. A controlled
    laptop can also show you one mandate and have the device sign another; a device with its own
