@@ -414,8 +414,8 @@ transaction and 0.05 BTC per window of 144 blocks.
    budget of a version 1 mandate). Against a thief who is not root, your answer is `owner-cli recover` with the recovery key: it replaces the owner key at once
    and voids whatever is pending. Against one who is also root it does not hold: root restores a copy of the state from before the
    `recover`, in which the stolen key is still the owner key, and the thief signs that copy's `anchor`. If they may be
-   root, move the coins: restore the seed from the recovery blob on another machine and send everything to a new
-   wallet (["The server died…"](#the-server-died--the-disk-is-gone--the-provider-deleted-the-vm-are-the-coins-lost)). If the laptop may be controlled, do not open the recovery key on it: the recovery
+   root, move the coins: restore the seed from the recovery blob on another machine and send everything to a
+   wallet with a new seed (["The server died…"](#the-server-died--the-disk-is-gone--the-provider-deleted-the-vm-are-the-coins-lost)). If the laptop may be controlled, do not open the recovery key on it: the recovery
    blob is there too, and the two together are the seed. Use another computer, with a copy of `wallet.json`. A `freeze` does not hold (the stolen owner key unfreezes), and the
    zero cap is refused while the thief has a change pending. A controlled
    laptop can also show you one mandate and have the device sign another; a device with its own
@@ -531,8 +531,8 @@ more, up to the whole balance. So set that cap to what you can lose in one windo
 you can lose altogether, and keep the owner key on a YubiKey (touch for every signature). If the key is gone and the thief is not root, the answer is
 `owner-cli recover` with the recovery key: it replaces the owner key at once and voids whatever is pending, and
 vouchers of the old key are refused from then on. A thief who is also root can undo it (root restores a copy of the
-state from before the `recover`, and the stolen key signs that copy's `anchor`): there, move the coins to a new wallet
-restored from the recovery blob on another machine. `freeze` does not hold against this thief (the owner key
+state from before the `recover`, and the stolen key signs that copy's `anchor`): there, restore the seed from the
+recovery blob on another machine and send everything to a wallet with a new seed. `freeze` does not hold against this thief (the owner key
 unfreezes), and a zero cap is refused while a change of theirs is pending (`POLICY_PENDING`).
 
 **Signing a voucher** (on your machine; no connection to the server is made):

@@ -111,8 +111,8 @@ transaction and 0.05 BTC per window of 144 blocks.
    budget of a version 1 mandate). Against a thief who is not root, your answer is `owner-cli recover` with the recovery key: it replaces the owner key at once
    and voids whatever is pending. Against one who is also root it does not hold: root restores a copy of the state from before the
    `recover`, in which the stolen key is still the owner key, and the thief signs that copy's `anchor`. If they may be
-   root, move the coins: restore the seed from the recovery blob on another machine and send everything to a new
-   wallet (the FAQ entry ["The server died…"](FAQ.md#the-server-died--the-disk-is-gone--the-provider-deleted-the-vm-are-the-coins-lost)). If the laptop may be controlled, do not open the recovery key on it: the recovery
+   root, move the coins: restore the seed from the recovery blob on another machine and send everything to a
+   wallet with a new seed (the FAQ entry ["The server died…"](FAQ.md#the-server-died--the-disk-is-gone--the-provider-deleted-the-vm-are-the-coins-lost)). If the laptop may be controlled, do not open the recovery key on it: the recovery
    blob is there too, and the two together are the seed. Use another computer, with a copy of `wallet.json`. A `freeze` does not hold (the stolen owner key unfreezes), and the
    zero cap is refused while the thief has a change pending. A controlled
    laptop can also show you one mandate and have the device sign another; a device with its own
