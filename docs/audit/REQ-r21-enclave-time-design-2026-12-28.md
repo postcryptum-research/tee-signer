@@ -1,7 +1,7 @@
 # REQ-r21 — a time the host cannot move for the timelock; an old copy does not come back on the owner key alone — design — 2026-12-28
 
-**Revision 2 (2026-12-28), after the co-author's read of revision 1 (PR #137) and his issue #138. Revision 1 is in
-the branch's history; §10 lists what changed and why.**
+**Revision 3 (2026-12-28), after the co-author's reads of revisions 1 and 2 (PR #137) and his issue #138. The earlier
+revisions are in the branch's history; §10 lists what changed and why.**
 
 **To the auditor. Design only: no line of `core/` or `enclave/` is written before a DESIGN-PASS.** This one waits its
 turn in your queue. Issues #122 and #138 (found by the co-author, confirmed by the dev in the code). The documents say what
@@ -91,6 +91,10 @@ them apart, because every seal draws a random number for the next chain value (`
   the state is again the newest. For this the sealed `ChainAnchor` keeps that earlier value (`prev`, 32 bytes);
 - anything else → an old copy.
 
+"Newest" in the second case decides who may approve, and nothing else. No signature is given while the live value is
+`prev`: every child of one state shares that `prev`, so signing there would bring #63 back. The state first extends
+the index to its own value, which only one child can do, and signs after the chain proof shows that value.
+
 ### 4.2 An `Anchor` on an old copy needs the recovery key
 
 `Message::Anchor` gains an optional second signature by the recovery key over the same digest. `apply_anchor` on a
@@ -102,7 +106,14 @@ state with a chain index:
 
 This closes way A fully and way D on such a wallet: an old copy no longer passes on the owner key alone, noticed or
 not. The honest owner needs the cold key after a restored backup or a real rollback, and not after a crash or a
-moved counter. Root can force the case by deleting the newest state; that stops the signer today as well.
+counter moved by accident. Root can force the case in two ways: by deleting the newest state, which stops the signer
+today as well, and by spending an authorisation it kept unspent, which moves the index to a value no state knows
+(`core/src/tpm_chain.rs:13`). So "no cold key" holds for accidents, not against root.
+
+A second reason for this rule, the co-author's: in a copy from before a `Recover` the stolen key is still the owner
+key, and `apply_anchor` verifies against the copy's own key (`core/src/state.rs:941`). On the build of today, and
+under §6, root restores that copy, the thief signs its `Anchor`, and the `Recover` is undone. Under this rule the
+`Recover` stays done on a wallet with a chain index.
 
 Revision 1 proposed a hold on the window instead and set the recovery key aside for its price. The co-author showed
 that the hold fails (after it lapses, root feeds an old copy the existing headers one window at a time, 10 budgets
@@ -111,8 +122,12 @@ be a time proof on every payment and a time per window slot; §6 keeps it as the
 
 ### 4.3 `Arm` and `Anchor` name the height the owner sees (#138)
 
-Both messages gain `tip_height: u32`, the height of the chain as the owner's tool sees it when it signs. The new
-state keeps `min_height = max(old, tip_height)`, and `judge` refuses every signature while the best height is below
+Both messages gain `tip_height: u32`, the height of the chain as the owner's tool sees it when it signs. The tool
+takes it from the owner's own node or an explorer, as `monitor` and `policy-build` do, or the owner types it; never
+from the signer's status or the server's node, which are in root's hands. The new
+state keeps `min_height = tip_height`: the newest approval sets it. (Revision 2 had `max(old, tip_height)`. That only
+rises, so one wrong answer from an explorer would stop the wallet for good, and it protects nothing: an honest tool
+names the present height every time, and a thief starts from a copy that does not hold the higher value.) `judge` refuses every signature while the best height is below
 it (`CHAIN_BEHIND_OWNER`). The headers still have to be fed, but the window then arrives at the present in one step:
 in the co-author's run a copy 1,440 blocks old gives 10 budgets without the rule and 1 with it. This is the whole
 protection of a wallet without a chain index against way D, and a second layer where §4.2 applies. A thief who signs
@@ -139,13 +154,26 @@ process, have the TPM sign the time at once, and hand the reading in a day later
 - a reading that **ends** a wait: `extraData = SHA-256("tee-signer/time/end" ‖ nonce)`. It may be old; that only
   lengthens the wait.
 - a reading that **starts** a wait: `extraData = SHA-256("tee-signer/time/start" ‖ nonce ‖ chain value)`, where the
-  chain value is the one the sealed state that already holds the pending change expects. That value did not exist
-  before the state was sealed, so the reading is younger than the state.
+  chain value is the one expected by the state sealed **after the change was seen live on the TPM** (S2 in §4.5).
+  That value did not exist before S2 was sealed, so the reading is younger than the moment from which no state
+  without the change can be shown as fresh.
+
+Revision 2 bound the start to the state that accepted the change (S1). The co-author showed the gap: S1's value is
+known as soon as S1 is sealed, before the TPM is extended. Root does not extend, has the TPM sign the time over S1's
+value at once, and for the whole timelock answers the owner from the state before the change (S0), which is still the
+live one and shows nothing pending. Then root extends, hands in the old reading and the headers, and the change is in
+force seconds after it first became visible.
 
 ### 4.5 The timelock: blocks and time
 
-`Pending` and `PendingOwner` gain `started: Option<TimeMark>`. The call that accepts the change seals it with
-`started = None`. A later call, on the state that holds the change, fills it from a start reading (§4.4). The change
+`Pending` and `PendingOwner` gain `seen_live: bool` and `started: Option<TimeMark>`. Three states:
+
+- **S1**: the call that accepts the change seals it with `seen_live = false`, `started = None`.
+- **S2**: the first call whose chain proof shows S1's value live on the TPM sets `seen_live` and seals again. From
+  this moment S0 is an old copy by §4.1.
+- **S3**: a call on S2 (its value live) with a start reading bound to S2's value fills `started`.
+
+It costs two more seals and extends per loosening, about one block of headers. The change
 installs only when all of these hold:
 
 1. the best height has reached `activation_height` (as today);
@@ -153,7 +181,8 @@ installs only when all of these hold:
 3. `mark.ms − started.ms ≥ timelockBlocks × 600,000` (checked arithmetic; overflow refuses).
 
 If the reading's `reset` or `restart` differs from `started` (the TPM was restarted), `started` is cleared and the
-wait begins again from the next start reading. An `Anchor` clears it as well. The mandate's format does not change.
+wait begins again from the next start reading (bound, as before, to the value of a state sealed after the clearing).
+An `Anchor` clears `started` and `seen_live` as well. The mandate's format does not change.
 
 **The rate.** Root can make `Time` run up to about 1.33 times fast (§3). I propose no scaling and the floor stated
 in the documents: 144 blocks are worth at least 18 hours against root. An owner who wants a full day writes 192.
@@ -164,9 +193,14 @@ in the documents: 144 blocks are worth at least 18 hours against root. An owner 
 the owner's tool: root can answer with a genuine status from a copy sealed just before the change, which shows
 nothing pending. So against a thief who has both, the regained day helps an owner who notices by other means and
 moves the coins with the recovery key outside the server; the documents will say exactly that. To make the status
-worth more, `STATUS` takes a nonce from the owner's tool into what the enclave signs, and on a bound wallet answers
-only on the Fresh path. Root is then left with the truth or silence, and `owner-cli monitor` treats silence as an
-alarm (#124).
+worth more, `STATUS` takes an optional nonce from the owner's tool into what the enclave signs, and with a nonce the
+signed answer carries `live: bool` — whether this very call proved the state's chain value live on the TPM. The
+status answers on every path (`owner-cli anchor` reads the boot challenge and the nonce from it,
+`owner/owner-cli/src/main.rs:3790`, and an `Anchor` is needed exactly when the state is not fresh; revision 2 would
+have locked the owner out). The plain call without a nonce stays as it is for the feed and `/v1/status`. The tool
+reads `live = false` as "asks for an anchor" and never as "nothing pending". With the S2 rule of §4.5, root is then
+left with the truth, an answer marked not live, or silence, and `owner-cli monitor` treats the last two as an alarm
+(#124). It belongs in this round: the S2 rule is worth little without it.
 
 ### 4.7 `signerd` (host side, not trusted; no REQ needed, listed for your read)
 
@@ -177,8 +211,8 @@ older than 90 minutes by the host's clock or the enclave's best height is behind
 
 ### 4.8 State, messages and deployment
 
-Sealed state: `prev` in `ChainAnchor`, `started` in the two pending structures, `min_height`. Messages: the second
-signature in `Anchor`, `tip_height` in `Arm` and `Anchor`, the nonce in the status request. The state is sealed to
+Sealed state: `prev` in `ChainAnchor`, `seen_live` and `started` in the two pending structures, `min_height`. Messages: the second
+signature in `Anchor`, `tip_height` in `Arm` and `Anchor`, the nonce in the status request and `live` in its answer. The state is sealed to
 the measurement, so a build with this change starts a new wallet, as every build has. `signerd` asks the TPM for
 `TPM2_GetTime` only on calls that start or end a wait.
 
@@ -226,9 +260,16 @@ key routinely) is kept by §4.1, which leaves the cold key for a restore.
 9. The outer (obfuscated) values made to look passed while `attested.time` is short — pending.
 10. `ms` arithmetic at `u64::MAX` and `timelockBlocks` at its bound — refused, no wrap.
 11. Every truncation and every over-long field of the time structure — `TPM_PARSE` (and a fuzz target of its own).
-12. A status request with the owner's nonce answered from another nonce's signature — the tool refuses it.
+12. A status request with the owner's nonce answered from another nonce's signature — the tool refuses it. A
+    status with the nonce on a state whose value is not live — signed with `live = false`, and the boot challenge
+    is there.
 13. `signerd`: a loosening while the node's tip is 91 minutes old — refused before the enclave is called; a
     tightening at the same moment — passed on.
+14. The co-author's, for the hidden wait: a start reading bound to the value of the state of the accepting call
+    (S1) — refused; `started` stays empty until a state sealed after S1 was seen live.
+15. His, for #63: two children of one state, the TPM not extended (the live value is `prev` for both) — neither
+    signs.
+16. `min_height` set high by one approval and lower by the next — the wallet signs again at the lower height.
 
 ## 8. A wallet without a chain index
 
@@ -246,19 +287,34 @@ key routinely) is kept by §4.1, which leaves the cold key for a restore.
 1. §4.2 against §6: the recovery key on an old copy, or time on every budget.
 2. §4.1: is there a state that the chain value calls the newest and that is not, which the chain proofs do not
    already refuse? `prev` is the new sealed field that the answer rests on.
-3. §4.4: is the chain value the right thing to bind a start reading to, and is "the call after the one that
-   accepts" enough, or should the start wait one more state, when the enclave has also seen the change live on the TPM?
+3. §4.4 and §4.5: the start is bound to the state sealed after the change was seen live (S2). Is there a path on
+   which S0, or any state without the change, still answers as live after S2 is sealed?
 4. §4.5: restarting the wait on a `reset`/`restart` change instead of dropping the change (your first read asked for
    dropping; with the start rule of §4.4 the co-author and I see no way in which restarting is weaker).
 5. The rate: no scaling, the floor stated.
-6. §4.6: the status over the owner's nonce — in this round or one of its own.
+6. §4.6: the status over the owner's nonce with `live` in the signed answer, in this round.
 7. The trial on the node before deployment: one `TPM2_GetTime` with the attestation key compared field by field
    with the parser; a reading before and after a restart of the VM, and after the VM is deallocated and started
    again; how long one `TPM2_GetTime` takes. Anything else?
+8. The co-author's smaller design: when the chain value proves a state the newest (§4.1), the owner's approval adds
+   nothing, so a header call could re-seal such a state by itself (with signing as strict as §4.1 says). Every
+   `Anchor` on a wallet with a chain index would then mean an old copy and always take both keys, and no owner
+   would get used to approving. I lean to it; it removes the counter's part in arming on such a wallet, and I ask
+   whether you see a state in which that part still decides something the chain value does not.
 
-## 10. What changed from revision 1, and what was not run
+## 10. What changed, and what was not run
 
-From the co-author's read (PR #137) and #138, each checked in the code before it was taken:
+**Revision 3**, from the co-author's read of revision 2, each point read in the code before it was taken:
+
+- the start reading is bound to a state sealed after the change was seen live (§4.4, §4.5), not to the accepting
+  state, whose value is known before the TPM is extended;
+- the status answers on every path and says in the signed answer whether the state was proved live (§4.6); "only on
+  the Fresh path" would have left `owner-cli anchor` without its boot challenge;
+- `tip_height` has a named source and the newest approval sets `min_height` (§4.3);
+- no signature while the live value is `prev` (§4.1); root's two ways to force the cold key and the `Recover` that
+  an old copy undoes today (§4.2); vectors 14 to 16; question 8.
+
+**Revision 2**, from his read of revision 1 and #138:
 
 - the hold on the window is gone: it did not bound way A (`Window::advance_to`), and it would have refused the
   own-address transactions it claimed to pass, since a fee counts as outflow (`core/src/judge.rs:293`);
