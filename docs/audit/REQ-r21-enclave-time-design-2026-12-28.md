@@ -284,6 +284,13 @@ key routinely) is kept by §4.1, which leaves the cold key for a restore.
 15. His, for #63: two children of one state, the TPM not extended (the live value is `prev` for both) — neither
     signs.
 16. `min_height` set high by one approval and lower by the next — the wallet signs again at the lower height.
+17. The auditor's, for §4.3 (RESP-r21): an owner-signed `Arm` or `Anchor` with a low `tip_height`, captured and
+    replayed onto a later load or a later state — refused. The binding is already in the code and stays: both
+    messages carry this load's challenge (`session::challenge()`, drawn once per enclave load;
+    `core/src/state.rs:871` and `:948`, `ArmChallenge`) and the owner-message nonce, which must be the state's
+    `nonce + 1` (`:868`, `:945`, `PolicyNonce`). So a captured message fits only the load and the state it was
+    signed for, and applying it there moves the nonce past it. Two vectors: the same message in a new load
+    (`ArmChallenge`), and the same message again in the same load (`PolicyNonce`).
 
 ## 8. A wallet without a chain index
 
