@@ -101,6 +101,7 @@ blob is within the same person's reach (a copy of `wallet.json`), the passphrase
 and the seed. Use five or more random words, or fifteen or more random characters; the tool's floor of 4 is a floor, not
 advice. A passphrase this long gets written down: keep the note apart from the drives (a password manager will do);
 beside the drive it protects nothing. The same holds for an owner key kept as a file on a drive.
+If the passphrase of a key you already have is short, see [Can I change a keyfile's passphrase?](#can-i-change-a-keyfiles-passphrase).
 
 Carry the two public keys to the server:
 
@@ -1022,6 +1023,30 @@ too (restore has; enclave-loss and owner-loss on a live wallet have not).
 lives:** the coins are safe but the backstop is gone — `rotate-owner` cannot change the recovery
 key, so initialise a new wallet with a new recovery key and sweep to it under the mandate. **Both
 lost:** the coins are gone. That is the two-of-two the design rests on; hence two media, two places.
+
+### Can I change a keyfile's passphrase?
+
+Yes, for a key kept as a file (the recovery key, or an owner key file); a TPM or YubiKey key has a PIN of its
+device instead. The command writes the **same key** into a **new file** under a new passphrase and leaves the old
+file as it is:
+
+```sh
+./owner-cli key-passphrase --key /media/USB1/recovery.key --out /media/USB3/recovery.key --hint "password manager, entry tee-recovery"
+./owner-cli recovery-verify --wallet ~/tee-owner/wallet.json --recovery-key /media/USB3/recovery.key   # the new file opens the blob
+```
+
+It asks the current passphrase, then the new one twice, opens the new file with the new passphrase and compares
+its public key with the old file's. Nothing changes for the wallet or the signer: the key is the same, so no new
+wallet is needed. What the command cannot do is take the old passphrase out of the world: **every old copy still
+opens with the old passphrase.** The order matters, because the last step leaves no way back: make every new
+copy you mean to keep (run the command once per copy, or copy the new file), unmount each drive, plug it in again
+and run `recovery-verify` on the copy there, and only then destroy the old media; deleting a file from a flash
+drive does not erase it. The command flushes the new file to the drive before it says it is done, but a check
+made while the drive is still mounted can be answered from the computer's memory, which is why the drive is
+plugged in again first. If the new passphrase you type is the old one, the command still writes the file and says
+that the passphrase is the same as before. The old hint is not carried over, because it described the
+old passphrase. If someone else may already hold an old copy, a new passphrase does not help: that needs a new
+wallet ([CONTINUITY.md](CONTINUITY.md)).
 
 ### I forget passphrases. Can a key carry a hint?
 
