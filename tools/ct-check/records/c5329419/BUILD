@@ -8,3 +8,8 @@ run: 2026-12-27 19:48Z to 2026-12-28 05:04Z on the project's build box, ct-check
 (sha256 79a04488… and 52c7ef1d…), limits 900 s and 6000 s.
 not run on this binary: the whole-operation scripts and the multiplication pass of records/b4a68619 (they are tied to
 that binary's addresses).
+overflow checks: this binary has 211 such jumps, b4a68619 has 191 (the number in the accepted assumption). Counted per
+function from the two overflow-sites.txt: the curve stack with the hash, cipher and authenticator leaves has 63 of them
+in 25 functions in both builds, the same count in each function; the twenty new ones are in the decoding of
+transactions (bitcoin::consensus), in signer_core::classify::funding_script and in one slice iterator, none in a
+function this check covers.
