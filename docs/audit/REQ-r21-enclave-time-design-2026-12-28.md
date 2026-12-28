@@ -1,6 +1,6 @@
 # REQ-r21 — a time the host cannot move for the timelock; an old copy does not come back on the owner key alone — design — 2026-12-28
 
-**Revision 3 (2026-12-28), after the co-author's reads of revisions 1 and 2 (PR #137) and his issue #138. The earlier
+**Revision 4 (2026-12-28), after the co-author's reads of revisions 1 to 3 (PR #137) and his issue #138. The earlier
 revisions are in the branch's history; §10 lists what changed and why.**
 
 **To the auditor. Design only: no line of `core/` or `enclave/` is written before a DESIGN-PASS.** This one waits its
@@ -25,7 +25,7 @@ Four ways follow. A to C need the owner key; D needs only an owner who does not 
 |---|---|---|---|
 | A | Old sealed copy, `Anchor` signed with the stolen owner key, spend the window again; repeat | owner key + root | the balance, one window's budgets per restart |
 | B | Old copy at least a timelock old (or headers held back from the live state for a timelock), a loosening signed with the stolen key, all existing headers fed in one round | owner key + root | the balance, at once |
-| D | #138: an old copy, the owner approves the restart without noticing (`arm` or `anchor`); root feeds the existing headers one window at a time (`Window::advance_to` empties every slot passed) | root, an unnoticing owner | one window's budgets for every window the copy is behind |
+| D | #138: an old copy, the owner approves the restart without noticing (`arm` or `anchor`); root feeds the existing headers one window at a time (`Window::advance_to` empties every slot passed) | root, an unnoticing owner | one window's budgets for every window begun since the copy was made |
 | C | The node stood still for a timelock (down, cut off); a loosening is submitted with the daemon's token; the next feed round hands over the missing headers | owner key + the token, no root | the balance, at once |
 
 The freshness witness does not guard any of them: its token is asked for when a payment is judged, after
@@ -173,7 +173,10 @@ force seconds after it first became visible.
   this moment S0 is an old copy by §4.1.
 - **S3**: a call on S2 (its value live) with a start reading bound to S2's value fills `started`.
 
-It costs two more seals and extends per loosening, about one block of headers. The change
+A header call that brings nothing new seals nothing today (`enclave/rcore/src/ops.rs:1046`). That stays: S2 is
+sealed by the first header call that brings a new block and finds S1 live, and S3 by the next call that carries a
+start reading, which seals for the mark alone. So the wait starts about one block after the change is accepted, and a
+loosening costs two more seals and extends. The change
 installs only when all of these hold:
 
 1. the best height has reached `activation_height` (as today);
@@ -194,7 +197,11 @@ the owner's tool: root can answer with a genuine status from a copy sealed just 
 nothing pending. So against a thief who has both, the regained day helps an owner who notices by other means and
 moves the coins with the recovery key outside the server; the documents will say exactly that. To make the status
 worth more, `STATUS` takes an optional nonce from the owner's tool into what the enclave signs, and with a nonce the
-signed answer carries `live: bool` — whether this very call proved the state's chain value live on the TPM. The
+signed answer carries `live: bool` — whether this very call proved the state's chain value live on the TPM. For
+that call the TPM certifies over `SHA-256("tee-signer/status/live" ‖ enclave nonce ‖ owner's nonce)`, not over the
+enclave's nonce alone, so the proof is younger than the owner's question. (The co-author's point on revision 3: the
+enclave's nonce has no expiry, so root could start spare processes on S0 while S0 was live, have the TPM certify its
+value for each, and later answer the owner's nonce from one of them with `live = true` and nothing pending.) The
 status answers on every path (`owner-cli anchor` reads the boot challenge and the nonce from it,
 `owner/owner-cli/src/main.rs:3790`, and an `Anchor` is needed exactly when the state is not fresh; revision 2 would
 have locked the owner out). The plain call without a nonce stays as it is for the feed and `/v1/status`. The tool
@@ -221,7 +228,7 @@ the measurement, so a build with this change starts a new wallet, as every build
 | Way | Wallet born with a chain index | Counter alone, or no TPM |
 |---|---|---|
 | A | closed: an old copy needs the recovery key | open, as the documents say since #131 |
-| B | the loosening waits the timelock in time, counted from after it was sealed (3/4 of it under a hostile rate) | open against root |
+| B | the loosening waits the timelock in time, counted from after it was seen live on the TPM (3/4 of it under a hostile rate) | open against root |
 | C | refused by `signerd`; held by the time when root skips that | refused by `signerd`; open against root |
 | D | closed by §4.2; one budget by §4.3 if the owner brings the recovery key without noticing | one budget (§4.3) |
 
@@ -262,7 +269,8 @@ key routinely) is kept by §4.1, which leaves the cold key for a restore.
 11. Every truncation and every over-long field of the time structure — `TPM_PARSE` (and a fuzz target of its own).
 12. A status request with the owner's nonce answered from another nonce's signature — the tool refuses it. A
     status with the nonce on a state whose value is not live — signed with `live = false`, and the boot challenge
-    is there.
+    is there. S0's value certified before the owner's nonce was drawn, then offered with that nonce — never
+    `live = true`.
 13. `signerd`: a loosening while the node's tip is 91 minutes old — refused before the enclave is called; a
     tightening at the same moment — passed on.
 14. The co-author's, for the hidden wait: a start reading bound to the value of the state of the accepting call
@@ -303,6 +311,10 @@ key routinely) is kept by §4.1, which leaves the cold key for a restore.
    whether you see a state in which that part still decides something the chain value does not.
 
 ## 10. What changed, and what was not run
+
+**Revision 4**, from his read of revision 3: the proof behind `live` is bound to the owner's nonce (§4.6, vector 12);
+§4.5 says which calls seal S2 and S3; row B of §5 and row D of §1 follow the text. His answer to question 3 is that
+the status was such a path; he found no other call where a kept proof gives root anything.
 
 **Revision 3**, from the co-author's read of revision 2, each point read in the code before it was taken:
 
