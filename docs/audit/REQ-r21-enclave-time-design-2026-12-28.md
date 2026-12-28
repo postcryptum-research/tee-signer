@@ -237,6 +237,12 @@ Not closed, and said so in the documents:
 - The owner key alone still signs vouchers up to `voucher.maxPerWindow` per window. That is the cap, and it holds.
 - Who controls the TPM controls `Time` and the chain index. On Azure that is the provider.
 - What the regained day is worth (§4.6).
+- Held headers, with no rollback and no owner key: root holds the feed back and later feeds the headers one window
+  at a time, and each window begun brings its budget — a week of silence (1,008 blocks) gives up to seven budgets
+  within minutes. The rate holds; the owner loses the time to react (the documents say so since #139). §4.2 does
+  not touch this, because there is no old copy. §6 would, because the second budget has to wait its day. This is a
+  second difference between the two for question 1; the co-author and I still prefer §4.2, since under §6 an old
+  copy undoes a `Recover`.
 
 ## 6. The alternative for way A: time on every budget
 
@@ -311,6 +317,9 @@ key routinely) is kept by §4.1, which leaves the cold key for a restore.
    whether you see a state in which that part still decides something the chain value does not.
 
 ## 10. What changed, and what was not run
+
+**After his read of revision 4** (no design change): §5 lists the held headers as open and as a difference between
+§4.2 and §6.
 
 **Revision 4**, from his read of revision 3: the proof behind `live` is bound to the owner's nonce (§4.6, vector 12);
 §4.5 says which calls seal S2 and S3; row B of §5 and row D of §1 follow the text. His answer to question 3 is that
