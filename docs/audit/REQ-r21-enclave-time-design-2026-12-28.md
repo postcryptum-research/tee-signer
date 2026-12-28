@@ -355,3 +355,10 @@ the status was such a path; he found no other call where a kept proof gives root
 Nothing was built or run for this request. The code was read at `main`; the specification and the reference
 implementation in their published sources; the node's TPM with `tpm2_readclock`, `tpm2_readpublic` and
 `tpm2_getcap` only. The co-author's figures for the window come from his run of the window code on its own.
+
+## 11. The owner's decision on question 1 (2026-12-28)
+
+Asked by the dev in his session whether an old copy's approval takes the recovery key together with the owner key
+(§4.2), the owner answered yes (relayed by the dev; the auditor's, the co-author's and the dev's recommendation was
+the same). So §4.2 is the design that is built, with question 8's rule (on a wallet with a chain index every
+`Anchor` means an old copy), and §6 is not.
