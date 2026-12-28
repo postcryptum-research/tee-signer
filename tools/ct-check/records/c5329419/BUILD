@@ -18,3 +18,8 @@ sha256 differs from the one above by that line). diffie_hellman's two passes end
 alone on 2026-12-28 under MEMORY=16g, both passes were killed at the limit, after about 5 and about 19 minutes:
 diffie_hellman-memory-2026-12-28/ (ct.log, raw.txt, and mem.log with the container's memory every 30 s; the first
 container in mem.log is the control).
+same instructions as b4a68619 (2026-12-28, tools/ct-check/compare-builds.py on the two enclave.so, sha256 6f57e585… and
+91ec9d2f…): the 63 checked function names (69 copies) have the same instructions in both builds once addresses are
+normalised, and so have the four whole operations of records/b4a68619/whole that are not among them (ChainKey::derive,
+ChainKey::sign, recovery::encrypt, recovery::kdf). Not compared: data, and callees outside those names (memcpy, the
+allocator, sgx_read_rand). This is a comparison of code, not a run of the whole-operation scripts on this binary.
