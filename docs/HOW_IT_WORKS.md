@@ -80,7 +80,7 @@ transaction and 0.05 BTC per window of 144 blocks.
    same window again — a restart takes seconds. Assume root drains the hot wallet's balance, a
    window at a time — *that was the gap R7 closes.* Restoring an old state file needs a restart,
    and a restarted enclave judges and signs nothing until you approve that start with your key
-   (`arm`): root gets a silent enclave, not a drain, while you are away. What remains, per start you approve after a rollback you did not notice: one
+   (`arm`): root gets a silent enclave, not a drain, while you are away. Without a TPM that holds for a copy started from an old state, not for a second copy of the current one: an earlier approved copy that root left running keeps its approval, so every start you approve can leave one more copy signing, each with its own budget in every window, until the mandate expires, the machine is reset or the coins are moved; a freeze or a tightening reaches only the copy root passes it to (#141; a wallet born with the TPM's chain index does not have this). What remains, per start you approve after a rollback you did not notice: one
    window's budget for every window begun since the copy was made, and at least one (root can feed
    the blocks that already exist one window at a time, #138) — `arm` refuses when
    the enclave remembers fewer operations than you last saw, unless you override it in writing.
@@ -164,7 +164,7 @@ owner unfreezes.
 | Tier | Hardware | Closes the November 2026 attack as reported | Protects from root on the server |
 |---|---|---|---|
 | **T1** | SGX1 without FLC (cheap bare metal, e.g. Xeon E3 v5/v6); the enclave can only be launched in debug mode; no remote attestation. **The project's build-and-test tier: it runs, but not for money** | yes | **no** — root reads a debug enclave |
-| **T2** | SGX with FLC + DCAP (Azure DCsv3, Xeon E-2200+, Ice Lake+); non-debug launch; the enclave's identity is attested and verified on the owner's machine | yes | the seed: yes; the balance: yes in the pause build — a rollback needs a restart and a restart needs your key, or with a TPM the TPM's proof that the state is the latest (scenario 3); with the TPM's chain index (R18) one copy of a state signs, while a wallet on the counter alone keeps issue #63; an `AUTO_ARM` build forfeits the pause and, without a TPM, the exposure is the hot-wallet float again |
+| **T2** | SGX with FLC + DCAP (Azure DCsv3, Xeon E-2200+, Ice Lake+); non-debug launch; the enclave's identity is attested and verified on the owner's machine | yes | the seed: yes; the balance: yes in the pause build — a rollback needs a restart and a restart needs your key, or with a TPM the TPM's proof that the state is the latest (scenario 3); with the TPM's chain index (R18) one copy of a state signs, while a wallet on the counter alone keeps issue #63, and a wallet without a TPM can have several approved copies signing at once, one more for every start you approve (#141); an `AUTO_ARM` build forfeits the pause and, without a TPM, the exposure is the hot-wallet float again |
 | **T0** | software, no TEE | dev and CI only | no |
 
 In practice: today's BTCPay seed is readable by the BTCPay service user (not root), by the admin,

@@ -1003,7 +1003,7 @@ pub fn pass(sd: &Signerd, cfg: &Cfg) -> Result<i32> {
             None => {
                 alarm = true;
                 codes.push("SPEND_WITHOUT_RECEIPT".into());
-                notes.push(format!("{txid} spends {net} sat of the wallet ({}) and no verified receipt names it — someone signed for this wallet outside the enclave: either the host replayed a forked blob (the freeze stops that) or the seed is out (then nothing stops it)", if *confirmed { format!("confirmed at {}", height.unwrap_or(0)) } else { "in the mempool".into() }));
+                notes.push(format!("{txid} spends {net} sat of the wallet ({}) and no verified receipt names it — someone signed for this wallet outside the enclave: either the host replayed a forked blob or runs a second approved copy (on a wallet with the TPM's chain index a freeze stops that; without one a freeze reaches only the copy it is passed to, #141: reset the machine from outside or move the coins with the recovery key) or the seed is out (then nothing stops it)", if *confirmed { format!("confirmed at {}", height.unwrap_or(0)) } else { "in the mempool".into() }));
             }
             Some(r) if r.net_outflow != *net => {
                 warn = true;

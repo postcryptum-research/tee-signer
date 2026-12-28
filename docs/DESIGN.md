@@ -149,7 +149,9 @@ relies on, the first two are developer and audit tooling:
   an emergency; a loosening still waits its timelock, a freeze persists into the armed state).
   `owner-cli arm` keeps the highest sequence the owner has seen in the wallet record **on the
   owner's machine** and refuses to arm an enclave that remembers less, with a loud, logged,
-  explicit override. Residual, per start the owner approves over a rollback they did not notice: one window's
+  explicit override. The approval belongs to one running enclave and has no end of its own: on a wallet without a
+  TPM, an earlier approved enclave that root left running keeps signing beside the newly approved one, each with
+  its own window and budget (#141); the chain index of R18 is what leaves one of them. Residual, per start the owner approves over a rollback they did not notice: one window's
   budget for every window begun since the copy was made, and at least one (#138: the approval compares
   counts, not the block height, and the existing headers can then be fed one window at a time). Opt-out only at build time (`AUTO_ARM=1`: the pause compiled out, its own
   MRENCLAVE, `auto_arm` in the card and status, never ceremony-signed); never a runtime switch.
