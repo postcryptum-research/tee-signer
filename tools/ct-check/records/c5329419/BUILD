@@ -9,7 +9,12 @@ run: 2026-12-27 19:48Z to 2026-12-28 05:04Z on the project's build box, ct-check
 not run on this binary: the whole-operation scripts and the multiplication pass of records/b4a68619 (they are tied to
 that binary's addresses).
 overflow checks: this binary has 211 such jumps, b4a68619 has 191 (the number in the accepted assumption). Counted per
-function from the two overflow-sites.txt: the curve stack with the hash, cipher and authenticator leaves has 63 of them
-in 25 functions in both builds, the same count in each function; the twenty new ones are in the decoding of
-transactions (bitcoin::consensus), in signer_core::classify::funding_script and in one slice iterator, none in a
-function this check covers.
+function from the two overflow-sites.txt with the script's own name patterns (STACK without bitcoin::, and EXTRA): the
+curve stack has 41 of them in 17 functions in both builds, the same count in each function, and the four leaves of
+EXTRA have none; the twenty new ones are in the decoding of transactions (bitcoin::consensus), in
+signer_core::classify::funding_script and in one slice iterator, none in a function this check covers.
+memory: the run above had no memory limit (the script's header did not print it then; it does now, so the script's
+sha256 differs from the one above by that line). diffie_hellman's two passes ended by the time limit in it. Run again
+alone on 2026-12-28 under MEMORY=16g, both passes were killed at the limit, after about 5 and about 19 minutes:
+diffie_hellman-memory-2026-12-28/ (ct.log, raw.txt, and mem.log with the container's memory every 30 s; the first
+container in mem.log is the control).

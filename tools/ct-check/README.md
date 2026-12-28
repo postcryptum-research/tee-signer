@@ -109,7 +109,13 @@ consequence of a stub; none depends on the key beyond that one bit, and none on 
   kernel within minutes (`records/b4a68619/whole/diffie_hellman-whole-run-2026-12-19.txt`). Earlier text here and
   in `REQ-r19-impl` said "the solver did not finish in 900 s, 6000 s and then six hours": those runs printed
   `unknown` and I took that for a timeout without checking how they ended; the script prints `unknown` for a killed
-  run too. A longer time limit cannot give this verdict on a machine we have.
+  run too. **Measured again on 2026-12-28, on `c5329419` on the build box under a 16 GiB limit**
+  (`records/c5329419/diffie_hellman-memory-2026-12-28/`, the container's memory sampled every 30 s): the pass with
+  no assumption was killed after about five minutes and the pass under the overflow assumption after about nineteen,
+  both at the limit. In the record run of `c5329419` the script was started with no memory limit on a machine with
+  62 GiB and swap, and there the time limits (900 s and 6000 s) ended the two passes instead, which is why that log
+  says "the time limit"; how much memory they took was not measured. So: no verdict in 100 minutes without a limit,
+  and none within 16 GiB. Whether more of both would give one is not known. On a shared machine set `MEMORY`.
 - These are hand-written scripts tied to this binary's addresses, not a mode of `ct-check.sh`. Rerun one with:
   `binsec -sse -sse-depth 50000000 -smt-timeout 20 -checkct -checkct-features control-flow,memory-access
   -checkct-leak-info instr -sse-script <name>.cfg enclave.so` in the pinned image. The `.log` beside each script

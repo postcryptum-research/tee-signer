@@ -1,0 +1,79 @@
+### 0000000000069840 <p256::arithmetic::scalar::Scalar as crypto_bigint::traits::Invert>::invert_vartime 
+  script: starting from 0x0000000000069840
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001e6a88, 8] := 0
+  script: @[0x00000000001e6a80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001e67a0, 9536)
+[sse:info] Load section .rodata (0x00000000001c1000, 79808)
+[checkct:result] Instruction 0x06774e has control flow leak (0.482s)
+[checkct:result] Instruction 0x06775c has control flow leak (0.492s)
+[checkct:result] Instruction 0x06776a has control flow leak (0.501s)
+[checkct:result] Instruction 0x067778 has control flow leak (0.511s)
+[checkct:result] Instruction 0x067b88 has control flow leak (13.065s)
+
+### 0000000000023420 elliptic_curve::ecdh::diffie_hellman 
+  script: starting from 0x0000000000023420
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001e6a88, 8] := 0
+  script: @[0x00000000001e6a80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001e67a0, 9536)
+[sse:info] Load section .rodata (0x00000000001c1000, 79808)
+Killed
+
+### 0000000000023420 elliptic_curve::ecdh::diffie_hellman assume
+  script: starting from 0x0000000000023420
+  script: load sections .rodata, .data.rel.ro from file
+  script: rsp := 0x38000000
+  script: @[0x00000000001e6a88, 8] := 0
+  script: @[0x00000000001e6a80, 8] := 0x40000000
+  script: rdi := 0x30000000
+  script: rsi := 0x30001000
+  script: rdx := 0x30002000
+  script: rcx := 0x30003000
+  script: r8 := 0x30004000
+  script: r9 := 0x30005000
+  script: @[0x30004000, 512] := secret as e
+  script: @[0x30005000, 512] := secret as f
+  script: @[0x30000000, 512] := secret as d
+  script: @[0x30001000, 512] := secret as a
+  script: @[0x30002000, 512] := secret as b
+  script: @[0x30003000, 512] := secret as c
+  script: @[rsp, 8] := 0xdead0000 as return_address
+  script: halt at return_address
+  script: explore all
+[sse:info] Load section .data.rel.ro (0x00000000001e67a0, 9536)
+[sse:info] Load section .rodata (0x00000000001c1000, 79808)
+Killed
+
