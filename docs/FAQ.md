@@ -181,7 +181,11 @@ has nothing left to open, and the coins are gone with both recovery drives intac
   read takes both from whatever the signer shows at that moment — a rolled-back state or someone else's mandate
   becomes its starting point without a word. So copy `wallet.json` and the signed mandate file again after the
   install and after every change of the mandate; and after restoring an older copy, compare the mandate in the
-  first status with that file before you approve anything (`arm`, `anchor`). A copy older than your last change
+  first status with that file before you approve anything (`arm`, `anchor`). The status shows only the mandate's
+  hash, `mandate_hash`; `./owner-cli policy-show --json <the signed mandate file> --installed-file <policy.json from the server>` prints
+  the hash of your file in its `hash` row (after `file:` when it differs from `policy.json`), and that value must
+  equal `mandate_hash` (with the tunnel of the monitor open, one pass of `monitor --once` with that file does the
+  same comparison and says `MANDATE_FILE_DIFFERS`). A copy older than your last change
   reports `POLICY DIFFERS` — that is the copy being old, not an attack, but check it the same way.
 
 Where the copy goes is your decision; know two things about it. The file shows a reader the wallet's addresses
@@ -755,17 +759,24 @@ take both files together (an older `policy.json` is refused, `POLICY_SHOWN_MISMA
 without `--wallet-record` (`POLICY_UPDATE_UNVERIFIED`; for an install `POLICY_INSTALL_UNVERIFIED`), and nothing while a change is
 pending (`POLICY_PENDING`: cancel it or wait for it). If the status says that nothing is installed while your record
 holds a policy, the tool stops (`POLICY_INSTALL_OVER_HISTORY`): a state from before your install is answering —
-look at the server; `--nonce 0` repeats an install message that was lost.
+look at the server; `--nonce 0` repeats an install message that was lost. When the change loosens the mandate the
+tool says so and waits for you to type `LOOSEN`; in a script, where there is no terminal, the same is said with
+`--confirm-loosening`. `policy-show` stays as a look without a key.
 
 One limit of that last check, said plainly. It rests on your record holding history. A record with none — a copy
 of `wallet.json` made right after `init` and restored later — looks to the tool exactly like a wallet before its
 first install. On a wallet **born bound to a TPM** the enclave itself refuses an install over an installed state
 (the counter's proof and the chain index say the state is old). On a wallet **without a TPM** nothing does: a
 server that restarts the signer on the state from before your install gets your next mandate as a first install,
-with no difference shown and no timelock. That is the absence of a counter the server cannot turn back, not
-something a host tool can supply; the bound for it is the TPM binding at `init`. When the change loosens the mandate the tool says so and
-waits for you to type `LOOSEN`; in a script, where there is no terminal, the same is said with
-`--confirm-loosening`. `policy-show` stays as a look without a key.
+with no difference shown and no timelock. What closes it is a counter the server cannot turn back — the TPM
+binding at `init`. Without one, two things narrow it, and both are yours to do:
+
+- **Copy `wallet.json` again after the install** (the setup's step 4 says the same). From then on the record holds
+  a policy, and a restored copy of it stops the tool with `POLICY_INSTALL_OVER_HISTORY`. Only a copy from before
+  the install is blind.
+- **Read the line the tool prints at an install.** At nonce 0 `policy-sign` says `FIRST INSTALL: the signer says
+  that no mandate was ever installed on this wallet` before it asks for the key. You know what the tool cannot
+  see: if this wallet ever had a mandate, or has ever paid out, do not sign.
 
 The result file says applied (a tightening) or pending with its activation height (a
 loosening). The file is intent; the sealed state is law: editing a JSON file changes nothing
@@ -943,8 +954,8 @@ file this tool has already accepted, never from a value copied by hand from the 
 Then `init` names the TPM — on the server with the identity, on your machine with your proof and verdict:
 
 ```sh
-docker exec tee-btcpay-tee-signer-1 signerd init --state-dir /var/lib/signerd --network signet --owner-pk-file /exchange/owner.pub --recovery-pk-file /exchange/recovery.pub --tpm-info-file /exchange/tpm-info.json --out /exchange/init.json
-./owner-cli init --network signet --owner piv:9a --recovery-pk-file ~/tee-owner/recovery.pub --out ~/tee-owner/wallet.json --response ~/tee-owner/exchange/init.json --expect-mrenclave <the release's MRENCLAVE> --quote ~/tee-owner/exchange/quote.json --nonce-file ~/tee-owner/exchange/nonce.txt --tpm-info-file ~/tee-owner/exchange/tpm-info.json --tpm-proof-file ~/tee-owner/exchange/anchor-proof.json --tpm-proof-nonce-file ~/tee-owner/exchange/tpm-nonce.txt --tpm-provenance ~/tee-owner/exchange/ak-verdict.json
+docker exec tee-btcpay-tee-signer-1 signerd init --state-dir /var/lib/signerd --network signet --owner-pk-file /exchange/owner.pub --recovery-pk-file /exchange/recovery.pub --tpm-info-file /exchange/tpm-info.json --out /exchange/init-response.json
+./owner-cli init --network signet --owner piv:9a --recovery-pk-file ~/tee-owner/recovery.pub --out ~/tee-owner/wallet.json --response ~/tee-owner/exchange/init-response.json --expect-mrenclave <the release's MRENCLAVE> --quote ~/tee-owner/exchange/quote.json --nonce-file ~/tee-owner/exchange/nonce.txt --tpm-info-file ~/tee-owner/exchange/tpm-info.json --tpm-proof-file ~/tee-owner/exchange/anchor-proof.json --tpm-proof-nonce-file ~/tee-owner/exchange/tpm-nonce.txt --tpm-provenance ~/tee-owner/exchange/ak-verdict.json
 ```
 
 `owner-cli init` refuses — and writes no record — when the attested identity card names another TPM than

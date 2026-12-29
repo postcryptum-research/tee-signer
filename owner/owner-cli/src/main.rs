@@ -3690,6 +3690,9 @@ fn main() -> Result<()> {
                     None => false,
                 };
                 install_allowed(cli.wallet_record.is_some(), history, nonce_typed)?;
+                // what the tool cannot see and the owner knows (the co-author's re-read of #144): a record without
+                // history cannot tell a first install from a state rolled back to before one
+                println!("FIRST INSTALL: the signer says that no mandate was ever installed on this wallet. If this wallet ever had a mandate, or has ever paid out, STOP and do not sign: a state from before your install is answering.");
             }
             println!(
                 "signing mandate {} for enclave {} at nonce {nonce}",
