@@ -107,7 +107,7 @@ The T1 sidecar runs the R6 build: no R7 pause, **no `arm` needed** after the res
 
 ## R8 — no tunnel: the owner's files
 
-Owner operations never cross a tunnel. The sidecar mounts an exchange directory
+Owner operations never cross a tunnel (the one command that does is the optional `owner-cli monitor`: FAQ, "How do I watch for a change I did not sign?"). The sidecar mounts an exchange directory
 (`TEE_EXCHANGE_DIR`, default `~/tee-signer-exchange` of the user who runs the stack, seen as
 `/exchange` inside the container; create it `-m 1777` — the sidecar writes there as uid 999). The owner's machine sends files there with `scp` (public keys,
 a nonce, signed messages) and takes files back the same way (`init-response.json`, `status.json`,
