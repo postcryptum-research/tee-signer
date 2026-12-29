@@ -167,6 +167,17 @@ command reads it. `recovery-verify` decrypts the blob with the recovery key, der
 from the mnemonic, compares it with the xpub the enclave reported, and prints only whether they
 match — never the words. Do it before any money arrives.
 
+**Then copy `wallet.json` to a second place.** It holds the **only copy** of the recovery blob: the blob is made
+once, at `init`, and the server does not keep it. If the laptop is lost and the server fails afterwards — or a
+cloud VM comes back on another physical host — the recovery key has nothing left to open, and the coins are gone
+with both recovery drives intact. One copy is enough: the blob never changes (the copy will lack later counters
+and policy notes, which a status read brings back). Where it goes is your decision; know two things about it. The
+file shows a reader the wallet's addresses and balance, through the xpub, and the hint on where the PIN is kept if
+you set one. And on the same medium as the recovery key it is the seed behind that key's passphrase alone — the
+reason that passphrase must be long (above). If you later want the two apart, deleting the copy does not do it —
+a deleted file can often be read back from a flash drive; what does is a fresh medium for the key, checked with
+`recovery-verify`, and the old medium destroyed.
+
 **5. Import the wallet into BTCPay as cold.** In the store's wallet setup, import
 `[<fingerprint>/84'/1'/0']<xpub>` (signet; both values are in `wallet.json`) as a watch-only
 wallet. The plugin's settings page shows whether the signer's xpub matches the store wallet;
@@ -1061,8 +1072,9 @@ and never leave it.
 
 ### The server died / the disk is gone / the provider deleted the VM. Are the coins lost?
 
-No. The seed exists in two places: inside the enclave, and in the **recovery blob** encrypted at
-init to your recovery key. (A cloud VM that comes back on a **different physical host** — after
+No — as long as you still have a copy of `wallet.json`. The seed exists in two places: inside the enclave, and
+in the **recovery blob** encrypted at init to your recovery key; the blob's only copy is in `wallet.json` (setup 1,
+step 4). (A cloud VM that comes back on a **different physical host** — after
 `az vm deallocate`/`start`, a Trusted Launch conversion, provider maintenance — is the same case even
 though the disk is intact: SGX seals to the CPU, so the signer answers `STATE_UNSEALABLE` and the
 enclave's copy of the seed is gone.) Decrypt the blob on an offline machine (`recovery-verify` checks it
