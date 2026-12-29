@@ -52,7 +52,7 @@ Three things, kept apart, and nothing passes between them but files:
 - **a directory on each side** holds what is carried: `~/tee-owner/exchange/` on the laptop,
   `~/tee-signer-exchange/` on the server (the sidecar sees it as `/exchange`).
 
-Every block below says where it runs. There is no tunnel: `owner-cli` never talks to the server,
+Every block below says where it runs. There is no tunnel (the optional monitor, further down, is the one exception): `owner-cli` never talks to the server,
 the server never talks to the laptop, and a file moves with `scp` in either direction. Each
 side finishes its step and hands over a file; that is where one party's work ends and the
 other's begins.
@@ -371,8 +371,8 @@ What they cannot do: change the mandate (it needs your owner key's signature wit
 nonce), unfreeze, rotate the owner, or get the seed out of a T2 enclave. What you do: on the server,
 **freeze** — `docker exec tee-btcpay-tee-signer-1 signerd freeze --state-dir /var/lib/signerd
 --out /exchange/freeze.result.json`, no signature needed — look at the chain, clean the server,
-then hand it a signed `unfreeze` file from the laptop (status file over, `--out unfreeze.msg
-unfreeze --key …` back) — or a tightening first, which applies at once.
+then hand it a signed `unfreeze` file from the laptop (status file over, `--wallet-record wallet.json --out unfreeze.msg
+unfreeze --key …` back; with the record the tool notes the unfreeze as yours — without it a monitor reads a reverted freeze and freezes again) — or a tightening first, which applies at once.
 
 ### What can an attacker still steal?
 
@@ -404,7 +404,8 @@ transaction and 0.05 BTC per window of 144 blocks.
    to the hot-wallet float.* Keep the float small anyway: move what you do not need to cold storage
    (a trusted destination; the sweep is a payout you or a script create in BTCPay).
 4. **Your laptop stolen or controlled.** Routine payouts need no laptop, so nothing changes
-   there. With your owner key in hand — the keyfile and its passphrase, or the YubiKey and its PIN
+   there — unless you run `owner-cli monitor` on it: then it also holds the signer's token and a way to its port, and
+   the thief can ask for payouts inside the mandate, as root on the server can (case 3). Take that machine's SSH key off the server. With your owner key in hand — the keyfile and its passphrase, or the YubiKey and its PIN
    while you are not there — they can submit a *loosening* (a bigger budget, their address as
    trusted), which waits the timelock and which you cancel with the recovery key. **If your mandate
    has vouchers on (version 2), the owner key also signs payments:** with the key *and* access to
@@ -443,6 +444,67 @@ a version 2 mandate with vouchers on. There the owner key signs payments, and a 
 and the server pays up to the voucher cap per window without waiting.) Against root on the server: a
 rollback needs a restart, and a restarted enclave signs nothing until you approve that start with
 your key — at 3 a.m. it simply waits (scenario 3; pause build only, `AUTO_ARM` forfeits it).
+
+### How do I watch for a change I did not sign? (`owner-cli monitor`)
+
+A timelock gives you time only if you look within it. `owner-cli monitor` is the tool that looks; whether
+to run it, and how often, is your choice — the signer works the same without it.
+
+It is the one command here that needs a live connection to the signer, so it needs two things the steps
+above did not: a **tunnel** and the signer's **token**. Both on your own machine, never on the BTCPay server:
+
+```bash
+# on YOUR machine. 1) the tunnel: your port 7390 becomes the server's loopback port 7390, where signerd listens
+ssh -N -L 7390:127.0.0.1:7390 <user>@<server> &
+# 2) the token signerd minted (the one the plugin uses), copied once into a file only you can read
+ssh <user>@<server> docker exec tee-btcpay-tee-signer-1 cat /var/lib/signerd/token > ~/tee-owner/token && chmod 600 ~/tee-owner/token
+# 3) the monitor: one pass every 5 minutes, one journal line per pass
+./owner-cli --signerd http://127.0.0.1:7390 --token-file ~/tee-owner/token --wallet-record ~/tee-owner/wallet.json monitor --wallet ~/tee-owner/wallet.json --mandate ~/tee-owner/mandate.json --journal ~/tee-owner/monitor.jsonl
+```
+
+The token lets its holder ask the signer for a signature inside the mandate and send a freeze — what
+BTCPay itself can do, nothing more; it signs no mandate change. `--once` makes a single pass and exits
+0 (OK), 1 (WARN) or 2 (ALARM), for a timer of your own. By default the chain is read from a public
+signet explorer; `--node-rpc` and `--node-cookie` point it at your own node instead.
+
+What the tunnel adds to your machine: the token and a way to the signer's port, so whoever takes the machine
+can ask for payouts inside the mandate ("What can an attacker still steal?", case 4). Two things keep that
+small. The monitor needs only the port, not a shell — and an account that may run `docker exec` is as good as
+root — so give the tunnel an SSH key of its own that the server limits to forwarding that one port (OpenSSH's
+`authorized_keys` options `restrict,port-forwarding,permitopen="127.0.0.1:7390",command="/bin/false"`; the last one matters: `restrict` alone still lets the key run commands; `ssh -N` asks for none. We have not tried this line
+ourselves). And `ssh -N -L` in the background does not come back after the laptop slept: three passes later
+that is `STATUS_SILENT`, an alarm every morning, soon ignored — run the tunnel under something that restarts
+it (`autossh`, or a user service with a restart rule). The tool keeps a small `wallet.json.lock` beside the
+record, so that the monitor and a command you run at the same time do not overwrite each other's change.
+
+Each pass it reads the signer's status **only as signed by the enclave's stamp key** and compares it with
+your wallet record, the way `status`, `arm` and `anchor` do: the three counts first, then the policy. On an ALARM it sends a freeze (`--no-freeze`
+turns that off) — a freeze only stops signing, and lifting it takes your owner key.
+
+| code | verdict | what it means, what to do |
+|---|---|---|
+| `POLICY_DIFFERS` | ALARM | the enclave holds a pending mandate change, a pending owner-key rotation, another owner or recovery key, another mandate than your record signed, or a freeze of yours lifted. If it is yours — signed on another machine or without `--wallet-record` — run `status` with the record you signed it with and give the monitor that record. If it is not, someone has your owner key, and what helps depends on what you see. A change still **pending**: `cancel --key <owner or recovery key>` before its height buys time only — the thief still has the key and can hand the change in again; `recover` with the recovery key voids what is pending and replaces the owner key in one step. A change **already in force**, or a lifted freeze: a cancel does nothing, and `recover` replaces the key but leaves the thief's mandate in force — keep the signer frozen (the monitor froze it), `recover`, sign your own mandate again with the new key, and `unfreeze` only when the status shows yours installed. An owner key **already replaced**: only the recovery key still works (`recover`). And whoever handed the change in had the signer's token or a shell on the server, so root cannot be ruled out — against root `recover` does not hold ("What can an attacker still steal?", case 4): restore the seed on another machine and move the coins to a wallet with a new seed. |
+| `COUNTS_BEHIND` | ALARM | the enclave attests a lower `seq`, `ops` or `nonce` than your record has seen: a signer restarted on an older state. Do not approve a start (`arm`, `anchor`) before you know why ("Before I re-arm or re-anchor, the tool now shows counts and a policy…"). |
+| `NOT_ARMED` | WARN | the signer restarted. On a wallet bound to the TPM nothing waits for you: the signer approves the start itself, with the counter's proof, at its next block or payout; if the warning stays while new blocks arrive, the proof does not agree with the state, and that is `anchor` — after you know why. On a wallet without a TPM the signer waits for your `arm` and refuses every payout until then; a restart you did not make is worth a look at the server first. |
+| `MANDATE_FILE_DIFFERS` | WARN | the `--mandate` file is not the mandate the enclave has installed — for instance you edited it for the next mandate, which is not signed or still waits. The caps and the end of the mandate in the report are then the file's: give the monitor a copy of the mandate in force. |
+| `STATUS_UNATTESTED`, then `STATUS_SILENT` | WARN, ALARM after 3 passes in a row (`--stall-after`) | the server returned no status, or one the enclave did not sign. While the status is silent a pending change cannot be seen and its timelock runs: look at the server. |
+| `MANDATE_ENDING`, `MANDATE_EXPIRED` | WARN | the mandate's `notAfterHeight` is 1008 blocks away or fewer (`--mandate-end-warn`), or passed: after it the enclave refuses every payout. A mandate with a later end is a loosening and waits the timelock first, so install it in time. |
+| `SPEND_WITHOUT_RECEIPT`, `CAP_EXCEEDED` | ALARM | the chain shows a spend of the wallet that no receipt of the enclave names, or more outflow in a window than the mandate allows. |
+| `RECEIPT_SIG`, `SEQ_FORK`, `SEQ_REGRESSION`, `OPS_REGRESSION` | ALARM | the receipts do not verify or do not form one sequence: the signs of a state rolled back. |
+| `FEED_STALL`, `CHAIN_REORG` | WARN then ALARM, ALARM | the signer has stopped following the chain, or froze itself on a deep reorg (see "Why was my payout refused?"). |
+| `WITNESS_WITHHELD` | with an ALARM | a mandate with `freshness.required` signs only while the monitor keeps issuing tokens; a pass that ends in ALARM issues none, so signing stops `maxTipLag` blocks after the last token. |
+| `CHAIN_SOURCE`, `SIGNERD_UNREACHABLE`, `STATE_WRITE` | WARN | the monitor could not read its chain source, reach the signer or write its own files; the checks that needed them were skipped this pass. |
+
+Three limits, said plainly. The monitor sees what the server shows it: a server that answers nothing is a
+warning and then an alarm, not a proof of anything. And it compares with the record you gave it: after
+you sign a change yourself, the monitor must read the same `wallet.json`, or it will raise
+`POLICY_DIFFERS` on your own change. Third: the signature on a status says which enclave wrote it, not that
+no other copy of it runs ([#141](https://github.com/postcryptum-research/tee-signer/issues/141)). On a wallet
+without a TPM chain index, a thief who has the owner key and is root can hand a change to one copy and show the
+monitor another, which follows the chain and knows nothing of the change; the first sign is then the payment
+on the chain. Without a tunnel you can make the same comparison by hand whenever
+you carry a status file: `./owner-cli --status-file ~/tee-owner/exchange/status.json --wallet-record
+~/tee-owner/wallet.json status` prints `POLICY DIFFERS` for every difference.
 
 ### What exactly does the enclave refuse?
 
