@@ -251,6 +251,37 @@ fn sync_file_and_dir(f: &std::fs::File, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The wallet record is read, changed and written whole, and since the monitor reads the status with it on every
+/// pass, by more than one process (review of #143, point 4). This lock — on `<record>.lock`, beside it — is held
+/// from the read to the write, so that one process does not write back what it read before the other's change.
+fn lock_record(path: &Path) -> Result<std::fs::File> {
+    let mut p = path.as_os_str().to_owned();
+    p.push(".lock");
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&p)?;
+    f.lock()?;
+    Ok(f)
+}
+
+/// The record is never rewritten in place: it holds the recovery blob, and a write cut short by a full disk or a
+/// stopped machine would leave it empty. A new file beside it, synced, then renamed over it.
+fn write_record(path: &Path, w: &WalletRecord) -> Result<()> {
+    use std::io::Write;
+    let mut t = path.as_os_str().to_owned();
+    t.push(format!(".tmp-{}", std::process::id()));
+    let tmp = PathBuf::from(t);
+    let done = (|| -> Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(serde_json::to_string_pretty(w)?.as_bytes())?;
+        sync_file_and_dir(&f, &tmp)?;
+        std::fs::rename(&tmp, path)?;
+        sync_file_and_dir(&std::fs::File::open(path)?, path)
+    })();
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
+}
+
 /// `key-passphrase` (issue #135): the SAME key in a NEW file under a NEW passphrase. The old file is opened with
 /// the old passphrase and is not touched; the new file must not exist; the new passphrase may be
 /// the old one (the owner's decision, 2026-12-27: a fresh file under the same passphrase is his to make); the new file is then opened with the new passphrase and its public key compared with the old file's. The old
@@ -1457,6 +1488,7 @@ struct AttestRecord {
 /// record) — and reconcile the expected policy in the safe directions only (REQ-r12 §2.4). The differences it
 /// does not accept are reported again by `arm`/`anchor`, which refuse to build over them.
 fn note_status(path: &Path, st: &serde_json::Value) -> Result<()> {
+    let _lock = lock_record(path)?;
     let mut w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(path)?)?;
     let before = serde_json::to_string(&w)?;
     // R13 (F-2026-12-02-04): an attested status that says "no mandate installed" against a record that holds a
@@ -1509,7 +1541,7 @@ fn note_status(path: &Path, st: &serde_json::Value) -> Result<()> {
         eprintln!("POLICY DIFFERS (not accepted; arm/anchor will refuse): {d}");
     }
     if serde_json::to_string(&w)? != before {
-        std::fs::write(path, serde_json::to_string_pretty(&w)?)?;
+        write_record(path, &w)?;
     }
     Ok(())
 }
@@ -1528,11 +1560,12 @@ fn authorize(cli: &Cli, f: impl FnOnce(&mut PolicyRecord)) -> Result<()> {
         eprintln!("note: no --wallet-record given — this operation is not recorded as yours; the next arm/anchor will show it as a policy difference to accept");
         return Ok(());
     };
+    let _lock = lock_record(path)?;
     let mut w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(path)?)?;
     let born_bound = w.genesis.is_some();
     let p = w.policy.get_or_insert_with(|| new_policy_record(born_bound));
     f(p);
-    std::fs::write(path, serde_json::to_string_pretty(&w)?)?;
+    write_record(path, &w)?;
     Ok(())
 }
 
@@ -1657,7 +1690,7 @@ fn override_check(
             attested_digest.clone()
         }
     };
-    std::fs::write(rec_path, serde_json::to_string_pretty(&w)?)?;
+    write_record(rec_path, w)?;
     let expected_policy: [u8; 32] = hex::decode(&expected_hex)
         .ok()
         .and_then(|v| v.as_slice().try_into().ok())
@@ -2238,6 +2271,26 @@ fn loosening_confirmed(flag: bool, typed: Option<&str>) -> Result<()> {
         Some(_) => bail!("LOOSENING_UNCONFIRMED: the confirmation was not typed; nothing was signed"),
         None => bail!("LOOSENING_UNCONFIRMED: this update LOOSENS the mandate and there is no terminal to confirm it at — read the difference above and pass --confirm-loosening; nothing was signed"),
     }
+}
+
+/// Review of #143, point 2: the three counts against the record, as `arm` and `anchor` begin. A lower one is the
+/// signature of a signer restarted on an older state; the record never lowers a count (`note_status`).
+fn count_findings(w: &WalletRecord, st: &serde_json::Value) -> Vec<String> {
+    if st["installed"].as_bool() != Some(true) {
+        return Vec::new(); // a keys-only state against a record with counts is `policy_findings`'s to say
+    }
+    [
+        ("seq", w.last_seen_seq, "signings"),
+        ("ops", w.last_seen_ops, "operations"),
+        ("nonce", w.last_seen_nonce, "owner messages"),
+    ]
+    .into_iter()
+    .filter_map(|(name, seen, what)| {
+        let (now, seen) = (st[name].as_u64()?, seen.unwrap_or(0));
+        (now < seen)
+            .then(|| format!("{name} {now} < {seen} in your record ({} {what} undone)", seen.saturating_sub(now)))
+    })
+    .collect()
 }
 
 /// The JSON the rest of this tool reads, built from the decoded attested status alone (the field names are the
@@ -3554,6 +3607,7 @@ fn main() -> Result<()> {
                     let j: MandateJson = serde_json::from_str(&std::fs::read_to_string(path)?)?;
                     let new = to_mandate(&j)?;
                     let change = print_mandate_diff(&installed, &new);
+                    println!("UNVERIFIED preview: the installed side is as the server gave it, not attested — the authoritative difference is the one `policy-sign` prints before it signs");
                     print_scan_cost(&new);
                     print_payout_lines(&new);
                     match change {
