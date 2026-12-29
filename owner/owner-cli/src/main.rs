@@ -1242,9 +1242,10 @@ fn describe(m: &Mandate) -> Vec<(String, String)> {
             let mut h = m.checkpoint.hash;
             h.reverse();
             format!(
-                "{} @ {} (bits {:08x}, period start {} bits {:08x})",
+                "{} @ {} (time {}, bits {:08x}, period start {} bits {:08x})",
                 hex::encode(h),
                 m.checkpoint.height,
+                m.checkpoint.time,
                 m.checkpoint.bits,
                 m.checkpoint.period_start_time,
                 m.checkpoint.period_bits
@@ -2265,6 +2266,21 @@ fn installed_for_update(have_record: bool, st: &serde_json::Value, shown_mandate
             &shown_hash[..16], &attested[..attested.len().min(16)]);
     }
     Ok(shown)
+}
+
+/// Review of #144, point 1: the nonce comes from the status, so the server chooses whether the update's checks
+/// run — a status that says "nothing installed" makes this an install, which shows no difference and asks nothing.
+/// An install is therefore signed only with the record (the status is then attested), and, when the record already
+/// holds a policy or counts — a state from before the owner's install is answering, or the wallet was initialised
+/// again — only if the owner typed `--nonce 0` (the way to repeat an install message that got lost).
+fn install_allowed(have_record: bool, record_has_history: bool, nonce_typed: Option<u64>) -> Result<()> {
+    if !have_record {
+        bail!("POLICY_INSTALL_UNVERIFIED: an install is signed only with --wallet-record <wallet.json> — without the record the status that says \"nothing installed\" is not verified; nothing was signed");
+    }
+    if record_has_history && nonce_typed != Some(0) {
+        bail!("POLICY_INSTALL_OVER_HISTORY: the enclave attests NO installed mandate, but your record holds a policy or counts — a state from before your install is answering (a rollback), or the wallet was initialised again. Signed now, this mandate would be a FIRST INSTALL for that state: no difference shown, no timelock. Nothing was signed. Look at the server first; to repeat an install message that was lost, say so with --nonce 0");
+    }
+    Ok(())
 }
 
 /// Issue #125: a loosening is signed only on a confirmation of its own — the flag, or the word typed at a
@@ -3648,6 +3664,7 @@ fn main() -> Result<()> {
             let sd = client(&cli)?;
             let enclave_id = sd.enclave_id()?;
             let st = sd.get("/v1/status")?;
+            let nonce_typed = *nonce;
             let nonce = match nonce {
                 Some(n) => *n,
                 None => {
@@ -3658,6 +3675,16 @@ fn main() -> Result<()> {
                     }
                 }
             };
+            if nonce == 0 {
+                let history = match &cli.wallet_record {
+                    Some(p) => {
+                        let w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(p)?)?;
+                        w.policy.is_some() || w.last_seen_ops.unwrap_or(0) > 0 || w.last_seen_seq.unwrap_or(0) > 0
+                    }
+                    None => false,
+                };
+                install_allowed(cli.wallet_record.is_some(), history, nonce_typed)?;
+            }
             println!(
                 "signing mandate {} for enclave {} at nonce {nonce}",
                 hex::encode(m.hash()),
@@ -3693,6 +3720,9 @@ fn main() -> Result<()> {
                             "classification: LOOSENING (waits {} blocks after acceptance)",
                             installed.timelock_blocks
                         );
+                        if st["chain_frozen"].as_bool() == Some(true) && installed.checkpoint != m.checkpoint {
+                            println!("  BUT the signer is frozen by a deep reorg: a changed checkpoint is a re-pin and applies AT ONCE, at the same height too — it does not wait");
+                        }
                         let typed = if !*confirm_loosening && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
                             eprint!("This update LOOSENS the mandate. Type LOOSEN to sign it, anything else to stop: ");
                             let mut line = String::new();
@@ -3705,8 +3735,10 @@ fn main() -> Result<()> {
                     }
                     Err(e) => bail!("POLICY_IMMUTABLE: this update changes a field no update may change ({e:?}); the enclave would refuse it; nothing was signed"),
                 }
+                // the enclave refuses every update while one is pending, and the refusal does not use up the nonce:
+                // a message signed now would stay valid, to be handed in after the pending change is in force
                 if !st["pending"].is_null() {
-                    println!("note: a loosening is already pending in the enclave: {}", st["pending"]);
+                    bail!("POLICY_PENDING: a change is pending in the enclave ({}); it refuses every update until that one is in force or cancelled, and a message signed now would stay valid for later — nothing was signed. Cancel the pending change first, or wait for it and sign against the mandate then in force", st["pending"]);
                 }
             }
             // WYSIWYS: what is hashed is exactly the canonical bytes shown above (hash line)
@@ -5651,6 +5683,23 @@ mod payouts_r20_tests {
             .unwrap_err()
             .to_string()
             .starts_with("POLICY_UPDATE_UNVERIFIED"));
+    }
+
+    /// Review of #144, point 1: a status that says "nothing installed" turns an update into an install, which
+    /// shows no difference and asks nothing. With a record that has history, nothing is signed unless the owner
+    /// typed `--nonce 0`; without a record, nothing at all.
+    #[test]
+    fn an_install_over_a_record_with_history_is_not_signed() {
+        assert!(install_allowed(true, false, None).is_ok(), "the first install");
+        let e = install_allowed(true, true, None).unwrap_err().to_string();
+        assert!(e.starts_with("POLICY_INSTALL_OVER_HISTORY") && e.contains("--nonce 0"), "{e}");
+        assert!(install_allowed(true, true, Some(0)).is_ok(), "a lost install message, repeated on purpose");
+        for typed in [None, Some(0)] {
+            for history in [false, true] {
+                let e = install_allowed(false, history, typed).unwrap_err().to_string();
+                assert!(e.starts_with("POLICY_INSTALL_UNVERIFIED"), "{e}");
+            }
+        }
     }
 
     /// Issue #125: a loosening needs a confirmation of its own.

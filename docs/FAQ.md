@@ -727,8 +727,11 @@ docker exec tee-btcpay-tee-signer-1 signerd submit --state-dir /var/lib/signerd 
 
 `policy-sign` shows the same difference again before it signs, against the installed mandate **as the enclave
 attests it**: the mandate in `policy.json` is used only if its hash is the `mandate_hash` of the signed status, so
-take both files together (an older `policy.json` is refused, `POLICY_SHOWN_MISMATCH`). An update is not signed
-without `--wallet-record` (`POLICY_UPDATE_UNVERIFIED`). When the change loosens the mandate the tool says so and
+take both files together (an older `policy.json` is refused, `POLICY_SHOWN_MISMATCH`). Nothing is signed
+without `--wallet-record` (`POLICY_UPDATE_UNVERIFIED`; for an install `POLICY_INSTALL_UNVERIFIED`), and nothing while a change is
+pending (`POLICY_PENDING`: cancel it or wait for it). If the status says that nothing is installed while your record
+holds a policy, the tool stops (`POLICY_INSTALL_OVER_HISTORY`): a state from before your install is answering —
+look at the server; `--nonce 0` repeats an install message that was lost. When the change loosens the mandate the tool says so and
 waits for you to type `LOOSEN`; in a script, where there is no terminal, the same is said with
 `--confirm-loosening`. `policy-show` stays as a look without a key.
 

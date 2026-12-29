@@ -59,15 +59,23 @@ PY
     log "wallet owner_pk = $OPK"; st;;
   sign)
     log "--- install the mandate: PIN + touch #1 on the YubiKey ($PIV) ---"
-    run "$OC" policy-sign --json "$S/mandate.json" --key "$PIV" | tail -3; st
+    run "$OC" --wallet-record "$S/wallet.json" policy-sign --json "$S/mandate.json" --key "$PIV" | tail -3; st
     log "--- tighten it: PIN + touch #2 ---"
     run "$OC" --wallet-record "$S/wallet.json" policy-sign --json "$S/mandate-tighten.json" --key "$PIV" | tail -3; st;;
   refuse-file)
     log "--- a keyfile owner signs the mandate: the enclave must REFUSE (owner is the YubiKey key) ---"
-    if run "$OC" policy-sign --json "$S/mandate.json" --key "$S/file-owner.key" | tail -3; then log "UNEXPECTED: accepted"; exit 1; else log "refused as expected (exit $?)"; fi; st;;
+    # with the record and the confirmation the tool's own checks pass (the first mandate is looser than the tightened
+    # one), so the refusal that is tested is the ENCLAVE's: POLICY_SIG. On a copy of the record: the tool notes a
+    # mandate it signs as the owner's, and this one is not.
+    cp "$S/wallet.json" "$S/wallet-refuse-file.json"
+    if OUT=$(run "$OC" --wallet-record "$S/wallet-refuse-file.json" policy-sign --json "$S/mandate.json" --key "$S/file-owner.key" --confirm-loosening); then log "UNEXPECTED: accepted"; exit 1; fi
+    if echo "$OUT" | grep -q POLICY_SIG; then log "refused by the enclave: POLICY_SIG"; else log "UNEXPECTED: refused, but not with POLICY_SIG"; exit 1; fi; st;;
   wrong-pin)
     log "--- type a WRONG PIN on purpose (1 of 3 tries; run 'sign' with the correct PIN right after to reset them) ---"
-    if run "$OC" policy-sign --json "$S/mandate.json" --key "$PIV" | tail -3; then log "UNEXPECTED: signed"; exit 1; else log "refused as expected (exit $?)"; fi
+    # the record and the confirmation, so that the tool gets as far as the key (without them it stops before the PIN)
+    cp "$S/wallet.json" "$S/wallet-wrong-pin.json"
+    if OUT=$(run "$OC" --wallet-record "$S/wallet-wrong-pin.json" policy-sign --json "$S/mandate.json" --key "$PIV" --confirm-loosening); then log "UNEXPECTED: signed"; exit 1; fi
+    if echo "$OUT" | grep -q "POLICY_UPDATE_UNVERIFIED\|LOOSENING_UNCONFIRMED\|POLICY_SHOWN_MISMATCH\|POLICY_PENDING"; then log "UNEXPECTED: stopped before the key"; exit 1; else log "refused at the key, as expected"; fi
     ykman piv info 2>/dev/null | grep -E "PIN tries" | tee -a "$EV";;
   status) st;;
   stop)
