@@ -61,7 +61,7 @@ PY
     log "--- install the mandate: PIN + touch #1 on the YubiKey ($PIV) ---"
     run "$OC" policy-sign --json "$S/mandate.json" --key "$PIV" | tail -3; st
     log "--- tighten it: PIN + touch #2 ---"
-    run "$OC" policy-sign --json "$S/mandate-tighten.json" --key "$PIV" | tail -3; st;;
+    run "$OC" --wallet-record "$S/wallet.json" policy-sign --json "$S/mandate-tighten.json" --key "$PIV" | tail -3; st;;
   refuse-file)
     log "--- a keyfile owner signs the mandate: the enclave must REFUSE (owner is the YubiKey key) ---"
     if run "$OC" policy-sign --json "$S/mandate.json" --key "$S/file-owner.key" | tail -3; then log "UNEXPECTED: accepted"; exit 1; else log "refused as expected (exit $?)"; fi; st;;

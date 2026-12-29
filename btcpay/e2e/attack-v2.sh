@@ -422,7 +422,10 @@ PY
 JSON
   "$OC" policy-build --json "$ATK/attacker-mandate.json" --esplora "$ESPLORA" --write >/dev/null
   N0=$(status | j "d['nonce']")
-  MSG=$(OWNER_PASSPHRASE=attacker "$OC" policy-sign --json "$ATK/attacker-mandate.json" --key "$ATK/attacker.key" --dry-run | sed -n 's/^message hex: //p')
+  # owner-cli signs an update only against the attested installed mandate and a loosening only when confirmed
+  # (issue #125); the attacker passes both with a copy of the wallet record, which holds no secret
+  cp "$ATK/wallet.json" "$ATK/attacker-record.json"
+  MSG=$(OWNER_PASSPHRASE=attacker "$OC" --wallet-record "$ATK/attacker-record.json" policy-sign --json "$ATK/attacker-mandate.json" --key "$ATK/attacker.key" --confirm-loosening --dry-run | sed -n 's/^message hex: //p')
   OUT=$(post_message "$MSG")
   echo "$OUT" | grep -w POLICY_SIG >/dev/null && [ "$(status | j "d['nonce']")" = "$N0" ] && pass "attempt 7: refused, POLICY_SIG; the mandate's nonce stays $N0" || { echo "$OUT" | head -5; fail "attempt 7: expected POLICY_SIG"; }
 

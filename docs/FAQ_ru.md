@@ -709,7 +709,7 @@ docker exec tee-btcpay-tee-signer-1 signerd status --state-dir /var/lib/signerd 
 scp you@your-server:tee-signer-exchange/policy.json you@your-server:tee-signer-exchange/status.json ~/tee-owner/exchange/
 cd owner/owner-cli/target/debug
 ./owner-cli policy-show --installed-file ~/tee-owner/exchange/policy.json --json ~/tee-owner/mandate-v2.json
-./owner-cli --status-file ~/tee-owner/exchange/status.json --wallet-record ~/tee-owner/wallet.json --out ~/tee-owner/exchange/policy-v2.msg policy-sign --json ~/tee-owner/mandate-v2.json --key tpm:0x81000100
+./owner-cli --status-file ~/tee-owner/exchange/status.json --wallet-record ~/tee-owner/wallet.json --out ~/tee-owner/exchange/policy-v2.msg policy-sign --json ~/tee-owner/mandate-v2.json --installed-file ~/tee-owner/exchange/policy.json --key tpm:0x81000100
 scp ~/tee-owner/exchange/policy-v2.msg you@your-server:tee-signer-exchange/
 ```
 
@@ -718,6 +718,13 @@ scp ~/tee-owner/exchange/policy-v2.msg you@your-server:tee-signer-exchange/
 ```sh
 docker exec tee-btcpay-tee-signer-1 signerd submit --state-dir /var/lib/signerd --file /exchange/policy-v2.msg --out /exchange/policy-v2.result.json
 ```
+
+Перед подписью `policy-sign` ещё раз показывает ту же разницу — с установленным мандатом **таким, каким его
+подтверждает анклав**: мандат из `policy.json` берётся, только если его хеш совпадает с `mandate_hash`
+подписанного статуса, поэтому берите оба файла одновременно (старый `policy.json` отвергается,
+`POLICY_SHOWN_MISMATCH`). Без `--wallet-record` обновление не подписывается (`POLICY_UPDATE_UNVERIFIED`). Если
+изменение ослабляет мандат, инструмент так и говорит и ждёт, пока вы наберёте `LOOSEN`; в скрипте, где терминала
+нет, то же самое говорится флагом `--confirm-loosening`. `policy-show` остаётся способом посмотреть без ключа.
 
 В файле результата — «применено» (ужесточение) или «ожидает» с высотой активации (ослабление).
 Файл — это намерение; запечатанное состояние — закон: правка JSON ничего не меняет, пока она не

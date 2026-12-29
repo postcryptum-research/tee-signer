@@ -697,7 +697,7 @@ On the laptop: see the difference field by field, sign, carry the message back:
 scp you@your-server:tee-signer-exchange/policy.json you@your-server:tee-signer-exchange/status.json ~/tee-owner/exchange/
 cd owner/owner-cli/target/debug
 ./owner-cli policy-show --installed-file ~/tee-owner/exchange/policy.json --json ~/tee-owner/mandate-v2.json
-./owner-cli --status-file ~/tee-owner/exchange/status.json --wallet-record ~/tee-owner/wallet.json --out ~/tee-owner/exchange/policy-v2.msg policy-sign --json ~/tee-owner/mandate-v2.json --key tpm:0x81000100
+./owner-cli --status-file ~/tee-owner/exchange/status.json --wallet-record ~/tee-owner/wallet.json --out ~/tee-owner/exchange/policy-v2.msg policy-sign --json ~/tee-owner/mandate-v2.json --installed-file ~/tee-owner/exchange/policy.json --key tpm:0x81000100
 scp ~/tee-owner/exchange/policy-v2.msg you@your-server:tee-signer-exchange/
 ```
 
@@ -706,6 +706,13 @@ On the server:
 ```sh
 docker exec tee-btcpay-tee-signer-1 signerd submit --state-dir /var/lib/signerd --file /exchange/policy-v2.msg --out /exchange/policy-v2.result.json
 ```
+
+`policy-sign` shows the same difference again before it signs, against the installed mandate **as the enclave
+attests it**: the mandate in `policy.json` is used only if its hash is the `mandate_hash` of the signed status, so
+take both files together (an older `policy.json` is refused, `POLICY_SHOWN_MISMATCH`). An update is not signed
+without `--wallet-record` (`POLICY_UPDATE_UNVERIFIED`). When the change loosens the mandate the tool says so and
+waits for you to type `LOOSEN`; in a script, where there is no terminal, the same is said with
+`--confirm-loosening`. `policy-show` stays as a look without a key.
 
 The result file says applied (a tightening) or pending with its activation height (a
 loosening). The file is intent; the sealed state is law: editing a JSON file changes nothing

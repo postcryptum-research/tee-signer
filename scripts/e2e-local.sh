@@ -35,10 +35,10 @@ import json;d=json.load(open('$S/mandate.json'));d['destinations']['unlisted']['
 d=json.load(open('$S/mandate.json'));d['destinations']['unlisted']['maxPerTx']=2000000;json.dump(d,open('$S/mandate3.json','w'))
 PY
 echo "--- tighten ---"; "$OC" policy-show --json "$S/mandate2.json" | grep -E "DIFF|classification"; "${OCW[@]}" policy-sign --json "$S/mandate2.json" --key "$S/owner.key" | tail -1; st
-echo "--- loosen (pending) then cancel with the RECOVERY key ---"; "${OCW[@]}" policy-sign --json "$S/mandate3.json" --key "$S/owner.key" | tail -1; st; "${OCW[@]}" cancel --key "$S/recovery.key"; st
+echo "--- loosen (pending) then cancel with the RECOVERY key ---"; "${OCW[@]}" policy-sign --json "$S/mandate3.json" --key "$S/owner.key" --confirm-loosening | tail -1; st; "${OCW[@]}" cancel --key "$S/recovery.key"; st
 echo "--- freeze (unauthenticated) / unfreeze (owner) ---"; "$OC" freeze; st; "${OCW[@]}" unfreeze --key "$S/owner.key"; st
 echo "--- REQ-r7: a loosening pending, the signer frozen, then a RESTART = a pause until the owner arms this load ---"
-"${OCW[@]}" policy-sign --json "$S/mandate3.json" --key "$S/owner.key" | tail -1; st
+"${OCW[@]}" policy-sign --json "$S/mandate3.json" --key "$S/owner.key" --confirm-loosening | tail -1; st
 PENDING_BEFORE=$("${OCW[@]}" status 2>/dev/null | python3 -c "import json,sys;print(json.dumps(json.load(sys.stdin)['pending']))")
 "$OC" freeze >/dev/null
 kill $SDPID; wait $SDPID 2>/dev/null || true
