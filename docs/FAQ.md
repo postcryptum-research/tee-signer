@@ -731,7 +731,15 @@ take both files together (an older `policy.json` is refused, `POLICY_SHOWN_MISMA
 without `--wallet-record` (`POLICY_UPDATE_UNVERIFIED`; for an install `POLICY_INSTALL_UNVERIFIED`), and nothing while a change is
 pending (`POLICY_PENDING`: cancel it or wait for it). If the status says that nothing is installed while your record
 holds a policy, the tool stops (`POLICY_INSTALL_OVER_HISTORY`): a state from before your install is answering —
-look at the server; `--nonce 0` repeats an install message that was lost. When the change loosens the mandate the tool says so and
+look at the server; `--nonce 0` repeats an install message that was lost.
+
+One limit of that last check, said plainly. It rests on your record holding history. A record with none — a copy
+of `wallet.json` made right after `init` and restored later — looks to the tool exactly like a wallet before its
+first install. On a wallet **born bound to a TPM** the enclave itself refuses an install over an installed state
+(the counter's proof and the chain index say the state is old). On a wallet **without a TPM** nothing does: a
+server that restarts the signer on the state from before your install gets your next mandate as a first install,
+with no difference shown and no timelock. That is the absence of a counter the server cannot turn back, not
+something a host tool can supply; the bound for it is the TPM binding at `init`. When the change loosens the mandate the tool says so and
 waits for you to type `LOOSEN`; in a script, where there is no terminal, the same is said with
 `--confirm-loosening`. `policy-show` stays as a look without a key.
 

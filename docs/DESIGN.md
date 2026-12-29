@@ -240,6 +240,11 @@ secp256k1). Both are later rounds; v1 is P-256 through `hw-signer`.
    change is pending nothing is signed; an install (nonce 0) over a record that already holds a
    policy is signed only when asked for with `--nonce 0`. `policy-show` prints the same diff
    without a key, as an unverified preview.
+   **Limit:** the install check rests on the record holding history. A record without any (a copy made
+   right after `init`, restored later) is indistinguishable from a wallet before its first install;
+   a wallet born bound to a TPM is backstopped by the enclave (an install over an installed state fails
+   the counter proof and the chain index), a wallet without a TPM is not — it has no monotonic anchor,
+   and no host-side check can stand in for one (C-R14's open residual, the C-R13-1 family).
 2. It then signs with the owner device (PIN + touch on a YubiKey), nonce = installed + 1.
 3. `signerd` submits; the enclave verifies: signature, `enclave_id` match, nonce, network match,
    checkpoint not older than the current one.
