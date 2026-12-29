@@ -2151,6 +2151,37 @@ fn verify_status_attestation(st: &serde_json::Value, identity_pk_hex: &str) -> R
     Ok(attested_value(&r, st))
 }
 
+/// Issue #124: the status as the monitor may read it — attested under the identity key of the wallet record the
+/// monitor was given, whichever way it arrived. With `--wallet-record`, `Signerd::get` has verified it already
+/// (and only the decoded fields are left); without one the daemon's answer is verified here. Either way the
+/// status must name the identity key of the monitor's own wallet file.
+fn status_for_monitor(sd: &Signerd, w: &WalletRecord, st: serde_json::Value) -> Result<serde_json::Value> {
+    let st = if sd.record.is_some() { st } else { verify_status_attestation(&st, &w.identity_pk)? };
+    if st["identity_pk"].as_str().map(str::to_lowercase) != Some(w.identity_pk.to_lowercase()) {
+        bail!("STATUS_UNATTESTED: the attested status names another identity key than the monitor's wallet file — --wallet and --wallet-record are records of different wallets?");
+    }
+    Ok(st)
+}
+
+/// Issue #124: what an attested status holds that the owner's record did not authorize — the comparison `status`,
+/// `arm` and `anchor` make, for the monitor, which runs on its own. It works on a copy of the record: nothing is
+/// written here (with `--wallet-record` the status read has already recorded what the record accepts).
+fn policy_findings(w: &WalletRecord, st: &serde_json::Value) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    if st["installed"].as_bool() != Some(true) {
+        if w.policy.is_some() || w.last_seen_ops.unwrap_or(0) > 0 || w.last_seen_seq.unwrap_or(0) > 0 {
+            out.push("the enclave attests NO installed mandate (a keys-only state) while the record holds a policy or counts — a wallet re-initialised or re-installed without you, or a state file from before the install".to_string());
+        }
+        return Ok(out);
+    }
+    let mut copy: WalletRecord = serde_json::from_value(serde_json::to_value(w)?)?;
+    if let Some(f) = chain_seen(st).and_then(|now| chain_finding(copy.last_seen_chain.as_ref(), &now)) {
+        out.push(f);
+    }
+    out.extend(reconcile_policy(&mut copy, st));
+    Ok(out)
+}
+
 /// The JSON the rest of this tool reads, built from the decoded attested status alone (the field names are the
 /// daemon's, so scripts and the FAQ's examples keep working). `attested_hex` is carried for a later re-check.
 fn attested_value(r: &signer_core::proto::StatusResponse, daemon: &serde_json::Value) -> serde_json::Value {
@@ -2714,6 +2745,9 @@ enum Cmd {
         /// A spend without receipt the owner has reviewed and accepts (txid); persisted, stops re-alarming.
         #[arg(long = "acknowledge")]
         acknowledge: Vec<String>,
+        /// WARN when the mandate's notAfterHeight is this many blocks away or fewer (1008 is about a week).
+        #[arg(long, default_value_t = 1008)]
+        mandate_end_warn: u32,
     },
     /// Status.
     Status,
@@ -3655,6 +3689,7 @@ fn main() -> Result<()> {
             node_rpc,
             node_cookie,
             acknowledge,
+            mandate_end_warn,
         } => {
             let sd = client(&cli)?;
             let cfg = monitor::Cfg {
@@ -3674,6 +3709,7 @@ fn main() -> Result<()> {
                 node_rpc: node_rpc.clone(),
                 node_cookie: node_cookie.clone(),
                 acknowledge: acknowledge.clone(),
+                mandate_end_warn: *mandate_end_warn,
             };
             let code = monitor::run(&sd, &cfg)?;
             std::process::exit(code);
@@ -4786,23 +4822,30 @@ mod reconcile_tests {
 /// attested bytes is refused and the record untouched. Plus the JSON-boundary negative tests of REQ-r13 §4.5 and
 /// the key vectors of §1 (`CARD_KEYS_MISMATCH`, the recovery-key belt).
 #[cfg(test)]
-mod reaudit_r13 {
+pub(crate) mod reaudit_r13 {
     use super::*;
     use signer_core::proto::StatusResponse;
 
-    fn identity() -> (bitcoin::secp256k1::SecretKey, [u8; 33], String) {
+    pub(crate) fn identity() -> (bitcoin::secp256k1::SecretKey, [u8; 33], String) {
         let secp = bitcoin::secp256k1::Secp256k1::new();
         let sk = bitcoin::secp256k1::SecretKey::from_slice(&[0x71u8; 32]).unwrap();
         let pk = bitcoin::secp256k1::PublicKey::from_secret_key(&secp, &sk).serialize();
         (sk, pk, hex::encode(pk))
     }
 
-    const OWNER: [u8; 65] = [0x04; 65];
-    const RECOVERY: [u8; 65] = [0x05; 65];
+    pub(crate) const OWNER: [u8; 65] = [0x04; 65];
+    pub(crate) const RECOVERY: [u8; 65] = [0x05; 65];
 
     /// An attested status of a blob holding `mandate` (frozen or not), signed by the identity key — the digest
     /// recomputed the way the enclave does, so the boundary check agrees.
-    fn attested(mandate: [u8; 32], frozen: bool, ops: u64, seq: u64, nonce: u64, installed: bool) -> StatusResponse {
+    pub(crate) fn attested(
+        mandate: [u8; 32],
+        frozen: bool,
+        ops: u64,
+        seq: u64,
+        nonce: u64,
+        installed: bool,
+    ) -> StatusResponse {
         let (sk, pk, _) = identity();
         let secp = bitcoin::secp256k1::Secp256k1::new();
         let policy_digest = if installed {
@@ -4853,7 +4896,7 @@ mod reaudit_r13 {
     }
 
     /// The daemon's JSON: the attested bytes beside DISPLAY fields the host may have rewritten.
-    fn daemon_json(r: &StatusResponse, shown_mandate: &str, shown_frozen: bool) -> serde_json::Value {
+    pub(crate) fn daemon_json(r: &StatusResponse, shown_mandate: &str, shown_frozen: bool) -> serde_json::Value {
         serde_json::json!({
             "enclave": "nosgx", "initialised": true, "installed": r.installed, "mandate_hash": shown_mandate, "frozen": shown_frozen,
             "pending": ["ff".repeat(32), 999], "pending_owner": 777, "tpm_bound": !r.tpm_bound,
@@ -5718,6 +5761,29 @@ mod payouts_r20_tests {
     /// The exact forms the owner types.
     #[test]
     fn the_commands_parse_in_the_form_the_documents_give() {
+        // the FAQ's monitor command ("How do I watch for a change I did not sign?")
+        let cli = Cli::try_parse_from([
+            "owner-cli",
+            "--signerd",
+            "http://127.0.0.1:7390",
+            "--token-file",
+            "token",
+            "--wallet-record",
+            "wallet.json",
+            "monitor",
+            "--wallet",
+            "wallet.json",
+            "--mandate",
+            "mandate.json",
+            "--journal",
+            "monitor.jsonl",
+        ])
+        .unwrap();
+        assert!(cli.wallet_record.is_some() && cli.token_file.is_some());
+        assert!(matches!(
+            cli.cmd,
+            Cmd::Monitor { once: false, no_freeze: false, stall_after: 3, mandate_end_warn: 1008, interval: 300, .. }
+        ));
         let cli = Cli::try_parse_from([
             "owner-cli",
             "voucher",

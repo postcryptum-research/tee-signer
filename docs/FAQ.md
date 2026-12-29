@@ -444,6 +444,50 @@ and the server pays up to the voucher cap per window without waiting.) Against r
 rollback needs a restart, and a restarted enclave signs nothing until you approve that start with
 your key — at 3 a.m. it simply waits (scenario 3; pause build only, `AUTO_ARM` forfeits it).
 
+### How do I watch for a change I did not sign? (`owner-cli monitor`)
+
+A timelock gives you time only if you look within it. `owner-cli monitor` is the tool that looks; whether
+to run it, and how often, is your choice — the signer works the same without it.
+
+It is the one command here that needs a live connection to the signer, so it needs two things the steps
+above did not: a **tunnel** and the signer's **token**. Both on your own machine, never on the BTCPay server:
+
+```bash
+# on YOUR machine. 1) the tunnel: your port 7390 becomes the server's loopback port 7390, where signerd listens
+ssh -N -L 7390:127.0.0.1:7390 <user>@<server> &
+# 2) the token signerd minted (the one the plugin uses), copied once into a file only you can read
+ssh <user>@<server> docker exec tee-btcpay-tee-signer-1 cat /var/lib/signerd/token > ~/tee-owner/token && chmod 600 ~/tee-owner/token
+# 3) the monitor: one pass every 5 minutes, one journal line per pass
+./owner-cli --signerd http://127.0.0.1:7390 --token-file ~/tee-owner/token --wallet-record ~/tee-owner/wallet.json monitor --wallet ~/tee-owner/wallet.json --mandate ~/tee-owner/mandate.json --journal ~/tee-owner/monitor.jsonl
+```
+
+The token lets its holder ask the signer for a signature inside the mandate and send a freeze — what
+BTCPay itself can do, nothing more; it signs no mandate change. `--once` makes a single pass and exits
+0 (OK), 1 (WARN) or 2 (ALARM), for a timer of your own. By default the chain is read from a public
+signet explorer; `--node-rpc` and `--node-cookie` point it at your own node instead.
+
+Each pass it reads the signer's status **only as signed by the enclave's stamp key** and compares it with
+your wallet record, the way `status`, `arm` and `anchor` do. On an ALARM it sends a freeze (`--no-freeze`
+turns that off) — a freeze only stops signing, and lifting it takes your owner key.
+
+| code | verdict | what it means, what to do |
+|---|---|---|
+| `POLICY_DIFFERS` | ALARM | the enclave holds a pending mandate change, a pending owner-key rotation, another owner or recovery key, or another mandate than your record signed. If it is yours — signed on another machine or without `--wallet-record` — run `status` with the record you signed it with and give the monitor that record. If it is not: someone has your owner key. Cancel the pending change (`cancel --key <owner or recovery key>`) before its height, then `recover` to a new owner key. |
+| `STATUS_UNATTESTED`, then `STATUS_SILENT` | WARN, ALARM after 3 passes in a row (`--stall-after`) | the server returned no status, or one the enclave did not sign. While the status is silent a pending change cannot be seen and its timelock runs: look at the server. |
+| `MANDATE_ENDING`, `MANDATE_EXPIRED` | WARN | the mandate's `notAfterHeight` is 1008 blocks away or fewer (`--mandate-end-warn`), or passed: after it the enclave refuses every payout. A mandate with a later end is a loosening and waits the timelock first, so install it in time. |
+| `SPEND_WITHOUT_RECEIPT`, `CAP_EXCEEDED` | ALARM | the chain shows a spend of the wallet that no receipt of the enclave names, or more outflow in a window than the mandate allows. |
+| `RECEIPT_SIG`, `SEQ_FORK`, `SEQ_REGRESSION`, `OPS_REGRESSION` | ALARM | the receipts do not verify or do not form one sequence: the signs of a state rolled back. |
+| `FEED_STALL`, `CHAIN_REORG` | WARN then ALARM, ALARM | the signer has stopped following the chain, or froze itself on a deep reorg (see "Why was my payout refused?"). |
+| `WITNESS_WITHHELD` | with an ALARM | a mandate with `freshness.required` signs only while the monitor keeps issuing tokens; a pass that ends in ALARM issues none, so signing stops `maxTipLag` blocks after the last token. |
+| `CHAIN_SOURCE`, `SIGNERD_UNREACHABLE`, `STATE_WRITE` | WARN | the monitor could not read its chain source, reach the signer or write its own files; the checks that needed them were skipped this pass. |
+
+Two limits, said plainly. The monitor sees what the server shows it: a server that answers nothing is a
+warning and then an alarm, not a proof of anything. And it compares with the record you gave it: after
+you sign a change yourself, the monitor must read the same `wallet.json`, or it will raise
+`POLICY_DIFFERS` on your own change. Without a tunnel you can make the same comparison by hand whenever
+you carry a status file: `./owner-cli --status-file ~/tee-owner/exchange/status.json --wallet-record
+~/tee-owner/wallet.json status` prints `POLICY DIFFERS` for every difference.
+
 ### What exactly does the enclave refuse?
 
 Anything it cannot prove. The reasons are stable identifiers ([`POLICY.md`](POLICY.md) §6), and
