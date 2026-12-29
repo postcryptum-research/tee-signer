@@ -44,7 +44,8 @@ for k in sys.argv[2:]: print(k+"="+str(d.get(k)))' "$@"; }
 say "0. preflight (laptop)"
 [ -x "$OC" ] || { echo "build owner-cli first: cd owner/owner-cli && cargo build"; exit 1; }
 for f in owner.pub recovery.pub nonce.txt; do [ -s "$X/$f" ] || { echo "missing $X/$f"; exit 1; }; done
-[ -s "$D/recovery-r7.key" ] || { echo "missing $D/recovery-r7.key"; exit 1; }
+RK=${RECOVERY_KEY:?set RECOVERY_KEY to the recovery key file (the owner decides where it is kept)}
+[ -s "$RK" ] || { echo "missing $RK"; exit 1; }
 "$OC" pubkey --key piv:9a | grep -q "^$(cat "$X/owner.pub")$" || { echo "the owner's YubiKey slot 9a not present or not the owner key — plug it in"; exit 1; }
 ssh -o BatchMode=yes -o ConnectTimeout=20 "$BOX" "mkdir -p -m 700 $RELAY" && echo "box relay ok"
 echo "log: $LOG"
@@ -86,8 +87,8 @@ NEWREC=$D/wallet-${MRE:0:8}.json
 FP=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["fingerprint"])' "$NEWREC")
 XPUB=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["xpub"])' "$NEWREC")
 echo "new wallet: fingerprint $FP, xpub ${XPUB:0:20}…"
-echo "-- recovery-verify: type the passphrase of $D/recovery-r7.key"
-"$OC" recovery-verify --wallet "$NEWREC" --recovery-key "$D/recovery-r7.key"
+echo "-- recovery-verify: type the passphrase of $RK"
+"$OC" recovery-verify --wallet "$NEWREC" --recovery-key "$RK"
 if [ -f "$D/wallet.json" ] && grep -q '"mrenclave": "51dee44d' "$D/wallet.json"; then mv "$D/wallet.json" "$D/wallet-51dee44d-retired-2026-11-10.json"; echo "old record archived: $D/wallet-51dee44d-retired-2026-11-10.json"; fi
 cp "$NEWREC" "$D/wallet.json"; mv -f "$D/token.new" "$D/token"; echo "record: $D/wallet.json; token: $D/token"
 

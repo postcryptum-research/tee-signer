@@ -1042,6 +1042,19 @@ fn voucher_key_is_the_records(pk: &[u8; 65], w: &WalletRecord) -> Result<()> {
     Ok(())
 }
 
+/// The enclave's two height rules for a voucher (`core/src/judge.rs`: `VOUCHER_EXPIRED`, `VOUCHER_TOO_FAR`), applied
+/// to the height a carried status shows, before the owner spends a PIN and a touch on a voucher that cannot pay.
+fn voucher_height_fits(not_after: u32, best: u32) -> Result<()> {
+    if best > not_after {
+        bail!("VOUCHER_EXPIRED: --not-after {not_after} is below the signer's chain height {best} — the enclave would refuse the voucher; nothing is signed");
+    }
+    let top = best.saturating_add(signer_core::voucher::MAX_AHEAD);
+    if not_after > top {
+        bail!("VOUCHER_TOO_FAR: --not-after {not_after} is more than {} blocks above the signer's chain height {best} (the highest it accepts now is {top}); nothing is signed", signer_core::voucher::MAX_AHEAD);
+    }
+    Ok(())
+}
+
 fn print_payout_lines(m: &Mandate) {
     for l in payout_lines(m) {
         println!("{l}");
@@ -4135,6 +4148,21 @@ fn main() -> Result<()> {
                 rand::thread_rng().fill_bytes(&mut nonce);
             }
             let mut v = voucher_for(&w, to, *max_amount, *not_after, nonce)?;
+            // no connection is made for a voucher: the height is checked only against a status carried as a file
+            match &cli.status_file {
+                Some(_) => {
+                    let st = client(&cli)?.get("/v1/status")?;
+                    let best = st["best_height"].as_u64().and_then(|h| u32::try_from(h).ok());
+                    match best {
+                        Some(h) => voucher_height_fits(*not_after, h)?,
+                        None => println!("note: the status file names no chain height; --not-after is not checked here"),
+                    }
+                }
+                None => println!(
+                    "note: --not-after is not checked here (no --status-file): the enclave refuses a voucher below its chain height, and one more than {} blocks above it",
+                    signer_core::voucher::MAX_AHEAD
+                ),
+            }
             println!(
                 "voucher for enclave {}: pay up to {} sat to {to}, not after block {not_after} (once)",
                 w.enclave_id, max_amount
@@ -5854,6 +5882,13 @@ mod payouts_r20_tests {
         assert!(voucher_key_is_the_records(&key.pk, &named).is_err(), "a record that names no owner key");
         named.owner_pk = hex::encode(key.pk).to_uppercase();
         assert!(voucher_key_is_the_records(&key.pk, &named).is_ok());
+        // the height rules, at the enclave's own boundaries
+        assert!(voucher_height_fits(100, 100).is_ok());
+        assert!(voucher_height_fits(100 + signer_core::voucher::MAX_AHEAD, 100).is_ok()); // arithmetic: test constant
+        let e = voucher_height_fits(99, 100).unwrap_err().to_string();
+        assert!(e.starts_with("VOUCHER_EXPIRED"), "{e}");
+        let e = voucher_height_fits(101 + signer_core::voucher::MAX_AHEAD, 100).unwrap_err().to_string(); // arithmetic: test constant
+        assert!(e.starts_with("VOUCHER_TOO_FAR"), "{e}");
         let e = voucher_key_is_the_records(&file_key(0x43).pk, &named).unwrap_err().to_string();
         assert!(e.contains("VOUCHER_SIG") && e.contains("nothing is signed"), "{e}");
         assert_eq!(v.enclave_id, [0xab; 32]);
@@ -6060,6 +6095,25 @@ mod payouts_r20_tests {
         ])
         .unwrap();
         assert!(matches!(cli.cmd, Cmd::Voucher { max_amount: 250_000, not_after: 340_000, .. }));
+        // the FAQ's form with the carried status: the option stands before the word `voucher`
+        let cli = Cli::try_parse_from([
+            "owner-cli",
+            "--status-file",
+            "status.json",
+            "voucher",
+            "--wallet",
+            "wallet.json",
+            "--key",
+            "piv:9a",
+            "--to",
+            "tb1q…",
+            "--max-amount",
+            "250000",
+            "--not-after",
+            "340000",
+        ])
+        .unwrap();
+        assert!(cli.status_file.is_some() && matches!(cli.cmd, Cmd::Voucher { not_after: 340_000, .. }));
         let base = [
             "owner-cli",
             "psbt-build",
