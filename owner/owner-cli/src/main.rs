@@ -3513,7 +3513,7 @@ fn main() -> Result<()> {
                 ));
                 println!("WARNING: {} (not attested)", rec.trust_label.as_deref().unwrap_or(""));
             }
-            std::fs::write(out, serde_json::to_string_pretty(&rec)?)?;
+            write_record(out, &rec)?; // synced before the line below says it was written: the blob's only copy
             println!("wallet record written to {}", out.display());
             println!("THE ONLY COPY of the recovery blob (the wallet's seed, encrypted to your recovery key) is in this file: the server does not keep it. Copy {} to a second place now — if this machine is lost and the server fails after it, the recovery key has nothing left to open. The file shows the wallet's addresses and balance (through the xpub) to whoever reads it, and next to the recovery key it is the seed behind that key's passphrase.", out.display());
             println!("tier:        {}", rec.tier);
