@@ -773,7 +773,8 @@ first install. On a wallet **born bound to a TPM** the enclave itself refuses an
 (the counter's proof and the chain index say the state is old). On a wallet **without a TPM** nothing does: a
 server that restarts the signer on the state from before your install gets your next mandate as a first install,
 with no difference shown and no timelock. What closes it is a counter the server cannot turn back — the TPM
-binding at `init`. Without one, two things narrow it, and both are yours to do:
+binding at `init`. **We do not recommend a wallet without a TPM binding; whoever runs one does so at their own
+risk**, and this limit is part of that risk. Without a TPM, two things narrow it, and both are yours to do:
 
 - **Copy `wallet.json` again after the install** (the setup's step 4 says the same). From then on the record holds
   a policy, and a restored copy of it stops the tool with `POLICY_INSTALL_OVER_HISTORY`. Only a copy from before
