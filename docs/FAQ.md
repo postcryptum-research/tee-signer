@@ -109,7 +109,7 @@ Carry the two public keys to the server:
 scp ~/tee-owner/exchange/owner.pub ~/tee-owner/exchange/recovery.pub you@your-server:tee-signer-exchange/
 ```
 
-**Before step 3, on a server that has a TPM:** do [the section on the TPM](#how-do-i-put-a-tpm-in-front-of-the-signer-r9) first and create the wallet bound to it. A wallet gets the TPM's chain index only at birth, never later, and without it the limit of issue #141 applies: every start you approve can leave an earlier approved copy signing beside the new one.
+**Before step 3, on a server that has a TPM:** do [the section on the TPM](#how-do-i-put-a-tpm-in-front-of-the-signer-r9) first and create the wallet bound to it. A wallet gets the TPM's chain index only at birth, never later, and without it the limit of issue #141 applies: every start you approve can leave an earlier approved copy signing beside the new one. There, skip the anchor steps, which are for a wallet that exists already, and follow "From the R14 build on". Its two `init` commands take the place of the `init` commands in steps 3 and 4 here (a second `init` on the server is refused: "already initialised"). Make the quote of step 3 between the two, and go on with `recovery-verify` in step 4.
 
 **3. The server: `init`.** What happens physically: the two public keys go into the enclave.
 Inside it, 256 bits of hardware randomness become a 24-word BIP39 mnemonic and a BIP32 master
@@ -849,7 +849,7 @@ Then `init` names the TPM — on the server with the identity, on your machine w
 
 ```sh
 docker exec tee-btcpay-tee-signer-1 signerd init --state-dir /var/lib/signerd --network signet --owner-pk-file /exchange/owner.pub --recovery-pk-file /exchange/recovery.pub --tpm-info-file /exchange/tpm-info.json --out /exchange/init.json
-./owner-cli init --network signet --owner piv:9a --recovery-pk-file ~/tee-owner/recovery.pub --out ~/tee-owner/wallet.json --response ~/tee-owner/exchange/init.json --expect-mrenclave <the release's MRENCLAVE> --quote ~/tee-owner/exchange/quote.json --nonce-file ~/tee-owner/exchange/nonce.txt --tpm-info-file ~/tee-owner/exchange/tpm-info.json --tpm-proof-file ~/tee-owner/exchange/anchor-proof.json --tpm-proof-nonce-file ~/tee-owner/exchange/tpm-nonce.txt --tpm-provenance ~/tee-owner/exchange/ak-verdict.json
+./owner-cli init --network signet --owner piv:9a --recovery-pk-file ~/tee-owner/exchange/recovery.pub --out ~/tee-owner/wallet.json --response ~/tee-owner/exchange/init.json --expect-mrenclave <the release's MRENCLAVE> --quote ~/tee-owner/exchange/quote.json --nonce-file ~/tee-owner/exchange/nonce.txt --tpm-info-file ~/tee-owner/exchange/tpm-info.json --tpm-proof-file ~/tee-owner/exchange/anchor-proof.json --tpm-proof-nonce-file ~/tee-owner/exchange/tpm-nonce.txt --tpm-provenance ~/tee-owner/exchange/ak-verdict.json
 ```
 
 `owner-cli init` refuses — and writes no record — when the attested identity card names another TPM than

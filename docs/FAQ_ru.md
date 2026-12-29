@@ -111,7 +111,7 @@ cd owner/owner-cli/target/debug
 scp ~/tee-owner/exchange/owner.pub ~/tee-owner/exchange/recovery.pub you@your-server:tee-signer-exchange/
 ```
 
-**Перед шагом 3, если на сервере есть TPM:** сначала пройдите [раздел про TPM](#как-поставить-tpm-перед-подписантом-r9) и создайте кошелёк уже привязанным к нему. Индекс цепочки в TPM кошелёк получает только при рождении, позже его не добавить, а без него действует предел из issue #141: каждый подтверждённый вами запуск может оставить ранее подтверждённую копию подписывать рядом с новой.
+**Перед шагом 3, если на сервере есть TPM:** сначала пройдите [раздел про TPM](#как-поставить-tpm-перед-подписантом-r9) и создайте кошелёк уже привязанным к нему. Индекс цепочки в TPM кошелёк получает только при рождении, позже его не добавить, а без него действует предел из issue #141: каждый подтверждённый вами запуск может оставить ранее подтверждённую копию подписывать рядом с новой. В том разделе пропустите шаги с якорем — они для уже существующего кошелька — и идите по части «Начиная со сборки R14». Две её команды `init` заменяют команды `init` шагов 3 и 4 здесь (второй `init` на сервере получит отказ: «already initialised»). Quote из шага 3 сделайте между ними и продолжайте с `recovery-verify` в шаге 4.
 
 **3. Сервер: `init`.** Что физически происходит: два публичных ключа попадают в анклав. Внутри
 256 бит аппаратной случайности превращаются в мнемонику BIP39 из 24 слов и мастер-ключ BIP32;
@@ -864,7 +864,7 @@ Virtual TPM Root Certificate Authority 2023»: скачайте его сами 
 
 ```sh
 docker exec tee-btcpay-tee-signer-1 signerd init --state-dir /var/lib/signerd --network signet --owner-pk-file /exchange/owner.pub --recovery-pk-file /exchange/recovery.pub --tpm-info-file /exchange/tpm-info.json --out /exchange/init.json
-./owner-cli init --network signet --owner piv:9a --recovery-pk-file ~/tee-owner/recovery.pub --out ~/tee-owner/wallet.json --response ~/tee-owner/exchange/init.json --expect-mrenclave <the release's MRENCLAVE> --quote ~/tee-owner/exchange/quote.json --nonce-file ~/tee-owner/exchange/nonce.txt --tpm-info-file ~/tee-owner/exchange/tpm-info.json --tpm-proof-file ~/tee-owner/exchange/anchor-proof.json --tpm-proof-nonce-file ~/tee-owner/exchange/tpm-nonce.txt --tpm-provenance ~/tee-owner/exchange/ak-verdict.json
+./owner-cli init --network signet --owner piv:9a --recovery-pk-file ~/tee-owner/exchange/recovery.pub --out ~/tee-owner/wallet.json --response ~/tee-owner/exchange/init.json --expect-mrenclave <the release's MRENCLAVE> --quote ~/tee-owner/exchange/quote.json --nonce-file ~/tee-owner/exchange/nonce.txt --tpm-info-file ~/tee-owner/exchange/tpm-info.json --tpm-proof-file ~/tee-owner/exchange/anchor-proof.json --tpm-proof-nonce-file ~/tee-owner/exchange/tpm-nonce.txt --tpm-provenance ~/tee-owner/exchange/ak-verdict.json
 ```
 
 `owner-cli init` отказывает — и не пишет запись, — когда заверенная карточка идентичности называет не тот
