@@ -266,11 +266,15 @@ fn lock_record(path: &Path) -> Result<std::fs::File> {
 /// stopped machine would leave it empty. A new file beside it, synced, then renamed over it.
 fn write_record(path: &Path, w: &WalletRecord) -> Result<()> {
     use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    // a record reached through a symbolic link: the file behind the link is the one replaced, not the link
+    let path = &std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut t = path.as_os_str().to_owned();
     t.push(format!(".tmp-{}", std::process::id()));
     let tmp = PathBuf::from(t);
     let done = (|| -> Result<()> {
-        let mut f = std::fs::File::create(&tmp)?;
+        // owner-only, whatever the mode of the file it replaces: the record shows the wallet's addresses
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
         f.write_all(serde_json::to_string_pretty(w)?.as_bytes())?;
         sync_file_and_dir(&f, &tmp)?;
         std::fs::rename(&tmp, path)?;
@@ -2199,7 +2203,10 @@ fn status_for_monitor(sd: &Signerd, w: &WalletRecord, st: serde_json::Value) -> 
 /// Issue #124: what an attested status holds that the owner's record did not authorize — the comparison `status`,
 /// `arm` and `anchor` make, for the monitor, which runs on its own. It works on a copy of the record: nothing is
 /// written here (with `--wallet-record` the status read has already recorded what the record accepts).
-fn policy_findings(w: &WalletRecord, st: &serde_json::Value) -> Result<Vec<String>> {
+/// `w` is the record as it is now (what the owner signed up to this moment); `before` is the record as read
+/// before the status — the chain index and the counts are compared with that one, because another command of the
+/// owner can record a NEWER status between the two reads, and the status in hand would then look behind.
+fn policy_findings(w: &WalletRecord, before: &WalletRecord, st: &serde_json::Value) -> Result<Vec<String>> {
     let mut out = Vec::new();
     if st["installed"].as_bool() != Some(true) {
         if w.policy.is_some() || w.last_seen_ops.unwrap_or(0) > 0 || w.last_seen_seq.unwrap_or(0) > 0 {
@@ -2208,11 +2215,22 @@ fn policy_findings(w: &WalletRecord, st: &serde_json::Value) -> Result<Vec<Strin
         return Ok(out);
     }
     let mut copy: WalletRecord = serde_json::from_value(serde_json::to_value(w)?)?;
-    if let Some(f) = chain_seen(st).and_then(|now| chain_finding(copy.last_seen_chain.as_ref(), &now)) {
+    if let Some(f) = chain_seen(st).and_then(|now| chain_finding(before.last_seen_chain.as_ref(), &now)) {
         out.push(f);
     }
     out.extend(reconcile_policy(&mut copy, st));
     Ok(out)
+}
+
+/// What an unarmed signer waits for (review of #143): on a wallet bound to a TPM nothing waits for the owner — the
+/// signer's next block or payout carries a counter proof, and that proof approves the start. Asking for an `arm`
+/// there would teach the owner to approve without looking.
+fn not_armed_text(st: &serde_json::Value) -> &'static str {
+    if st["tpm_bound"].as_bool() == Some(true) {
+        "the signer was (re)started; this wallet is bound to the TPM, so the signer approves the start itself, with the counter's proof, at its next block or payout — nothing to do. If this stays while new blocks arrive, the proof does not agree with the sealed state (STATE_STALE): that is `anchor`, after you know why (FAQ, \"Before I re-arm or re-anchor…\")"
+    } else {
+        "the signer was (re)started and signs nothing until you approve this start: owner-cli arm --key <owner> --wallet-record <wallet.json> — a restart you did not make is worth a look at the server first"
+    }
 }
 
 /// Review of #143, point 2: the three counts against the record, as `arm` and `anchor` begin. A lower one is the
@@ -3039,6 +3057,7 @@ fn main() -> Result<()> {
             if *pin {
                 let rec_path =
                     cli.wallet_record.clone().ok_or_else(|| anyhow!("--pin needs --wallet-record <wallet.json>"))?;
+                let _lock = lock_record(&rec_path)?;
                 let mut w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(&rec_path)?)?;
                 if let Some(h) = set {
                     let h = h.trim();
@@ -3051,11 +3070,11 @@ fn main() -> Result<()> {
                         );
                     }
                     w.owner_pin_hint = Some(h.to_string());
-                    std::fs::write(&rec_path, serde_json::to_string_pretty(&w)?)?;
+                    write_record(&rec_path, &w)?;
                     println!("PIN hint set in {}", rec_path.display());
                 } else if *clear {
                     w.owner_pin_hint = None;
-                    std::fs::write(&rec_path, serde_json::to_string_pretty(&w)?)?;
+                    write_record(&rec_path, &w)?;
                     println!("PIN hint cleared");
                 } else {
                     println!("{}", w.owner_pin_hint.as_deref().unwrap_or("(no PIN hint in this record)"));
@@ -3785,7 +3804,7 @@ fn main() -> Result<()> {
                 );
             }
             if st["initialised"].as_bool() == Some(true) && st["boot_armed"].as_bool() == Some(false) {
-                eprintln!("NOT ARMED: the enclave was (re)started and signs nothing until you approve this load: owner-cli arm --key <owner> --wallet-record <wallet.json> (REQ-r7)");
+                eprintln!("NOT ARMED: {}", not_armed_text(&st));
             }
         }
         Cmd::Arm { key, i_have_investigated, accept_policy } => {
@@ -4146,7 +4165,7 @@ fn attest(
         nonce_hex,
     )?;
     if pin {
-        std::fs::write(wallet, serde_json::to_string_pretty(&w)?)?;
+        write_record(wallet, &w)?;
         println!("wallet record updated (pinned MRSIGNER, ProdID, SVN; attestation recorded)");
     }
     if let Some(path) = save {

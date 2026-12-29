@@ -29,8 +29,8 @@ use serde::{Deserialize, Serialize};
 use signer_core::update::Message;
 
 use crate::{
-    btc_sat, count_findings, hash_of, json_u32, open_locator, policy_findings, sign_message, status_for_monitor,
-    submit_message, to_mandate, MandateJson, Signerd, WalletRecord,
+    btc_sat, count_findings, hash_of, json_u32, not_armed_text, open_locator, policy_findings, sign_message,
+    status_for_monitor, submit_message, to_mandate, MandateJson, Signerd, WalletRecord,
 };
 
 #[derive(Clone, Debug)]
@@ -1130,7 +1130,9 @@ pub fn pass(sd: &Signerd, cfg: &Cfg) -> Result<i32> {
             };
             let w_now = reread.as_ref().unwrap_or(&w);
             // the counts first, as arm and anchor begin: a lower one is a signer restarted on an older state
-            for d in count_findings(w_now, &st) {
+            // (against the record from BEFORE the status: a newer status another command recorded meanwhile would
+            // make this one look behind)
+            for d in count_findings(&w, &st) {
                 alarm = true;
                 codes.push("COUNTS_BEHIND".into());
                 notes.push(format!("the enclave attests {d} — the signature of a rollback: do not approve a start (`arm`, `anchor`) before you know why; FAQ, \"Before I re-arm or re-anchor…\""));
@@ -1139,7 +1141,7 @@ pub fn pass(sd: &Signerd, cfg: &Cfg) -> Result<i32> {
             if st["initialised"].as_bool() == Some(true) && st["boot_armed"].as_bool() == Some(false) {
                 warn = true;
                 codes.push("NOT_ARMED".into());
-                notes.push("the signer restarted and waits for your approval of this start (`arm`): every payout is refused until then".into());
+                notes.push(not_armed_text(&st).into());
             }
             // the mandate file this monitor judges by (caps, the end of the mandate) against the one in force
             match (to_mandate(&m), st["mandate_hash"].as_str()) {
@@ -1162,12 +1164,12 @@ pub fn pass(sd: &Signerd, cfg: &Cfg) -> Result<i32> {
                 _ => {}
             }
             // #124: a change the record did not authorize — seen here, inside the timelock, not at the next arm
-            match policy_findings(w_now, &st) {
+            match policy_findings(w_now, &w, &st) {
                 Ok(found) => {
                     for d in found {
                         alarm = true;
                         codes.push("POLICY_DIFFERS".into());
-                        notes.push(format!("{d} — not in your record {}. If it is yours: it was signed without this record — read the status once with the record you signed it with, and give the monitor that record. If it is not: someone holds a key of yours; a change that is still PENDING is stopped with `cancel` (owner or recovery key) before it activates, a change already in force or a replaced owner key is not — FAQ, POLICY_DIFFERS", cfg.wallet.display()));
+                        notes.push(format!("{d} — not in your record {}. If it is yours: it was signed without this record — read the status once with the record you signed it with, and give the monitor that record. If it is not: someone holds a key of yours; `cancel` stops a PENDING change only until they hand it in again, `recover` with the recovery key replaces the owner key and voids what is pending; a mandate already in force stays until you sign yours again — FAQ, POLICY_DIFFERS", cfg.wallet.display()));
                     }
                 }
                 Err(e) => {
@@ -1973,6 +1975,30 @@ mod tests {
         assert!(j.contains("COUNTS_BEHIND") && j.contains("ops 1 < 4") && j.contains("NOT_ARMED"), "{j}");
         assert!(!j.contains("POLICY_DIFFERS"), "{j}");
         assert_eq!(count(&calls, "POST /v1/freeze"), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Second review of #143, point 5: another command of the owner records a NEWER status while the pass runs.
+    /// The record on disk then holds higher counts than the status the pass has in hand; the counts are compared
+    /// with the record as read at the start of the pass, so this is not a rollback.
+    #[test]
+    fn a_newer_status_recorded_during_a_pass_is_not_a_rollback() {
+        let slot: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
+        let s2 = slot.clone();
+        let hook = move || {
+            let Some(rec) = s2.lock().unwrap().clone() else { return };
+            let mut w: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&rec).unwrap()).unwrap();
+            w["last_seen_ops"] = 4.into();
+            std::fs::write(&rec, w.to_string()).unwrap();
+        };
+        let (url, calls) = fake_signerd_full(serde_json::json!([]), status_json(None), None, Box::new(hook));
+        let (dir, cfg) = monitored("newer-status", &url, &[], false);
+        *slot.lock().unwrap() = Some(dir.join("wallet.json"));
+        let sd = Signerd { url, token: "t".into(), record: None, offline: None, out: None };
+        let code = pass(&sd, &cfg).unwrap();
+        let j = std::fs::read_to_string(dir.join("monitor.jsonl")).unwrap();
+        assert!(code != 2 && !j.contains("COUNTS_BEHIND"), "{code}: {j}");
+        assert_eq!(count(&calls, "POST /v1/freeze"), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
