@@ -109,6 +109,8 @@ Carry the two public keys to the server:
 scp ~/tee-owner/exchange/owner.pub ~/tee-owner/exchange/recovery.pub you@your-server:tee-signer-exchange/
 ```
 
+**Before step 3, on a server that has a TPM:** do [the section on the TPM](#how-do-i-put-a-tpm-in-front-of-the-signer-r9) first and create the wallet bound to it. A wallet gets the TPM's chain index only at birth, never later, and without it the limit of issue #141 applies: every start you approve can leave an earlier approved copy signing beside the new one.
+
 **3. The server: `init`.** What happens physically: the two public keys go into the enclave.
 Inside it, 256 bits of hardware randomness become a 24-word BIP39 mnemonic and a BIP32 master
 key; the account `m/84'/1'/0'` is derived; a second, small key is created — the enclave's
@@ -271,7 +273,7 @@ below.
 container can at most spend the current window's unlisted budget, to destinations capped per
 transaction — that window cap is the ceiling on the damage. Root on the server cannot read the
 seed, and cannot replay a window's payouts while you are away: that needs a restart, and a
-restarted enclave waits for your key. You change the mandate, unfreeze or cancel by handing the
+restarted enclave waits for your key (without a TPM, an earlier copy you approved and root left running does not wait: see "What can an attacker still steal?", case 3). You change the mandate, unfreeze or cancel by handing the
 server a signed file; nobody has to be present for routine payouts.
 
 **What to know:** the project's own T2 node is a shared Azure VM; a production deployment wants
@@ -396,7 +398,7 @@ transaction and 0.05 BTC per window of 144 blocks.
    same window again — a restart takes seconds. Assume root drains the hot wallet's balance, a
    window at a time — *that was the gap R7 closes.* Restoring an old state file needs a restart,
    and a restarted enclave judges and signs nothing until you approve that start with your key
-   (`arm`): root gets a silent enclave, not a drain, while you are away. Without a TPM that holds for a copy started from an old state, not for a second copy of the current one: an earlier approved copy that root left running keeps its approval, so every start you approve can leave one more copy signing, each with its own budget in every window, until the mandate expires, the machine is reset or the coins are moved; a freeze or a tightening reaches only the copy root passes it to (#141; a wallet born with the TPM's chain index does not have this). What remains, per start you approve after a rollback you did not notice: one
+   (`arm`): root gets a silent enclave, not a drain, while you are away. Without a TPM this has a limit. Your approval belongs to one running copy and does not end the approval of an earlier one, so every start you approve can leave one more copy signing, each with its own budget in every window, until the mandate expires, the machine is reset or you move the coins; a copy root keeps idle and feeds the blocks later can spend one budget for every window since the two parted, within minutes, before the first alarm; a freeze or a tightening reaches only the copy root passes it to (#141; a wallet born with the TPM's chain index does not have this). What remains, per start you approve after a rollback you did not notice: one
    window's budget for every window begun since the copy was made, and at least one (root can feed
    the blocks that already exist one window at a time, #138) — `arm` refuses when
    the enclave remembers fewer operations than you last saw, unless you override it in writing.
