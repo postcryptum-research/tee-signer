@@ -1055,6 +1055,14 @@ fn voucher_height_fits(not_after: u32, best: u32) -> Result<()> {
     Ok(())
 }
 
+/// The signer's chain height for the voucher check, from a carried status — only as the enclave attests it under
+/// the identity key of the wallet record the voucher is signed for (review of #147: a height nobody signed would
+/// let the server pick which end heights the tool refuses and which it lets through).
+fn voucher_best_height(sd: &Signerd, w: &WalletRecord) -> Result<Option<u32>> {
+    let st = status_for_monitor(sd, w, sd.get("/v1/status")?)?;
+    Ok(st["best_height"].as_u64().and_then(|h| u32::try_from(h).ok()))
+}
+
 fn print_payout_lines(m: &Mandate) {
     for l in payout_lines(m) {
         println!("{l}");
@@ -2286,7 +2294,15 @@ fn installed_for_update(have_record: bool, st: &serde_json::Value, shown_mandate
 /// An install is therefore signed only with the record (the status is then attested), and, when the record already
 /// holds a policy or counts — a state from before the owner's install is answering, or the wallet was initialised
 /// again — only if the owner typed `--nonce 0` (the way to repeat an install message that got lost).
-fn install_allowed(have_record: bool, record_has_history: bool, nonce_typed: Option<u64>) -> Result<()> {
+fn install_allowed(
+    status_installed: bool,
+    have_record: bool,
+    record_has_history: bool,
+    nonce_typed: Option<u64>,
+) -> Result<()> {
+    if status_installed {
+        bail!("POLICY_ALREADY_INSTALLED: the status shows an installed mandate, and a message at nonce 0 is an install — the signer refuses an install over an installed mandate, so nothing is signed. For a change, leave --nonce out: the tool takes the next nonce and shows the difference.");
+    }
     if !have_record {
         bail!("POLICY_INSTALL_UNVERIFIED: an install is signed only with --wallet-record <wallet.json> — without the record the status that says \"nothing installed\" is not verified; nothing was signed");
     }
@@ -3702,7 +3718,12 @@ fn main() -> Result<()> {
                     }
                     None => false,
                 };
-                install_allowed(cli.wallet_record.is_some(), history, nonce_typed)?;
+                install_allowed(
+                    st["installed"].as_bool() == Some(true),
+                    cli.wallet_record.is_some(),
+                    history,
+                    nonce_typed,
+                )?;
                 // what the tool cannot see and the owner knows (the co-author's re-read of #144): a record without
                 // history cannot tell a first install from a state rolled back to before one
                 println!("FIRST INSTALL: the signer says that no mandate was ever installed on this wallet. If this wallet ever had a mandate, or has ever paid out, STOP and do not sign: a state from before your install is answering.");
@@ -4151,9 +4172,7 @@ fn main() -> Result<()> {
             // no connection is made for a voucher: the height is checked only against a status carried as a file
             match &cli.status_file {
                 Some(_) => {
-                    let st = client(&cli)?.get("/v1/status")?;
-                    let best = st["best_height"].as_u64().and_then(|h| u32::try_from(h).ok());
-                    match best {
+                    match voucher_best_height(&client(&cli)?, &w)? {
                         Some(h) => voucher_height_fits(*not_after, h)?,
                         None => println!("note: the status file names no chain height; --not-after is not checked here"),
                     }
@@ -5692,14 +5711,19 @@ mod payouts_r20_tests {
     /// typed `--nonce 0`; without a record, nothing at all.
     #[test]
     fn an_install_over_a_record_with_history_is_not_signed() {
-        assert!(install_allowed(true, false, None).is_ok(), "the first install");
-        let e = install_allowed(true, true, None).unwrap_err().to_string();
+        assert!(install_allowed(false, true, false, None).is_ok(), "the first install");
+        let e = install_allowed(false, true, true, None).unwrap_err().to_string();
         assert!(e.starts_with("POLICY_INSTALL_OVER_HISTORY") && e.contains("--nonce 0"), "{e}");
-        assert!(install_allowed(true, true, Some(0)).is_ok(), "a lost install message, repeated on purpose");
+        assert!(install_allowed(false, true, true, Some(0)).is_ok(), "a lost install message, repeated on purpose");
         for typed in [None, Some(0)] {
             for history in [false, true] {
-                let e = install_allowed(false, history, typed).unwrap_err().to_string();
+                let e = install_allowed(false, false, history, typed).unwrap_err().to_string();
                 assert!(e.starts_with("POLICY_INSTALL_UNVERIFIED"), "{e}");
+                // #146, the co-author's note: `--nonce 0` typed against a status that shows an installed mandate
+                for record in [false, true] {
+                    let e = install_allowed(true, record, history, typed).unwrap_err().to_string();
+                    assert!(e.starts_with("POLICY_ALREADY_INSTALLED"), "{e}");
+                }
             }
         }
     }
@@ -5882,6 +5906,28 @@ mod payouts_r20_tests {
         assert!(voucher_key_is_the_records(&key.pk, &named).is_err(), "a record that names no owner key");
         named.owner_pk = hex::encode(key.pk).to_uppercase();
         assert!(voucher_key_is_the_records(&key.pk, &named).is_ok());
+        // the height is taken only from a status the enclave attests under the record's identity key (review of
+        // #147): the attested bytes say 120 whatever the server's own fields say; a status without them is refused
+        {
+            use crate::reaudit_r13 as r13;
+            let (_, _, pk_hex) = r13::identity();
+            let mut rec: WalletRecord = serde_json::from_value(serde_json::to_value(&named).unwrap()).unwrap();
+            rec.identity_pk = pk_hex;
+            let r = r13::attested([7; 32], false, 1, 0, 1, true);
+            let mut shown = r13::daemon_json(&r, "", false);
+            shown["best_height"] = 999_999.into();
+            let sd = |st: serde_json::Value| Signerd {
+                url: String::new(),
+                token: String::new(),
+                record: None,
+                offline: Some(st),
+                out: None,
+            };
+            assert_eq!(voucher_best_height(&sd(shown.clone()), &rec).unwrap(), Some(120));
+            shown.as_object_mut().unwrap().remove("attested_hex");
+            let e = voucher_best_height(&sd(shown), &rec).unwrap_err().to_string();
+            assert!(e.starts_with("STATUS_UNATTESTED"), "{e}");
+        }
         // the height rules, at the enclave's own boundaries
         assert!(voucher_height_fits(100, 100).is_ok());
         assert!(voucher_height_fits(100 + signer_core::voucher::MAX_AHEAD, 100).is_ok()); // arithmetic: test constant
