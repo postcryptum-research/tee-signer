@@ -3379,6 +3379,11 @@ fn main() -> Result<()> {
             tpm_provenance,
             counter_only,
         } => {
+            // before anything is asked of the enclave (it gives the blob out once): never over an existing record —
+            // that file may hold the only copy of ANOTHER wallet's recovery blob (review of #145)
+            if out.exists() {
+                bail!("REFUSED: {} exists. `init` writes the record of a NEW wallet and never over another file: the one there may hold the only copy of an older wallet's recovery blob. Keep it under another name (for example wallet-<its fingerprint>.json) or give another --out; nothing was sent to the signer", out.display());
+            }
             let recovery_pk = &value_or_file(recovery_pk, recovery_pk_file, "--recovery-pk or --recovery-pk-file")?;
             // R14: the TPM the wallet is born bound to, verified on THIS machine before anything is sent
             let genesis = match (tpm_info_file, tpm_proof_file, tpm_proof_nonce_file) {
@@ -3550,7 +3555,7 @@ fn main() -> Result<()> {
             }
             write_record(out, &rec)?; // synced before the line below says it was written: the blob's only copy
             println!("wallet record written to {}", out.display());
-            println!("THE ONLY COPY of the recovery blob (the wallet's seed, encrypted to your recovery key) is in this file: the server does not keep it. Copy {} to a second place now — if this machine is lost and the server fails after it, the recovery key has nothing left to open. The file shows the wallet's addresses and balance (through the xpub) to whoever reads it, and next to the recovery key it is the seed behind that key's passphrase.", out.display());
+            println!("The recovery blob (the wallet's seed, encrypted to your recovery key) is in this file, and the signer does not store it: the only other copy is the init answer this record was made from, if it came as a file. Copy {} to a second place now — if this machine is lost and the server fails after it, the recovery key has nothing left to open — and then delete the init answer file, here and on the server. The record shows the wallet's addresses and balance (through the xpub) to whoever reads it, and next to the recovery key it is the seed behind that key's passphrase.", out.display());
             println!("tier:        {}", rec.tier);
             println!("MRENCLAVE:   {}", rec.mrenclave);
             println!("xpub:        {}", rec.xpub);
