@@ -3606,6 +3606,7 @@ fn main() -> Result<()> {
                     let j: MandateJson = serde_json::from_str(&std::fs::read_to_string(path)?)?;
                     let new = to_mandate(&j)?;
                     let change = print_mandate_diff(&installed, &new);
+                    println!("UNVERIFIED preview: the installed side is as the server gave it, not attested — the authoritative difference is the one `policy-sign` prints before it signs");
                     print_scan_cost(&new);
                     print_payout_lines(&new);
                     match change {
