@@ -34,6 +34,11 @@ python3 - <<PY
 import json;d=json.load(open('$S/mandate.json'));d['destinations']['unlisted']['maxPerTx']=500000;json.dump(d,open('$S/mandate2.json','w'))
 d=json.load(open('$S/mandate.json'));d['destinations']['unlisted']['maxPerTx']=2000000;json.dump(d,open('$S/mandate3.json','w'))
 PY
+echo "--- #125: an update without the record, and a loosening without its confirmation, sign nothing ---"
+if "$OC" policy-sign --json "$S/mandate2.json" --key "$S/owner.key" > "$S/refused.txt" 2>&1; then echo "UNEXPECTED: an update signed without the record"; exit 1; fi
+grep -q POLICY_UPDATE_UNVERIFIED "$S/refused.txt" || { echo "UNEXPECTED refusal:"; cat "$S/refused.txt"; exit 1; }; echo "  refused: POLICY_UPDATE_UNVERIFIED"
+if "${OCW[@]}" policy-sign --json "$S/mandate3.json" --key "$S/owner.key" < /dev/null > "$S/refused.txt" 2>&1; then echo "UNEXPECTED: a loosening signed unconfirmed"; exit 1; fi
+grep -q LOOSENING_UNCONFIRMED "$S/refused.txt" || { echo "UNEXPECTED refusal:"; cat "$S/refused.txt"; exit 1; }; echo "  refused: LOOSENING_UNCONFIRMED"
 echo "--- tighten ---"; "$OC" policy-show --json "$S/mandate2.json" | grep -E "DIFF|classification"; "${OCW[@]}" policy-sign --json "$S/mandate2.json" --key "$S/owner.key" | tail -1; st
 echo "--- loosen (pending) then cancel with the RECOVERY key ---"; "${OCW[@]}" policy-sign --json "$S/mandate3.json" --key "$S/owner.key" --confirm-loosening | tail -1; st; "${OCW[@]}" cancel --key "$S/recovery.key"; st
 echo "--- freeze (unauthenticated) / unfreeze (owner) ---"; "$OC" freeze; st; "${OCW[@]}" unfreeze --key "$S/owner.key"; st

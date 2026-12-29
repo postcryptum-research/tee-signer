@@ -266,11 +266,15 @@ fn lock_record(path: &Path) -> Result<std::fs::File> {
 /// stopped machine would leave it empty. A new file beside it, synced, then renamed over it.
 fn write_record(path: &Path, w: &WalletRecord) -> Result<()> {
     use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    // a record reached through a symbolic link: the file behind the link is the one replaced, not the link
+    let path = &std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut t = path.as_os_str().to_owned();
     t.push(format!(".tmp-{}", std::process::id()));
     let tmp = PathBuf::from(t);
     let done = (|| -> Result<()> {
-        let mut f = std::fs::File::create(&tmp)?;
+        // owner-only, whatever the mode of the file it replaces: the record shows the wallet's addresses
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
         f.write_all(serde_json::to_string_pretty(w)?.as_bytes())?;
         sync_file_and_dir(&f, &tmp)?;
         std::fs::rename(&tmp, path)?;
@@ -1238,9 +1242,10 @@ fn describe(m: &Mandate) -> Vec<(String, String)> {
             let mut h = m.checkpoint.hash;
             h.reverse();
             format!(
-                "{} @ {} (bits {:08x}, period start {} bits {:08x})",
+                "{} @ {} (time {}, bits {:08x}, period start {} bits {:08x})",
                 hex::encode(h),
                 m.checkpoint.height,
+                m.checkpoint.time,
                 m.checkpoint.bits,
                 m.checkpoint.period_start_time,
                 m.checkpoint.period_bits
@@ -2199,7 +2204,10 @@ fn status_for_monitor(sd: &Signerd, w: &WalletRecord, st: serde_json::Value) -> 
 /// Issue #124: what an attested status holds that the owner's record did not authorize — the comparison `status`,
 /// `arm` and `anchor` make, for the monitor, which runs on its own. It works on a copy of the record: nothing is
 /// written here (with `--wallet-record` the status read has already recorded what the record accepts).
-fn policy_findings(w: &WalletRecord, st: &serde_json::Value) -> Result<Vec<String>> {
+/// `w` is the record as it is now (what the owner signed up to this moment); `before` is the record as read
+/// before the status — the chain index and the counts are compared with that one, because another command of the
+/// owner can record a NEWER status between the two reads, and the status in hand would then look behind.
+fn policy_findings(w: &WalletRecord, before: &WalletRecord, st: &serde_json::Value) -> Result<Vec<String>> {
     let mut out = Vec::new();
     if st["installed"].as_bool() != Some(true) {
         if w.policy.is_some() || w.last_seen_ops.unwrap_or(0) > 0 || w.last_seen_seq.unwrap_or(0) > 0 {
@@ -2208,7 +2216,7 @@ fn policy_findings(w: &WalletRecord, st: &serde_json::Value) -> Result<Vec<Strin
         return Ok(out);
     }
     let mut copy: WalletRecord = serde_json::from_value(serde_json::to_value(w)?)?;
-    if let Some(f) = chain_seen(st).and_then(|now| chain_finding(copy.last_seen_chain.as_ref(), &now)) {
+    if let Some(f) = chain_seen(st).and_then(|now| chain_finding(before.last_seen_chain.as_ref(), &now)) {
         out.push(f);
     }
     out.extend(reconcile_policy(&mut copy, st));
@@ -2260,6 +2268,21 @@ fn installed_for_update(have_record: bool, st: &serde_json::Value, shown_mandate
     Ok(shown)
 }
 
+/// Review of #144, point 1: the nonce comes from the status, so the server chooses whether the update's checks
+/// run — a status that says "nothing installed" makes this an install, which shows no difference and asks nothing.
+/// An install is therefore signed only with the record (the status is then attested), and, when the record already
+/// holds a policy or counts — a state from before the owner's install is answering, or the wallet was initialised
+/// again — only if the owner typed `--nonce 0` (the way to repeat an install message that got lost).
+fn install_allowed(have_record: bool, record_has_history: bool, nonce_typed: Option<u64>) -> Result<()> {
+    if !have_record {
+        bail!("POLICY_INSTALL_UNVERIFIED: an install is signed only with --wallet-record <wallet.json> — without the record the status that says \"nothing installed\" is not verified; nothing was signed");
+    }
+    if record_has_history && nonce_typed != Some(0) {
+        bail!("POLICY_INSTALL_OVER_HISTORY: the enclave attests NO installed mandate, but your record holds a policy or counts — a state from before your install is answering (a rollback), or the wallet was initialised again. Signed now, this mandate would be a FIRST INSTALL for that state: no difference shown, no timelock. Nothing was signed. Look at the server first; to repeat an install message that was lost, say so with --nonce 0");
+    }
+    Ok(())
+}
+
 /// Issue #125: a loosening is signed only on a confirmation of its own — the flag, or the word typed at a
 /// terminal (`typed`: what was typed, `None` when there is no terminal to ask at).
 fn loosening_confirmed(flag: bool, typed: Option<&str>) -> Result<()> {
@@ -2270,6 +2293,17 @@ fn loosening_confirmed(flag: bool, typed: Option<&str>) -> Result<()> {
         Some(t) if t.trim() == "LOOSEN" => Ok(()),
         Some(_) => bail!("LOOSENING_UNCONFIRMED: the confirmation was not typed; nothing was signed"),
         None => bail!("LOOSENING_UNCONFIRMED: this update LOOSENS the mandate and there is no terminal to confirm it at — read the difference above and pass --confirm-loosening; nothing was signed"),
+    }
+}
+
+/// What an unarmed signer waits for (review of #143): on a wallet bound to a TPM nothing waits for the owner — the
+/// signer's next block or payout carries a counter proof, and that proof approves the start. Asking for an `arm`
+/// there would teach the owner to approve without looking.
+fn not_armed_text(st: &serde_json::Value) -> &'static str {
+    if st["tpm_bound"].as_bool() == Some(true) {
+        "the signer was (re)started; this wallet is bound to the TPM, so the signer approves the start itself, with the counter's proof, at its next block or payout — nothing to do. If this stays while new blocks arrive, the proof does not agree with the sealed state (STATE_STALE): that is `anchor`, after you know why (FAQ, \"Before I re-arm or re-anchor…\")"
+    } else {
+        "the signer was (re)started and signs nothing until you approve this start: owner-cli arm --key <owner> --wallet-record <wallet.json> — a restart you did not make is worth a look at the server first"
     }
 }
 
@@ -3104,6 +3138,7 @@ fn main() -> Result<()> {
             if *pin {
                 let rec_path =
                     cli.wallet_record.clone().ok_or_else(|| anyhow!("--pin needs --wallet-record <wallet.json>"))?;
+                let _lock = lock_record(&rec_path)?;
                 let mut w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(&rec_path)?)?;
                 if let Some(h) = set {
                     let h = h.trim();
@@ -3116,11 +3151,11 @@ fn main() -> Result<()> {
                         );
                     }
                     w.owner_pin_hint = Some(h.to_string());
-                    std::fs::write(&rec_path, serde_json::to_string_pretty(&w)?)?;
+                    write_record(&rec_path, &w)?;
                     println!("PIN hint set in {}", rec_path.display());
                 } else if *clear {
                     w.owner_pin_hint = None;
-                    std::fs::write(&rec_path, serde_json::to_string_pretty(&w)?)?;
+                    write_record(&rec_path, &w)?;
                     println!("PIN hint cleared");
                 } else {
                     println!("{}", w.owner_pin_hint.as_deref().unwrap_or("(no PIN hint in this record)"));
@@ -3630,6 +3665,7 @@ fn main() -> Result<()> {
             let sd = client(&cli)?;
             let enclave_id = sd.enclave_id()?;
             let st = sd.get("/v1/status")?;
+            let nonce_typed = *nonce;
             let nonce = match nonce {
                 Some(n) => *n,
                 None => {
@@ -3640,6 +3676,16 @@ fn main() -> Result<()> {
                     }
                 }
             };
+            if nonce == 0 {
+                let history = match &cli.wallet_record {
+                    Some(p) => {
+                        let w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(p)?)?;
+                        w.policy.is_some() || w.last_seen_ops.unwrap_or(0) > 0 || w.last_seen_seq.unwrap_or(0) > 0
+                    }
+                    None => false,
+                };
+                install_allowed(cli.wallet_record.is_some(), history, nonce_typed)?;
+            }
             println!(
                 "signing mandate {} for enclave {} at nonce {nonce}",
                 hex::encode(m.hash()),
@@ -3675,6 +3721,9 @@ fn main() -> Result<()> {
                             "classification: LOOSENING (waits {} blocks after acceptance)",
                             installed.timelock_blocks
                         );
+                        if st["chain_frozen"].as_bool() == Some(true) && installed.checkpoint != m.checkpoint {
+                            println!("  BUT the signer is frozen by a deep reorg: a changed checkpoint is a re-pin and applies AT ONCE, at the same height too — it does not wait");
+                        }
                         let typed = if !*confirm_loosening && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
                             eprint!("This update LOOSENS the mandate. Type LOOSEN to sign it, anything else to stop: ");
                             let mut line = String::new();
@@ -3687,8 +3736,10 @@ fn main() -> Result<()> {
                     }
                     Err(e) => bail!("POLICY_IMMUTABLE: this update changes a field no update may change ({e:?}); the enclave would refuse it; nothing was signed"),
                 }
+                // the enclave refuses every update while one is pending, and the refusal does not use up the nonce:
+                // a message signed now would stay valid, to be handed in after the pending change is in force
                 if !st["pending"].is_null() {
-                    println!("note: a loosening is already pending in the enclave: {}", st["pending"]);
+                    bail!("POLICY_PENDING: a change is pending in the enclave ({}); it refuses every update until that one is in force or cancelled, and a message signed now would stay valid for later — nothing was signed. Cancel the pending change first, or wait for it and sign against the mandate then in force", st["pending"]);
                 }
             }
             // WYSIWYS: what is hashed is exactly the canonical bytes shown above (hash line)
@@ -3879,7 +3930,7 @@ fn main() -> Result<()> {
                 );
             }
             if st["initialised"].as_bool() == Some(true) && st["boot_armed"].as_bool() == Some(false) {
-                eprintln!("NOT ARMED: the enclave was (re)started and signs nothing until you approve this load: owner-cli arm --key <owner> --wallet-record <wallet.json> (REQ-r7)");
+                eprintln!("NOT ARMED: {}", not_armed_text(&st));
             }
         }
         Cmd::Arm { key, i_have_investigated, accept_policy } => {
@@ -4240,7 +4291,7 @@ fn attest(
         nonce_hex,
     )?;
     if pin {
-        std::fs::write(wallet, serde_json::to_string_pretty(&w)?)?;
+        write_record(wallet, &w)?;
         println!("wallet record updated (pinned MRSIGNER, ProdID, SVN; attestation recorded)");
     }
     if let Some(path) = save {
@@ -5598,6 +5649,23 @@ mod payouts_r20_tests {
             .unwrap_err()
             .to_string()
             .starts_with("POLICY_UPDATE_UNVERIFIED"));
+    }
+
+    /// Review of #144, point 1: a status that says "nothing installed" turns an update into an install, which
+    /// shows no difference and asks nothing. With a record that has history, nothing is signed unless the owner
+    /// typed `--nonce 0`; without a record, nothing at all.
+    #[test]
+    fn an_install_over_a_record_with_history_is_not_signed() {
+        assert!(install_allowed(true, false, None).is_ok(), "the first install");
+        let e = install_allowed(true, true, None).unwrap_err().to_string();
+        assert!(e.starts_with("POLICY_INSTALL_OVER_HISTORY") && e.contains("--nonce 0"), "{e}");
+        assert!(install_allowed(true, true, Some(0)).is_ok(), "a lost install message, repeated on purpose");
+        for typed in [None, Some(0)] {
+            for history in [false, true] {
+                let e = install_allowed(false, history, typed).unwrap_err().to_string();
+                assert!(e.starts_with("POLICY_INSTALL_UNVERIFIED"), "{e}");
+            }
+        }
     }
 
     /// Issue #125: a loosening needs a confirmation of its own.
