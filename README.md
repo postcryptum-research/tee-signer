@@ -131,7 +131,7 @@ on a cheap SGX1 box or on Azure DCsv3 with a YubiKey: the two worked setups in [
 |---|---|---|
 | The attacker logs in as BTCPay admin (the November 2026 attack, as reported) | the whole wallet is swept | at most the current window's budget; the merchant freezes |
 | A malicious plugin, or code execution inside the BTCPay container | same | same: the plugin can only *ask* the enclave |
-| Root on the server | same | **T2:** the seed stays out of reach. A rollback needs a restart, and a restarted enclave signs nothing until the owner arms it or the TPM proves the state is the latest; with the TPM's chain index (R18) only one copy of a state can sign, while a wallet on the counter alone keeps [issue #63](https://github.com/postcryptum-research/tee-signer/issues/63), and without a TPM every start the owner approves can leave an earlier approved copy signing beside the new one ([issue #141](https://github.com/postcryptum-research/tee-signer/issues/141)). **T1:** no better than today |
+| Root on the server | same | **T2:** the seed stays out of reach. A rollback needs a restart, and a restarted enclave signs nothing until the owner arms it or the TPM proves the state is the latest; with the TPM's chain index (R18) only one copy of a state can sign, while a wallet on the counter alone keeps [issue #63](https://github.com/postcryptum-research/tee-signer/issues/63), and without a TPM root can get past the owner's approval today ([issue #166](https://github.com/postcryptum-research/tee-signer/issues/166)), and every start the owner approves can leave an earlier approved copy signing beside the new one ([issue #141](https://github.com/postcryptum-research/tee-signer/issues/141)). **T1:** no better than today |
 | The owner's device is stolen | — | a loosening waits the timelock; the recovery key cancels it |
 | The server dies, the disk is lost | the seed is in a backup, or gone | the recovery blob restores into any BIP84 wallet |
 
@@ -186,7 +186,8 @@ New here? Start with [`docs/HOW_IT_WORKS.md`](docs/HOW_IT_WORKS.md), the idea on
 (in Russian: [`HOW_IT_WORKS_ru.md`](docs/HOW_IT_WORKS_ru.md), [`FAQ_ru.md`](docs/FAQ_ru.md)). Then, in
 order: [`THREAT-MODEL.md`](docs/THREAT-MODEL.md) (compromise) · [`DESIGN.md`](docs/DESIGN.md) (components,
 key lifecycle, signing flow, the block clock) · [`POLICY.md`](docs/POLICY.md) (the mandate, field by field,
-and the refusal reasons) · [`CONTINUITY.md`](docs/CONTINUITY.md) (accidents and recovery) ·
+and the refusal reasons) · [`SPENDING-RULES.md`](docs/SPENDING-RULES.md) (when the enclave signs and who may change
+that, held against the code) · [`CONTINUITY.md`](docs/CONTINUITY.md) (accidents and recovery) ·
 [`audit/PROTOCOL.md`](docs/audit/PROTOCOL.md) (the review every enclave change goes through) ·
 [`RELEASES.md`](docs/RELEASES.md) (what a release is: a full audit's commit plus its fixes) ·
 [`PRODUCTION.md`](docs/PRODUCTION.md) (from a finding to a fix, once wallets hold real coins).
