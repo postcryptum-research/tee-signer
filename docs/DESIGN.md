@@ -247,7 +247,8 @@ secp256k1). Both are later rounds; v1 is P-256 through `hw-signer`.
    (C-R14's open residual, the C-R13-1 family). What narrows it there is on the owner's side: a copy of the record
    made after the install carries the history, and at nonce 0 the tool prints that the signer claims a first install,
    which the owner can contradict. The project's position (the owner's decision of 2026-12-30): this stays a
-   documented limit; a wallet without a TPM binding is not recommended and is run at its owner's own risk.
+   documented limit; the recommended wallet is one born with the TPM's chain index (a later `anchor` gives the
+   counter alone and cannot add it), and a wallet without a TPM binding is run at its owner's own risk.
 2. It then signs with the owner device (PIN + touch on a YubiKey), nonce = installed + 1.
 3. `signerd` submits; the enclave verifies: signature, `enclave_id` match, nonce, network match,
    checkpoint not older than the current one.

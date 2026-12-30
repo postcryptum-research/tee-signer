@@ -3506,6 +3506,10 @@ fn main() -> Result<()> {
             check_card_genesis(&card, sent_genesis.as_ref(), genesis.as_ref().map(|g| g.2))?;
             // REQ-r18: and which binding it was born with — a chain, or the counter alone only when asked for
             let chain = check_card_chain(&card, *counter_only)?;
+            if sent_genesis.is_none() {
+                // the one binding init is silent about (the counter alone is refused or warned of above): none
+                println!("NOTE: this wallet is created WITHOUT a TPM binding. The project recommends a wallet born with the TPM's chain index (FAQ, \"How do I put a TPM in front of the signer?\"); a later `anchor` gives the counter alone and cannot add the chain. Without a TPM a rolled-back state is caught only by your own checks before `arm`, and you run the wallet at your own risk.");
+            }
             let mut rec = WalletRecord {
                 network: network.clone(),
                 xpub: r["xpub"].as_str().unwrap_or("").into(),
