@@ -133,8 +133,8 @@ no-monotonic-counter limit of Q3 in its sharpest form.
   helper raises it at every seal, headers included, and every state-changing or signing call refuses a blob below it,
   `STATE_ROLLBACK` (the freshness flag reads false after such a refusal: the op did not apply). A consequence, encoded in
   the replay tests: once a load has sealed a proven op, the superseded blob is a rollback for the rest of the load, even
-  at the same seq. `FREEZE` is the one op that checks no mark — the emergency stop is accepted on any blob — and still
-  raises it. Across a restart both marks are 0; that is the boot-arm's job (§4b) and the counter's (§4c).
+  at the same seq. `FREEZE` checks both marks like every other op (REQ-r23 B, issue #163): until that fix it checked none and still
+  raised the blob's count, so an older blob could be frozen until its count had caught up. Across a restart both marks are 0; that is the boot-arm's job (§4b) and the counter's (§4c).
 - **Detection is the monitor's, and the chain is the ground truth.** A host that forks blobs will
   also withhold receipts, so receipt forwarding is a convenience, not detection. The owner's
   monitor (R4 spec) watches the wallet's UTXOs on-chain (it has the xpub) and alarms on **any spend
