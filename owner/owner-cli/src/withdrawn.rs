@@ -50,7 +50,7 @@ pub const LIST: &[Withdrawn] = &[Withdrawn {
     mrenclave: "4f3722033b6dc934bfa966e5ebd3cf62be6bae3c212f9ed698f1bc3ef26e6aef",
     date: "2026-12-30",
     scope: Scope::EveryWallet,
-    reason: "#63 is open in it",
+    reason: "root on the server can spend beyond the policy, through #63 with the TPM counter and through #163, #166 and #171 without a TPM",
 }];
 
 /// The entry that concerns a wallet of this kind in this build, if any.
@@ -92,6 +92,17 @@ pub fn refuse_init(mrenclave_hex: &str, has_chain: bool) -> anyhow::Result<()> {
     }
 }
 
+/// `attest`: a withdrawn build is named at every run. For any other build the line says how old this tool's list is,
+/// because an old list is silent about a build withdrawn after it.
+pub fn attest_line(mrenclave_hex: &str, has_chain: bool) -> String {
+    match lookup(mrenclave_hex, has_chain) {
+        Some(e) => format!("WITHDRAWN_BUILD: {} — move the wallet to a build that is not withdrawn", e.sentence()),
+        None => format!(
+            "this tool's list of withdrawn builds, of {LIST_AS_OF}, does not name this build for this wallet (the record is docs/RELEASES.md)"
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,6 +139,16 @@ mod tests {
         }
         // the build on the test node today is not withdrawn
         assert!(refuse_init("c5329419be872709e64a37f71b12134eec3170265b08fc5946733838f003dfe2", false).is_ok());
+    }
+
+    #[test]
+    fn attest_names_the_first_release_and_dates_its_list_for_any_other_build() {
+        for has_chain in [false, true] {
+            let l = attest_line("4f3722033b6dc934bfa966e5ebd3cf62be6bae3c212f9ed698f1bc3ef26e6aef", has_chain);
+            assert!(l.starts_with("WITHDRAWN_BUILD: ") && l.contains("every wallet"), "{l}");
+        }
+        let l = attest_line("c5329419be872709e64a37f71b12134eec3170265b08fc5946733838f003dfe2", false);
+        assert!(!l.contains("WITHDRAWN_BUILD") && l.contains(LIST_AS_OF), "{l}");
     }
 
     #[test]

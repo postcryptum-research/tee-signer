@@ -4576,9 +4576,7 @@ fn attest_record(
     }
     println!("step 3 ok: MRENCLAVE {q_mr}");
     // #172: attest names a withdrawn build at every run; it does not refuse, the owner needs it to move the coins
-    if let Some(e) = withdrawn::lookup(&q_mr, w.genesis.as_ref().is_some_and(|g| g.chain.is_some())) {
-        eprintln!("WITHDRAWN_BUILD: {} — move the wallet to a build that is not withdrawn", e.sentence());
-    }
+    eprintln!("{}", withdrawn::attest_line(&q_mr, w.genesis.as_ref().is_some_and(|g| g.chain.is_some())));
 
     // 4. MRSIGNER / ProdID / SVN
     let q_ms = hex::encode(body.mr_signer);

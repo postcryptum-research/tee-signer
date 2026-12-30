@@ -149,8 +149,6 @@ fn class_notes(receipts: &[Verified], new: &std::collections::HashSet<String>) -
     out
 }
 
-/// The end of the mandate against the chain tip: after `notAfterHeight` the enclave refuses every signing
-/// (`core/src/judge.rs`), so the owner is told `margin` blocks ahead. `None` without a chain view or far from it.
 /// #172: the record's measurement and kind against the tool's list of withdrawn builds.
 fn withdrawn_build(w: &WalletRecord) -> Option<String> {
     let has_chain = w.genesis.as_ref().is_some_and(|g| g.chain.is_some());
@@ -158,6 +156,8 @@ fn withdrawn_build(w: &WalletRecord) -> Option<String> {
         .map(|e| format!("{} — move the wallet to a build that is not withdrawn", e.sentence()))
 }
 
+/// The end of the mandate against the chain tip: after `notAfterHeight` the enclave refuses every signing
+/// (`core/src/judge.rs`), so the owner is told `margin` blocks ahead. `None` without a chain view or far from it.
 fn mandate_end(tip_height: u32, not_after_height: u32, margin: u32) -> Option<(&'static str, String)> {
     if tip_height == 0 {
         return None;
@@ -1982,10 +1982,6 @@ mod tests {
         );
     }
 
-    /// Review of #142: an explorer that gives its tip and then fails on the addresses leaves a pass with a tip and
-    /// no spends to judge. That pass is only a WARN, and it must not issue a token: the token would vouch for a tip
-    /// whose spends were never read. The twin with a working explorer reaches the key. The same for an explorer or
-    /// a proxy that sends its error as a JSON object with status 200 (review of #148): not a list, so not a history.
     /// #172: the monitor names a withdrawn build from the record alone, and says nothing about another build.
     #[test]
     fn a_record_of_a_withdrawn_build_is_named_and_another_is_not() {
@@ -2001,6 +1997,10 @@ mod tests {
         assert_eq!(withdrawn_build(&rec("")), None, "a T0 record carries no measurement");
     }
 
+    /// Review of #142: an explorer that gives its tip and then fails on the addresses leaves a pass with a tip and
+    /// no spends to judge. That pass is only a WARN, and it must not issue a token: the token would vouch for a tip
+    /// whose spends were never read. The twin with a working explorer reaches the key. The same for an explorer or
+    /// a proxy that sends its error as a JSON object with status 200 (review of #148): not a list, so not a history.
     #[test]
     fn a_pass_whose_chain_scan_failed_issues_no_witness_token() {
         let run = |name: &str, answer: Option<(&'static str, &'static str)>| {
