@@ -4904,6 +4904,61 @@ mod hardening_tests {
 }
 
 #[cfg(test)]
+mod policy_example_tests {
+    //! Issue #152: the setup tells the owner to start from the example of `docs/POLICY.md` §2, so the tool must
+    //! read that example as it stands. The test takes the JSON out of the page itself.
+    use super::*;
+
+    fn example() -> String {
+        let page = include_str!("../../../docs/POLICY.md");
+        let from = page.find("## 2. Example").expect("§2 of docs/POLICY.md");
+        let rest = page.get(from..).expect("§2");
+        let open = rest.find("```json\n").expect("the example's JSON block");
+        let body = rest.get(open.saturating_add(8)..).expect("the block's body");
+        let close = body.find("```").expect("the block's end");
+        body.get(..close).expect("the block").to_string()
+    }
+
+    #[test]
+    fn the_example_of_policy_md_is_read_by_the_tool() {
+        let mut j: MandateJson =
+            serde_json::from_str(&example()).expect("the example parses as the tool's mandate JSON");
+        assert_eq!(j.version, 2, "the example is a version 2 mandate: no allowance to any address");
+        assert!(j.chain.is_none(), "policy-build writes chain.checkpoint; the example leaves it out");
+        assert!(
+            !j.freshness.required && j.freshness.witness_pub_key.is_none(),
+            "the witness is not part of the product"
+        );
+        // what `policy-build` adds: a checkpoint below the example's end height
+        j.chain = Some(ChainJson {
+            checkpoint: CheckpointJson {
+                hash: "00".repeat(32),
+                height: 335_000,
+                time: 1_795_274_568,
+                bits: "1d14fcee".into(),
+                period_start_time: 1_794_548_169,
+                period_bits: "1d14fcee".into(),
+            },
+        });
+        let m = to_mandate(&j).expect("the example converts: its key, address and paths are valid");
+        assert_eq!(m.validate(), Ok(()), "the enclave's own validation accepts it");
+        assert!(j.validity.not_after_height > 335_000, "the end height lies above a checkpoint of the end of 2026");
+        let labels: Vec<&str> = m.destinations.trusted.iter().map(|t| t.label.as_str()).collect();
+        assert_eq!(labels, ["cold", "exchange-deposit"]);
+        // no address entry is covered by another entry (issue #159): each one is held against every other matcher
+        let secp = bitcoin::secp256k1::Secp256k1::verification_only();
+        for (i, t) in m.destinations.trusted.iter().enumerate() {
+            let Matcher::Address { script_pubkey } = &t.matcher else { continue };
+            let script = bitcoin::ScriptBuf::from_bytes(script_pubkey.clone());
+            for (k, other) in m.destinations.trusted.iter().enumerate() {
+                let covered = signer_core::wallet::matches_trusted(&secp, &other.matcher, &script);
+                assert_eq!(covered, i == k, "`{}` against `{}`", t.label, other.label);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod scan_cost_tests {
     //! C-R11-6: the install-time cost line — the derivation count is Σ branches × gap over the descriptor
     //! entries, the cap is the enclave's `DERIVATION_CAP`, the estimate scales the T2 measurement linearly.
