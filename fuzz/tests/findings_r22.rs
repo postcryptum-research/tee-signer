@@ -131,10 +131,36 @@ fn a_removal_a_rotation_and_a_harmless_swap_all_wait() {
     let mut removed = installed.clone();
     removed.destinations.trusted.remove(1);
     assert_eq!(both_ways(&installed, &removed), (Change::Loosening, Change::Loosening), "vector 4");
+    // the last entry removed, and one added at the end: every position that both lists have still agrees, so only
+    // the comparison of the two lengths says it
+    let mut shorter = installed.clone();
+    shorter.destinations.trusted.pop();
+    assert_eq!(both_ways(&installed, &shorter), (Change::Loosening, Change::Loosening), "the last entry removed");
     let mut rotated = installed.clone();
     rotated.destinations.trusted.rotate_left(1);
     assert_eq!(both_ways(&installed, &rotated), (Change::Loosening, Change::Loosening), "vector 5");
     let mut sorted = installed.clone();
     sorted.destinations.trusted.swap(1, 2); // the descriptor and an address of another wallet: no script in common
     assert_eq!(both_ways(&installed, &sorted), (Change::Loosening, Change::Loosening), "vector 7");
+}
+
+/// Vector 6 and the class property as the co-author restated it: the harness's own check, on the pair that the old
+/// property did not see — the swap with one cap lowered by a satoshi, a tightening in one direction only under the
+/// old rule. Green here; with `compare` looking entries up by label again it fails with the line `R22 (a→b)`
+/// (`fuzz/injected-defects.sh`).
+#[test]
+fn the_harness_states_the_class_on_the_entry_that_decides() {
+    let (w, cold) = (wallet(0x01), wallet(0x02));
+    let mut installed = three(&w, &cold);
+    installed.destinations.trusted.truncate(2);
+    let mut lowered = installed.clone();
+    lowered.destinations.trusted.swap(0, 1);
+    lowered.destinations.trusted[0].max_per_tx -= 1;
+    for (a, b) in [(&installed, &lowered), (&lowered, &installed)] {
+        let (a, b) = (a.encode(), b.encode());
+        let mut data = u16::try_from(a.len()).unwrap().to_le_bytes().to_vec();
+        data.extend_from_slice(&a);
+        data.extend_from_slice(&b);
+        tee_signer_fuzz::targets::mandate_compare(&data);
+    }
 }

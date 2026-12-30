@@ -46,7 +46,7 @@ ran() { grep -q 'test result' <<<"$1"; }
 gate_core() {
   local raw
   raw=$(cd core && cargo test -q --test return_r20 --test voucher_r20 --test payouts_r20 2>&1)
-  with_raw_tail "$raw" "$(grep -E 'test result|panicked|left:|right:' <<<"$raw" | sed 's/^thread.*panicked at //' | sort -u)"
+  with_raw_tail "$raw" "$(grep -E 'test result|panicked|left:|right:|R22 \(' <<<"$raw" | sed 's/^thread.*panicked at //' | sort -u)"
 }
 case_core() { GATE=gate_core case_ "$@"; }
 # REQ-r23: the tests that name each refusal of the four findings of 2026-12-30 (issues #163 to #166). The scripted
@@ -57,7 +57,7 @@ gate_r23() {
          (cd fuzz && cargo test -q --no-default-features --test findings_r22 --test findings_r23 --test findings_r23_freeze --test foreign_state -- --test-threads=1) 2>&1
          (cd enclave/rcore && cargo test -q --features nosgx,test-init --lib the_session_statics_in_sequence) 2>&1
          (cd enclave/rcore && cargo test -q --features nosgx,test-init --test replay finding_issue_16) 2>&1 )
-  with_raw_tail "$raw" "$(grep -E 'test result|panicked|left:|right:' <<<"$raw" | sed 's/^thread.*panicked at //' | sort -u)"
+  with_raw_tail "$raw" "$(grep -E 'test result|panicked|left:|right:|R22 \(' <<<"$raw" | sed 's/^thread.*panicked at //' | sort -u)"
 }
 case_r23() { GATE=gate_r23 case_ "$@"; }
 # SHARD=i/n runs every n-th case starting at the i-th (0-based), counted over ALL cases in file order — for the CI
@@ -357,8 +357,8 @@ case_r23 "R23 D2 (#165): an own input lifts the index bound to its own index aga
 # --- REQ-r22 (issue #159): the order of the trusted entries. Looking entries up by label again makes a swap a
 # tightening: the named tests say so, and so does the replay gate through the class property on the deciding entry
 # (the seeds `overlap-tight-*` of `mandate_compare`). ---
-case_r23 "R22 (#159): compare looks trusted entries up by label again (a swap is a tightening) — the named tests" \
-  core/src/mandate.rs 's/^    for \(o, n\) in ot\.iter\(\)\.zip\(nt\.iter\(\)\) \{$/    for (o, n) in ot.iter().filter_map(|o| nt.iter().find(|n| n.label == o.label).map(|n| (o, n))) {/' 'nt.iter().find(|n| n.label == o.label).map(|n| (o, n))) {'
+case_r23 "R22 (#159): compare looks trusted entries up by label again (a swap is a tightening) — the named tests, and the harness's property on the deciding entry must say it" \
+  core/src/mandate.rs 's/^    for \(o, n\) in ot\.iter\(\)\.zip\(nt\.iter\(\)\) \{$/    for (o, n) in ot.iter().filter_map(|o| nt.iter().find(|n| n.label == o.label).map(|n| (o, n))) {/' 'nt.iter().find(|n| n.label == o.label).map(|n| (o, n))) {' 'R22 (a→b): a Tightening moves the script'
 case_ "R22 (#159): compare looks trusted entries up by label again — the replay gate (the class property on the deciding entry)" \
   core/src/mandate.rs 's/^    for \(o, n\) in ot\.iter\(\)\.zip\(nt\.iter\(\)\) \{$/    for (o, n) in ot.iter().filter_map(|o| nt.iter().find(|n| n.label == o.label).map(|n| (o, n))) {/' 'nt.iter().find(|n| n.label == o.label).map(|n| (o, n))) {'
 case_r23 "R22 (#159): a tightening no longer needs the two lists to be equally long" \
