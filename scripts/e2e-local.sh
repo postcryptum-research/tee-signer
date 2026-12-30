@@ -44,7 +44,16 @@ if "${OCW[@]}" policy-sign --json "$S/mandate3.json" --key "$S/owner.key" < /dev
 grep -q LOOSENING_UNCONFIRMED "$S/refused.txt" || { echo "UNEXPECTED refusal:"; cat "$S/refused.txt"; exit 1; }; echo "  refused: LOOSENING_UNCONFIRMED"
 echo "--- tighten ---"; "$OC" policy-show --json "$S/mandate2.json" | grep -E "DIFF|classification"; "${OCW[@]}" policy-sign --json "$S/mandate2.json" --key "$S/owner.key" | tail -1; st
 echo "--- loosen (pending) then cancel with the RECOVERY key ---"; "${OCW[@]}" policy-sign --json "$S/mandate3.json" --key "$S/owner.key" --confirm-loosening | tail -1; st; "${OCW[@]}" cancel --key "$S/recovery.key"; st
-echo "--- freeze (unauthenticated) / unfreeze (owner) ---"; "$OC" freeze; st; "${OCW[@]}" unfreeze --key "$S/owner.key"; st
+echo "--- freeze (unauthenticated) / unfreeze (owner) ---"; "$OC" freeze; st
+# issue #163: a record that has seen more owner messages than the enclave remembers (as when root presents an older,
+# frozen state) refuses the unfreeze; a copy of the record stands in for it, so the real one is not touched
+python3 -c "
+import json; d=json.load(open('$S/wallet.json')); d['last_seen_nonce']=d.get('last_seen_nonce',0)+5
+json.dump(d,open('$S/wallet-ahead.json','w'))"
+if "$OC" --wallet-record "$S/wallet-ahead.json" unfreeze --key "$S/owner.key" > "$S/refused.txt" 2>&1; then echo "UNEXPECTED: an older state unfrozen"; exit 1; fi
+grep -q "REFUSED to unfreeze over a rollback signature" "$S/refused.txt" || { echo "UNEXPECTED refusal:"; cat "$S/refused.txt"; exit 1; }; echo "  refused: unfreeze over a rollback signature"
+"${OCW[@]}" status 2>/dev/null | python3 -c "import json,sys; assert json.load(sys.stdin)['frozen'] is True, 'the refused unfreeze changed the state'"
+"${OCW[@]}" unfreeze --key "$S/owner.key"; st
 echo "--- REQ-r7: a loosening pending, the signer frozen, then a RESTART = a pause until the owner arms this load ---"
 "${OCW[@]}" policy-sign --json "$S/mandate3.json" --key "$S/owner.key" --confirm-loosening | tail -1; st
 PENDING_BEFORE=$("${OCW[@]}" status 2>/dev/null | python3 -c "import json,sys;print(json.dumps(json.load(sys.stdin)['pending']))")
