@@ -224,15 +224,21 @@ enum Cmd {
     TpmTeardown {
         #[arg(long, default_value = tpm_tss::DEFAULT_TCTI)]
         tcti: String,
-        #[arg(long, value_parser = parse_tpm_handle)]
-        ak_handle: u32,
-        #[arg(long, value_parser = parse_tpm_handle)]
-        nv_index: u32,
+        /// The attestation key to remove. Required, except with `--chain-only`, where it is not accepted.
+        #[arg(long, value_parser = parse_tpm_handle, required_unless_present = "chain_only", conflicts_with = "chain_only")]
+        ak_handle: Option<u32>,
+        /// The counter index to remove. Required, except with `--chain-only`, where it is not accepted.
+        #[arg(long, value_parser = parse_tpm_handle, required_unless_present = "chain_only", conflicts_with = "chain_only")]
+        nv_index: Option<u32>,
         /// REQ-r18: also remove the chain index at this handle. It is removed only if `--setup-file` is a
         /// `tpm-info` taken after init that records its Name. A wallet whose chain index is removed does not open
         /// on this server again (recovery from the seed).
         #[arg(long, value_parser = parse_tpm_handle)]
         chain_index: Option<u32>,
+        /// Issue #75: remove the chain index named by `--chain-index` and nothing else. The attestation key and
+        /// the counter stay: every later wallet on this server is born on them.
+        #[arg(long, requires = "chain_index")]
+        chain_only: bool,
         /// The file `tpm-setup --out` wrote (or a later `tpm-info` of the same objects).
         #[arg(long)]
         setup_file: PathBuf,
@@ -1692,9 +1698,21 @@ async fn main() -> Result<()> {
             return Ok(());
         }
         #[cfg(feature = "tss")]
-        Cmd::TpmTeardown { tcti, ak_handle, nv_index, chain_index, setup_file } => {
-            let spec = tpm_tss::TssSpec { tcti: tcti.clone(), ak: *ak_handle, nv: *nv_index, chain: *chain_index };
-            for line in tpm_tss::teardown(&spec, setup_file)? {
+        Cmd::TpmTeardown { tcti, ak_handle, nv_index, chain_index, chain_only, setup_file } => {
+            // clap holds the two forms apart: `--chain-only` needs `--chain-index` and refuses the other two
+            // handles; without it both are required. Anything else is refused here, nothing touched.
+            let lines = match (*chain_only, *chain_index, *ak_handle, *nv_index) {
+                (true, Some(chain), None, None) => tpm_tss::teardown_chain(tcti, chain, setup_file)?,
+                (false, chain, Some(ak), Some(nv)) => {
+                    tpm_tss::teardown(&tpm_tss::TssSpec { tcti: tcti.clone(), ak, nv, chain }, setup_file)?
+                }
+                _ => {
+                    return Err(anyhow!(
+                        "tpm-teardown: either --ak-handle and --nv-index, or --chain-only with --chain-index"
+                    ))
+                }
+            };
+            for line in lines {
                 println!("{line}");
             }
             return Ok(());

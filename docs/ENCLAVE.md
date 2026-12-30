@@ -247,7 +247,8 @@ for the anchor that would bind a state without one.
 chain index in a new file; the `remote` agent has none (the counter alone). `tpm-setup --chain-index 0x…` only
 checks that the handle is free: the daemon defines the index at `init`, from the key the card names, and refuses
 a handle that is already defined. `tpm-teardown --chain-index 0x…` removes it only by a `tpm-info` record taken
-after `init` (the index's Name). Run against a physical TPM: `scripts/e2e-tss-local.sh` (birth, restart,
+after `init` (the index's Name); with `--chain-only` it removes the chain index alone and leaves the key and the
+counter (issue #75). Run against a physical TPM: `scripts/e2e-tss-local.sh` (birth, restart,
 rollback, the anchor with the chain) and the daemon's two `real_tpm_…` tests — the TPM accepts the enclave's
 authorisation, refuses another wallet's, and of three children of one parent exactly one opens.
 
