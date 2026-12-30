@@ -24,3 +24,33 @@ D (#165 second effect) — CONFIRMED and subtle: judge.rs:283-287 raises the own
 §6 ORDER — CONFIRMED. REQ-r22 + REQ-r23 as one fix round with one new measurement, BEFORE the full #150 audit, is correct sequencing: A is what a no-TPM wallet's approval rests on, so the audit should read the range with these holes closed, not around them. One measurement for the round (same generation's fix cycle), REQ-r21's code after. Host stopgaps (owner-cli unfreeze comparing status vs record, the monitor's range) as ordinary PRs now — good, they cut exposure without touching the enclave measurement. On REQ-r22's vector 7 / the restated harness class property: it reads as the classification forcing-question applied correctly (enumerate the siblings, no second class-moving path) — I'll verify that enumeration firsthand as the REQ-r22 gate, which is the one piece of this round I still owe a separate read on.
 
 Build A/B/C/D. I'll re-read each fix at its ref when it lands. Holding only C1 for the owner's product call, which won't block A/B/D.
+
+---
+
+## Second answer, same day: section 6a of the request (B2, D2, the order) — B2 ACCEPTED, D2 ACCEPTED
+
+Received by the dev's session on 2026-12-30 after the request's commit `55d1ab7`; the auditor's text, word for word.
+
+Verdict for RESP-r23 (verbatim). I verified firsthand at 1cae074.
+
+First, on the miss: Part B as I passed it (e7f14c2) left a cross-load STATE_ROLLBACK open, and the co-author's review caught it. That is a twin I should have enumerated — a guard verified on one load without its cross-load counterpart. The reproduction (0.99 BTC judged and signed under the older mandate) is a real custody rollback, and the fix is owed before Part B ships.
+
+── B2 — ACCEPTED. The nonce mark is the right third mark, and {APPLY_MESSAGE, FREEZE, HEADERS, JUDGE, SIGN} with INSTALL presenting 0 is the right set.
+- The gap is real: FREEZE raises the operation count with no signature and the marks are per-load, so an older state frozen in an unapproved load (marks 0) carries an old unfreeze into the next, owner-approved load. Confirmed in the code, consistent with your run.
+- The fix rests on a sound invariant, verified firsthand: every write to s.nonce in apply_message (core/src/state.rs:717–847) is behind a verified signature — verify(owner_pk) at 721/802/811/823, (owner_pk || recovery_pk) at 792, recovery_pk at 840 — nonce increments by exactly one per accepted message, and an Arm consumes one. So root cannot raise a state's nonce without the owner's or recovery's key; in an owner-approved load the mark is one past every state from before that approval, and an older frozen state's lower nonce is STATE_ROLLBACK. An honest server never meets the mark because every nonce-raising message raises the count too.
+- The set is right: those five are exactly the value-releasing (JUDGE, SIGN) and state-advancing (APPLY_MESSAGE, FREEZE, HEADERS) ops; INSTALL correctly presents 0 as the genesis of a load's state; STATUS/POLICY/REPORT (read-only), INIT (setup) and TPM_*/CHAIN_* (attestation/nonce) correctly do not gate on it.
+- Residuals accepted: (1) an unfreeze the owner signs anew for the older state is the owner's own authority (a fresh verified nonce), caught as an accident by the owner-cli status-vs-record host guard that arrives as a host pull request first — not root forging; (2) two states at one nonce differing only in payments stay bound by seq_seen/ops_seen as today; (3) a TPM-bound wallet is unaffected.
+- IMPL conditions (gate the IMPL-PASS): (a) the nonce check must sit at ALL of {APPLY_MESSAGE, FREEZE, HEADERS, JUDGE, SIGN} with none omitted — and the IMPL-PASS must independently re-enumerate the op/seal table to confirm no value- or state-advancing path is missing it, rather than trust the five-name list (this is the twin I missed; the read must re-derive the set); (b) the injected-defect cases — the sequence check in FREEZE removed, and the nonce half of the mark removed — must turn the suite red, both directions; (c) the "second copy of the enclave beside the running one" case must get a test, not an assumption — it is the same mechanism (its load carries its own mark), so the nonce mark should cover it; show it with a vector.
+
+── D2 — ACCEPTED. The softer rule replaces Part D as passed.
+- Part D as passed over-corrected: it refuses a store's payment to its own recent receive address (spends at 150/300/450/600 keep the bound 0, own 602 is CHANGE_INDEX_BEYOND_GAP, and ownIndexGap ≤ 100 cannot rescue it), taking back round-1 D-5 (RESP-r1:29) with no mandate able to help.
+- new = max(old, min(index+1, entry+gap)) restores D-5 (own inputs teach the bound) while keeping D1's "measured at entry": the min(·, entry+gap) caps a single far input at entry+gap (a coin at 2e9 moves the bound by one gap, not to 2e9), and measuring against the entry bound means many far inputs in one transaction raise it by one gap, not one each. An own output already moves the bound that far in one signing, so root gains nothing new; growth stays ≤ ownIndexGap per signing, and the C-R4a cap (≤100) is intact.
+- The documented limit (a store taking more than ownIndexGap new receive addresses per payout falls behind; a payment to its own far address is refused and change goes to a change address) is acceptable — into POLICY.md and the FAQ with the code, and DESIGN.md:192 corrected to the built rule.
+
+── Order — ACCEPTED as a deferral, not a skip. Name the exception to docs/RELEASES.md:65-66 with part A (#166) as the reason, worded so it cannot be read as exempting this round from audit:
+- Each REQ-r23 part — A, B, C, D and the new B2, D2 — carries its per-part DESIGN-PASS and IMPL-PASS from me before it deploys. That is the interim gate.
+- The #150 full audit still happens; it reads the deployed generation that now includes REQ-r23 — one generation, code that has already run — which is exactly the model RELEASES.md states. The exception moves part A's fix ahead of #150; it does not exempt REQ-r23 from the full audit.
+- Part B must not ship as passed: the round that deploys under this exception must include B2 (the nonce mark) and D2, each IMPL-PASSed. Shipping Part B without B2 would put the STATE_ROLLBACK live.
+- The deploy on the node is testnet operations — fine on whatever configuration works — and the owner keeps the deploy GO. I gate the audit, not the testnet deploy.
+
+Parts A and C are untouched; their DESIGN-PASS stands. When B2 and D2 are written, send the code and I'll do the IMPL-PASS — and per the above I'll re-enumerate the op table myself rather than check only the five named sites.
