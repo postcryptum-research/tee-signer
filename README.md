@@ -189,7 +189,8 @@ key lifecycle, signing flow, the block clock) · [`POLICY.md`](docs/POLICY.md) (
 and the refusal reasons) · [`SPENDING-RULES.md`](docs/SPENDING-RULES.md) (when the enclave signs and who may change
 that, held against the code) · [`CONTINUITY.md`](docs/CONTINUITY.md) (accidents and recovery) ·
 [`audit/PROTOCOL.md`](docs/audit/PROTOCOL.md) (the review every enclave change goes through) ·
-[`RELEASES.md`](docs/RELEASES.md) (what a release is: a full audit's commit plus its fixes).
+[`RELEASES.md`](docs/RELEASES.md) (what a release is: a full audit's commit plus its fixes) ·
+[`PRODUCTION.md`](docs/PRODUCTION.md) (from a finding to a fix, once wallets hold real coins).
 
 ## License
 

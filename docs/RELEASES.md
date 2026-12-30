@@ -29,6 +29,8 @@ agree on, not two.
 - **A tag is never moved.** The workflow does not touch a tag that exists, and tags are never deleted or
   re-pointed: a mistake gets a new version. *Saves:* "the commit a full audit read" silently meaning another commit.
 - **By event, no calendar.** A release follows a closed full audit and nothing else. *Saves:* releases that are noise.
+  One exception, once wallets hold real coins: an urgent fix between two full audits is released as the last release
+  plus that fix alone ([`PRODUCTION.md`](PRODUCTION.md#what-a-fix-needs-before-it-is-released)).
 - **The changelog is gathered at release time** from the merged pull requests, with a short hand-written head for a
   user. No file that every pull request edits. *Saves:* merge conflicts in a shared file.
 

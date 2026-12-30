@@ -13,10 +13,9 @@ A third-party audit comes before any mainnet funds.
 Report it privately through GitHub: the **Report a vulnerability** button on the repository's
 Security tab. Only the maintainers see the report. Please do not open a public issue for it.
 Direct link: <https://github.com/postcryptum-research/tee-signer/security/advisories/new>.
-<!-- owner: the link works only once "Private vulnerability reporting" is enabled in the repository settings
-     (Settings → Code security) — do it when the repository is created. -->
 
-We aim to acknowledge a report within 5 business days.
+We aim to acknowledge a report within 5 business days. How a finding will be answered once wallets hold real
+coins, with a time for each level: [`docs/PRODUCTION.md`](docs/PRODUCTION.md).
 
 Include the commit you looked at, the `MRENCLAVE` if a built enclave is involved, and a reproduction.
 A refusal vector in the [`vectors/`](vectors/) layout — a PSBT or an owner message plus the verdict the
