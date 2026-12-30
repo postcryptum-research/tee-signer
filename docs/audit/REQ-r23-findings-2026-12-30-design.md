@@ -128,6 +128,8 @@ geometry to the height of the change first, then collapse. What had left the old
 or was not sealed in between; what was still inside counts for one full new window. It depends on heights only.
 The stricter alternative (everything remembered comes back) is the present behaviour made reliable.
 
+**C1 is decided (2026-12-30).** The owner's answer, given to the dev in his session and relayed here: no — payments that had already left the old window do not come back. That is the rule the branch has (advance under the old geometry to the change height, then collapse), and the one the auditor recommended.
+
 **Vectors (C).** (1) His test: after 144 → 288 at once and after 144 → 72 through the timelock, a small payment is
 refused one block before a full new window has passed since the change and accepted at it, with any number of
 refused requests in between. (2) The length kept: unchanged behaviour. (3) A pending change activated by the first
