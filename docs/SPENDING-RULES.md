@@ -118,9 +118,9 @@ A *voucher* is a signature on one payment: the enclave, a script, a maximum amou
 
 - at most 4 outputs carry one (`VOUCHER_TOO_MANY`), each well formed (`VOUCHER_PARSE`)
 - the output pays its script, at most the maximum (`VOUCHER_SCRIPT`, `VOUCHER_AMOUNT`)
-- * it names this enclave (`VOUCHER_ENCLAVE`) and is signed by the voucher key if the mandate names one, else by the owner key in force (`VOUCHER_SIG`)
-- * `not_after` is not below the best height or `voucher_floor` (`VOUCHER_EXPIRED`), and at most 2,016 above the best height (`VOUCHER_TOO_FAR`)
-- * its number is not used yet, nor on another output of the same payment (`VOUCHER_USED`), and the list of 256 used numbers has room (`VOUCHER_LIST_FULL`).
+- \* it names this enclave (`VOUCHER_ENCLAVE`) and is signed by the voucher key if the mandate names one, else by the owner key in force (`VOUCHER_SIG`)
+- \* `not_after` is not below the best height or `voucher_floor` (`VOUCHER_EXPIRED`), and at most 2,016 above the best height (`VOUCHER_TOO_FAR`)
+- \* its number is not used yet, nor on another output of the same payment (`VOUCHER_USED`), and the list of 256 used numbers has room (`VOUCHER_LIST_FULL`).
 
 The number is recorded when JUDGE accepts the payment, whatever the amount [Q12]. With a later accepted payment, a number whose `not_after` is below the best height leaves the list, and `voucher_floor` rises to that `not_after` + 1. A voucher on an own or trusted output is ignored and not used up.
 
