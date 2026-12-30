@@ -1144,7 +1144,8 @@ pub fn judge_target(data: &[u8]) {
 /// geometry. `b = ceil(W/12)`, `N = ceil(W/b)`; a charge in bucket `j` counts while the head is `≤ j + N`. The harness's
 /// state has the head at bucket 0 (origin = best) with fill in slot 0 (bucket 0) and in the last slot (bucket −1), so:
 /// both count up to `origin + N·b − 1`; bucket −1 leaves at `origin + N·b`; bucket 0 counts up to `origin + (N+1)·b − 1`
-/// and leaves at `origin + (N+1)·b`. A lengthened window collapses every charge into one bucket of the new length.
+/// and leaves at `origin + (N+1)·b`. A new length (REQ-r23 C) moves what is still inside into one bucket at the height
+/// of the change, where it counts for one full window of the new length.
 fn window_expiry_oracle(s: &signer_core::state::State) {
     let wb = s.mandate.limits.window_blocks;
     if wb == 0 {
@@ -1167,17 +1168,72 @@ fn window_expiry_oracle(s: &signer_core::state::State) {
     assert_eq!(at(o + (n + 1) * b - 1), Some(head_fill), "F8-R15: bucket 0 left before N + 1 buckets (W {wb})");
     assert_eq!(at(o + (n + 1) * b), Some(0), "F8-R15: bucket 0 still counts after N + 1 buckets (W {wb})");
     let _ = prev_fill;
-    // a lengthened window: the new geometry, nothing dropped
-    let w2 = wb.saturating_mul(2).min(signer_core::mandate::bounds::MAX_WINDOW_BLOCKS);
-    if w2 != wb {
-        let mut t = s.clone();
-        t.mandate.limits.window_blocks = w2;
-        t.roll_window();
+    // REQ-r23 C (issue #164), vector C5: a new window length reaches the window the way it does in the enclave — as a
+    // pending mandate that `judge` puts in force (`activate_pending`, then `roll_window`) — not by writing the field,
+    // which met only the fallback in `roll_window`. The change takes force at A = origin + N·b: bucket −1 has just
+    // left the old window and bucket 0 still counts. By the rule (and the owner's answer to C1) what has left does
+    // not come back, and what is left counts for one full window of the new length from A — whenever the first
+    // operation after A happens to look, which is the property #164 broke.
+    if s.chain.frozen {
+        return; // a frozen chain activates nothing
+    }
+    let a = o + n * b;
+    for w2 in [wb.saturating_mul(2).min(signer_core::mandate::bounds::MAX_WINDOW_BLOCKS), (wb / 2).max(1)] {
+        if w2 == wb {
+            continue;
+        }
         let b2 = w2.div_ceil(12).max(1);
-        assert_eq!(
-            (t.window.bucket, t.window.outflow.len() as u32, t.window.outflow_sum()),
-            (b2, w2.div_ceil(b2) + 1, total),
-            "F8-R15: a lengthened window (W {wb} → {w2}) did not collapse into the new geometry"
-        );
+        let n2 = w2.div_ceil(b2);
+        // the first operation after the change looks at `first`; a later one at `h`
+        let seen = |first: u32, h: u32| {
+            let mut t = s.clone();
+            let mut m = t.mandate.clone();
+            m.limits.window_blocks = w2;
+            t.pending =
+                Some(signer_core::state::Pending { mandate: m, sig: [0; 64], nonce: t.nonce, activation_height: a });
+            fixtures::set_best(&mut t, first);
+            t.activate_pending();
+            t.roll_window();
+            assert!(
+                t.pending.is_none() && t.mandate.limits.window_blocks == w2,
+                "F8-R23: a due mandate was not put in force (W {wb} → {w2})"
+            );
+            if h > first {
+                fixtures::set_best(&mut t, h);
+                t.roll_window();
+            }
+            (t.window.bucket, t.window.outflow.len() as u32, t.window.outflow_sum())
+        };
+        if (b2, n2) == (b, n) {
+            // the same buckets: nothing moves, the old schedule goes on
+            for first in [a, a + 1] {
+                for h in [first, o + (n + 1) * b - 1, o + (n + 1) * b] {
+                    assert_eq!(
+                        seen(first, h.max(first)).2,
+                        at(h.max(first)),
+                        "F8-R23: a new length with the same buckets changed the usage (W {wb} → {w2})"
+                    );
+                }
+            }
+            continue;
+        }
+        let last = a + (n2 + 1) * b2 - 1;
+        for first in [a, a + 1, a + n2 * b2, last] {
+            assert_eq!(
+                seen(first, first),
+                (b2, n2 + 1, Some(head_fill)),
+                "F8-R23: at the change (W {wb} → {w2}, first look at {first}) the usage is not what was still inside the old window, in the new geometry"
+            );
+            assert_eq!(
+                seen(first, last).2,
+                Some(head_fill),
+                "F8-R23: the moved usage left before a full new window passed since the change (W {wb} → {w2}, first look at {first})"
+            );
+            assert_eq!(
+                seen(first, last + 1).2,
+                Some(0),
+                "F8-R23: the moved usage still counts a full new window after the change (W {wb} → {w2}, first look at {first})"
+            );
+        }
     }
 }
