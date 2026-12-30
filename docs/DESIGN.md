@@ -189,7 +189,8 @@ relies on, the first two are developer and audit tooling:
    (the fee-rate check uses a **lower-bound** vsize: own P2WPKH exact, foreign inputs at P2TR
    key-path size, shortest DER — a smaller vsize means a higher computed rate, so the estimate can
    only refuse more, never less), sighash, version, script types, payjoin rule. All arithmetic is
-   checked `u64`; overflow refuses. Own inputs and own outputs both raise the sealed index bounds.
+   checked `u64`; overflow refuses. Own outputs raise the sealed index bounds to the index they use; own inputs raise them too, by at most
+   `ownIndexGap` above the bound the state held when the payment came in (REQ-r23 D2).
 5. **Commit.** Update window usage, bump `own_index_bound` if change used a new index, `seq += 1`,
    seal, return the blob to the host (ocall-free: the blob comes back as an `[out]` buffer and the
    host writes it; the enclave keeps the new state in memory as the only state).

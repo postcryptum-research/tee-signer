@@ -197,7 +197,7 @@ caps the fee burn below the outflow budget.
 | `maxFeePerWindow` | optional; sum of fees over the window. Absent = bounded only by `window.maxOutflow` (fee ∈ net outflow, see `destinations`) |
 | `maxFeeRate` | sat/vB against a **lower-bound** vsize computed in-enclave from the input/output types (own P2WPKH exact, foreign inputs at P2TR key-path size, shortest DER signatures). Lower bound is the conservative direction: the computed rate is never below the real one, so the check can only refuse more. Liveness note (auditor): a fair fee on a transaction larger than the estimate can be over-refused; set `maxFeeRate` with that in mind, `maxFeeAbs` is the hard backstop. At most 1 000 000 sat/vB (R17): a larger value is not a valid mandate, so the rate check is never skipped |
 | `maxInputs`, `maxOutputs` | sizes the fixed enclave heap; refuse above |
-| `ownIndexGap` | an own output may use an index up to `own_index_bound + gap` on its branch; using it raises the bound |
+| `ownIndexGap` | an own output may use an index up to `own_index_bound + gap` on its branch; using it raises the bound. Spending an own coin raises the bound as well (the enclave learns of a receive only when the coin is spent), by at most one `gap` per payment, wherever the coin sits. So a store that takes more than `gap` new receive addresses between two payouts falls behind: a payment to its own recent receive address is then refused with `CHANGE_INDEX_BEYOND_GAP` until enough payouts have moved the bound. Change is not affected: it goes to the next change address |
 | `maxReorg` | a verified chain with more work that forks deeper than this freezes the signer until the owner re-pins the checkpoint |
 
 ### `rules`

@@ -135,6 +135,17 @@ no-monotonic-counter limit of Q3 in its sharpest form.
   the replay tests: once a load has sealed a proven op, the superseded blob is a rollback for the rest of the load, even
   at the same seq. `FREEZE` checks both marks like every other op (REQ-r23 B, issue #163): until that fix it checked none and still
   raised the blob's count, so an older blob could be frozen until its count had caught up. Across a restart both marks are 0; that is the boot-arm's job (§4b) and the counter's (§4c).
+- **The owner-message mark — a third volatile mark, on `nonce` (REQ-r23 B2, issue #163).** `FREEZE` needs no
+  signature and adds one to a blob's operation count, in any load. In a load nobody has approved the marks are 0, so
+  an older blob can be frozen there until its count is past the current one's, and the operation mark of the next,
+  approved load does not refuse it. The shell therefore keeps the highest **`nonce`** it has sealed as well, raised
+  and checked together with the operation mark (`check_ops(ops, nonce)`, `raise_ops(ops, nonce)`): `APPLY_MESSAGE`,
+  `FREEZE`, `HEADERS`, `JUDGE` and `SIGN` refuse a blob below it with `STATE_ROLLBACK`, and `INSTALL` presents 0.
+  A state's `nonce` moves only with a verified signature of the owner's key or the recovery key, and an `Arm` uses
+  one up, so a load the owner approved is one past every state from before that approval, whatever was done to
+  those states' counts. An honest server never meets the mark: every message that raises `nonce` raises the count
+  too. Not covered, and the owner's tool's to catch: an `unfreeze` the owner signs anew for an older state
+  (`owner-cli unfreeze` compares the status with the wallet record).
 - **One load serves one wallet, and the marks are the load's, not a wallet's (stated with REQ-r23, the auditor's
   ruling of 2026-12-30).** The two marks are the highest sequence and operation count of whatever this load has
   sealed or opened. If a host puts a second wallet through the same load, a state of the first with a lower count is

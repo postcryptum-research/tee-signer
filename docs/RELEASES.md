@@ -68,6 +68,12 @@ every change and goes on between full audits regardless. A **full audit** reads 
   produces belongs to the generation that was audited: deploying a release does not start a full audit; the next
   design round that changes `core/` or `enclave/` does, or the six weeks. *Saves:* the pile — an audit never
   reads more than one generation, and it reads code that has already run.
+  **One exception, named (2026-12-30, accepted by the auditor in `audit/RESP-r23-findings-2026-12-30-design.md`):**
+  the fix round of REQ-r22 and REQ-r23 changes `core/` and `enclave/` before the full audit of the generation
+  deployed on 2026-12-27 (issue #150). The reason is part A of REQ-r23 (issue #166): the owner's approval of a
+  restart on a wallet without a TPM. It is a deferral and not a skip. Every part of the round has the auditor's pass
+  on its design and on its code before it is deployed, the round's build is deployed, and the full audit then
+  reads that generation, this round included.
 - **While it runs:** `main` goes on, but the product code is not touched until the report is in. Documents, tests,
   fuzzing and tools outside those paths continue. The bound is three days: if the report is not in by then, the
   paths open again and the audit re-reads what moved. *Saves:* re-reading pull requests at their heads.
