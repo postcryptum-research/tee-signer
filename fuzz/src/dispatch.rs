@@ -665,7 +665,7 @@ impl H {
                 self.shell.last_fresh = true;
                 self.shell.anchored_seen = true;
                 // R13 rule 1: the fresh proof arms THIS blob (its count, its anchor)
-                self.shell.armed_at = Some((s.ops, anchor.identity_digest()));
+                self.shell.armed_at = Some((s.ops, Self::anchor_id(&s)));
             }
             Err(r) => {
                 self.shell.last_fresh = false;
@@ -675,9 +675,29 @@ impl H {
         Ok((env, s))
     }
 
-    /// R13 rule 1: the anchor identity a blob is armed under (zeros for an unanchored one).
+    /// R13 rule 1, REQ-r23 A (issue #166): the identity an approval is granted for — the wallet (its enclave id) and
+    /// its TPM (zeros without one), under the enclave's tag. Written out here from the rule, not taken from `rcore`.
+    fn arm_identity(enclave_id: &[u8; 32], tpm: Option<&TpmAnchor>) -> [u8; 32] {
+        let mut b = b"tee-signer/arm-id/v1".to_vec();
+        b.extend_from_slice(enclave_id);
+        b.extend_from_slice(&tpm.map(|t| t.identity_digest()).unwrap_or([0; 32]));
+        signer_core::sha256(&b)
+    }
+
+    /// The arm identity of an installed state.
     fn anchor_id(s: &State) -> [u8; 32] {
-        s.tpm.as_ref().map(|t| t.identity_digest()).unwrap_or([0; 32])
+        Self::arm_identity(&s.enclave_id, s.tpm.as_ref())
+    }
+
+    /// The arm identity of an envelope: its state's, or for a keys-only blob the one `INSTALL` will give it.
+    fn env_arm_id(&self, env: &Env) -> Option<[u8; 32]> {
+        match env.state.as_ref() {
+            Some(s) => Some(Self::anchor_id(s)),
+            None => {
+                let idpk = identity_pk(&self.secp, &env.identity_sk)?;
+                Some(Self::arm_identity(&signer_core::sha256(&idpk), env.genesis.as_ref()))
+            }
+        }
     }
 
     /// R13 rule 1: is this blob covered by the arm this load holds?
@@ -851,7 +871,7 @@ impl H {
                 pending: None,
                 pending_owner: None,
                 clock_label: clock_label(net).to_string(),
-                boot_armed: self.armed_for(0, &env.genesis.as_ref().map(|g| g.identity_digest()).unwrap_or([0; 32])),
+                boot_armed: self.env_arm_id(&env).is_some_and(|id| self.armed_for(0, &id)),
                 boot_challenge: challenge,
                 auto_arm: false,
                 tpm_bound: env.genesis.is_some(),
@@ -982,6 +1002,10 @@ impl H {
             Ok(x) => x,
             Err(c) => return refused(r, &c, "FREEZE"),
         };
+        // REQ-r23 B (issue #163): the emergency stop checks both marks like every other operation
+        if let Err(c) = self.check_seq(&s) {
+            return refused(r, &c, "FREEZE");
+        }
         s.freeze();
         env.state = Some(s);
         let sealed = seal_env(&env, true);
@@ -1259,7 +1283,10 @@ impl H {
                 if let Err(e) = self.verify_deposited(dep, &g.ak_pk, &g.nv_name, Some(want)) {
                     return refused(r, &one(e), "INSTALL");
                 }
-                self.shell.armed_at = Some((0, g.identity_digest()));
+                let Some(id) = self.env_arm_id(&env) else {
+                    return refused(r, &["KEY_DERIVATION".to_string()], "INSTALL");
+                };
+                self.shell.armed_at = Some((0, id));
             }
             None => {
                 if self.shell.anchored_seen {
@@ -1417,7 +1444,7 @@ impl H {
         }
         // an init is an attended owner operation: the process it runs in is armed — for the keys-only blob and
         // what follows it (R13 rule 1)
-        self.shell.armed_at = Some((0, genesis.as_ref().map(|g| g.identity_digest()).unwrap_or([0; 32])));
+        self.shell.armed_at = Some((0, self.env_arm_id(&env).expect("the identity key was read above")));
         self.adopt(ir.sealed);
     }
 
