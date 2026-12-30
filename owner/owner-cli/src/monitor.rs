@@ -19,7 +19,8 @@
 //! only an owner who looks. A status that cannot be read or verified is a WARN, and an ALARM (`STATUS_SILENT`)
 //! after `stall_after` passes in a row: a change cannot be seen while the status is silent. The end of the
 //! mandate is a WARN before it comes (`MANDATE_ENDING`) and after (`MANDATE_EXPIRED`). Issue #141: a pass whose
-//! verdict is ALARM issues no witness token (`WITNESS_WITHHELD`).
+//! verdict is ALARM issues no witness token (`WITNESS_WITHHELD`). Issue #172: a build the project has withdrawn
+//! for this kind of wallet is a WARN at every pass (`WITHDRAWN_BUILD`).
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::path::PathBuf;
@@ -150,6 +151,13 @@ fn class_notes(receipts: &[Verified], new: &std::collections::HashSet<String>) -
 
 /// The end of the mandate against the chain tip: after `notAfterHeight` the enclave refuses every signing
 /// (`core/src/judge.rs`), so the owner is told `margin` blocks ahead. `None` without a chain view or far from it.
+/// #172: the record's measurement and kind against the tool's list of withdrawn builds.
+fn withdrawn_build(w: &WalletRecord) -> Option<String> {
+    let has_chain = w.genesis.as_ref().is_some_and(|g| g.chain.is_some());
+    crate::withdrawn::lookup(&w.mrenclave, has_chain)
+        .map(|e| format!("{} — move the wallet to a build that is not withdrawn", e.sentence()))
+}
+
 fn mandate_end(tip_height: u32, not_after_height: u32, margin: u32) -> Option<(&'static str, String)> {
     if tip_height == 0 {
         return None;
@@ -1254,6 +1262,13 @@ pub fn pass(sd: &Signerd, cfg: &Cfg) -> Result<i32> {
         notes.push(note);
     }
 
+    // 5b. #172: a build the project has withdrawn is named at every pass
+    if let Some(note) = withdrawn_build(&w) {
+        warn = true;
+        codes.push("WITHDRAWN_BUILD".into());
+        notes.push(note);
+    }
+
     // 6. freshness witness, from the monitor's own view (D-R4-5)
     if m.freshness.required {
         match &cfg.witness_key {
@@ -1971,6 +1986,21 @@ mod tests {
     /// no spends to judge. That pass is only a WARN, and it must not issue a token: the token would vouch for a tip
     /// whose spends were never read. The twin with a working explorer reaches the key. The same for an explorer or
     /// a proxy that sends its error as a JSON object with status 200 (review of #148): not a list, so not a history.
+    /// #172: the monitor names a withdrawn build from the record alone, and says nothing about another build.
+    #[test]
+    fn a_record_of_a_withdrawn_build_is_named_and_another_is_not() {
+        let rec = |mr: &str| -> WalletRecord {
+            let mut j = wallet_json(&throwaway_xpub(), &"02".repeat(33), &"00".repeat(32));
+            j["mrenclave"] = serde_json::json!(mr);
+            serde_json::from_value(j).unwrap()
+        };
+        let note = withdrawn_build(&rec("4f3722033b6dc934bfa966e5ebd3cf62be6bae3c212f9ed698f1bc3ef26e6aef")).unwrap();
+        assert!(note.contains("was withdrawn on 2026-12-30 for every wallet") && note.contains("#63"), "{note}");
+        assert!(note.contains("list of withdrawn builds is of "), "{note}");
+        assert_eq!(withdrawn_build(&rec("c5329419be872709e64a37f71b12134eec3170265b08fc5946733838f003dfe2")), None);
+        assert_eq!(withdrawn_build(&rec("")), None, "a T0 record carries no measurement");
+    }
+
     #[test]
     fn a_pass_whose_chain_scan_failed_issues_no_witness_token() {
         let run = |name: &str, answer: Option<(&'static str, &'static str)>| {
