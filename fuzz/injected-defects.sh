@@ -49,6 +49,16 @@ gate_core() {
   with_raw_tail "$raw" "$(grep -E 'test result|panicked|left:|right:' <<<"$raw" | sed 's/^thread.*panicked at //' | sort -u)"
 }
 case_core() { GATE=gate_core case_ "$@"; }
+# REQ-r23: the tests that name each refusal of the four findings of 2026-12-30 (issues #163 to #166). The scripted
+# model follows the shell's rules, so a guard removed from both would pass the replay; these tests do not follow.
+gate_r23() {
+  local raw
+  raw=$( (cd core && cargo test -q --test window_r15) 2>&1
+         (cd fuzz && cargo test -q --no-default-features --test findings_r23 --test findings_r23_freeze) 2>&1
+         (cd enclave/rcore && cargo test -q --features nosgx,test-init --test replay finding_issue_16) 2>&1 )
+  with_raw_tail "$raw" "$(grep -E 'test result|panicked|left:|right:' <<<"$raw" | sed 's/^thread.*panicked at //' | sort -u)"
+}
+case_r23() { GATE=gate_r23 case_ "$@"; }
 # SHARD=i/n runs every n-th case starting at the i-th (0-based), counted over ALL cases in file order — for the CI
 # workflow, which runs the shards side by side; every case is in exactly one shard whatever its name.
 idx=0; ran_cases=0
@@ -63,7 +73,7 @@ case_() { # <name> <file> <sed-expr> <text that must be present after the edit>
   if ! grep -qF -- "$must" "$file"; then echo "   the edit did not apply (expected: $must)"; git checkout -- core/ enclave/rcore/src/; [ "$rc" = 1 ] || rc=3; return; fi
   git --no-pager diff --stat core/ enclave/rcore/src/ | tail -1 | sed 's/^/   /'
   if [ -n "${DRY:-}" ]; then git checkout -- core/ enclave/rcore/src/; return; fi
-  local by="the replay gate"; [ -z "${GATE:-}" ] || by="the tests of the core"
+  local by="the replay gate"; [ -z "${GATE:-}" ] || by="the named tests (${GATE#gate_})"
   out=$(${GATE:-gate})
   if ran "$out"; then head -6 <<<"$out" | sed 's/^/   /'; else sed 's/^/   /' <<<"$out"; fi
   if ! ran "$out"; then echo "   → the gate did not run after the edit (it does not build?) — a broken case"; [ "$rc" = 1 ] || rc=3
@@ -79,6 +89,9 @@ if [ -z "${SKIP_BASELINE:-}" ]; then
   echo "== baseline: the core's own tests of the version 2 classes on the untouched tree"
   base=$(gate_core); if ran "$base"; then head -6 <<<"$base" | sed 's/^/   /'; else sed 's/^/   /' <<<"$base"; fi
   if red "$base" || ! grep -q 'test result: ok' <<<"$base"; then echo "   the core's tests are not green before any edit; no verdict would mean anything"; exit 4; fi
+  echo "== baseline: the tests of REQ-r23 on the untouched tree"
+  base=$(gate_r23); if ran "$base"; then head -6 <<<"$base" | sed 's/^/   /'; else sed 's/^/   /' <<<"$base"; fi
+  if red "$base" || ! grep -q 'test result: ok' <<<"$base"; then echo "   the tests of REQ-r23 are not green before any edit; no verdict would mean anything"; exit 4; fi
 fi
 
 case_ "C-R10-2: Mandate::decode without finish() (trailing bytes accepted)" \
@@ -182,11 +195,11 @@ case_ "R12 C-R12-4: the status attestation signs the wrong bytes (the digest dom
 case_ "R13 rule 2 (F-2026-12-02-02 (d), L-01): the operation mark no longer refuses an older blob" \
   enclave/rcore/src/session.rs 's/ops >= HWM_OPS\.load\(Ordering::Acquire\)/ops.saturating_add(1) > 0/' 'ops.saturating_add(1) > 0'
 case_ "R13 rule 2: the operation mark no longer rises at the seal (a FREEZE or a tightening leaves the mark behind)" \
-  enclave/rcore/src/ops.rs 's/^(\s+)session::raise_ops\(s\.ops\);$/\1let _ = s.ops;/' 'let _ = s.ops;'
+  enclave/rcore/src/ops.rs 's/^(\s+)session::raise_ops\(s\.ops, s\.nonce\);$/\1let _ = s.ops;/' 'let _ = s.ops;'
 case_ "R13 rule 3 (F-2026-12-02-02 (a)): INSTALL no longer refused in a load that worked on an anchored lineage" \
   enclave/rcore/src/ops.rs 's/^            if session::anchored_seen\(\) \{$/            if session::anchored_seen() \&\& false {/' 'if session::anchored_seen() && false {'
 case_ "R13 rule 3, the second kill: INSTALL's count-zero check against the mark dropped" \
-  enclave/rcore/src/ops.rs 's/if !session::check_ops\(0\) \{/if !session::check_ops(0) \&\& false {/' 'if !session::check_ops(0) && false {'
+  enclave/rcore/src/ops.rs 's/if !session::check_ops\(0, 0\) \{/if !session::check_ops(0, 0) \&\& false {/' 'if !session::check_ops(0, 0) && false {'
 case_ "R13 rule 4 (F-2026-12-02-02 (b)): a tpm-less blob opens for free in a load that verified an anchored lineage" \
   enclave/rcore/src/ops.rs 's/^        if session::anchored_seen\(\) \{$/        if false \&\& session::anchored_seen() {/' 'if false && session::anchored_seen() {'
 case_ "R13 F-2026-12-02-04: the status attestation signs a subset again (the frozen flag left out of the body)" \
@@ -305,6 +318,21 @@ case_core "R20 return: the window cap dropped" \
   core/src/judge.rs 's/if ret_present \&\& !matches!\(ret_caps, Some\(c\) if c\.max_per_window > 0 \&\& w_ret <= c\.max_per_window\) \{/if false {/' 'if false {'
 
 echo "== core/ and enclave/rcore/src/ restored: $([ -z "$(git status --porcelain core/ enclave/rcore/src/)" ] && echo clean || echo 'DIRTY — check git status')"
+# --- REQ-r23 (the four findings of 2026-12-30, issues #163 to #166; RESP-r23 condition (b) for B and B2) ---
+case_r23 "R23 A (#166): the restart approval no longer names the wallet (the identity is the TPM's alone)" \
+  enclave/rcore/src/ops.rs 's/^    id\.copy_from_slice\(enclave_id\);$/    let _ = (id, enclave_id);/' '    let _ = (id, enclave_id);'
+case_ "R23 B (#163): FREEZE no longer checks the sequence mark" \
+  enclave/rcore/src/ops.rs '/^fn freeze/,/^fn headers/ s/if !session::check_seq\(s\.seq\) \{/if false \&\& !session::check_seq(s.seq) {/' 'if false && !session::check_seq(s.seq) {'
+case_r23 "R23 B (#163): FREEZE no longer checks the operation mark (an older state is frozen in the same load)" \
+  enclave/rcore/src/ops.rs '/^fn freeze/,/^fn headers/ s/if !session::check_ops\(s\.ops, s\.nonce\) \{/if false \&\& !session::check_ops(s.ops, s.nonce) {/' 'if false && !session::check_ops(s.ops, s.nonce) {'
+case_r23 "R23 B2 (#163): the owner-message half of the mark no longer refuses (a state frozen in another load comes back)" \
+  enclave/rcore/src/session.rs 's/ \&\& nonce >= HWM_NONCE\.load\(Ordering::Acquire\)/ \&\& nonce.saturating_add(1) > 0/' 'nonce.saturating_add(1) > 0'
+case_r23 "R23 B2 (#163): the owner-message mark no longer rises at the seal" \
+  enclave/rcore/src/ops.rs 's/^(\s+)session::raise_ops\(s\.ops, s\.nonce\);$/\1session::raise_ops(s.ops, 0);/' 'session::raise_ops(s.ops, 0);'
+case_r23 "R23 C (#164): a tightening no longer moves the window to its new length (it collapses at every request again)" \
+  core/src/state.rs 's/^(\s+)s\.rebucket\(best\); \/\/ REQ-r23 C.*$/\1let _ = best;/' 'let _ = best;'
+case_r23 "R23 D2 (#165): an own input lifts the index bound to its own index again" \
+  core/src/judge.rs 's/path\.index\.saturating_add\(1\)\.min\(held\.saturating_add\(m\.limits\.own_index_gap\)\);/path.index.saturating_add(1).min(held.saturating_add(u32::MAX));/' 'min(held.saturating_add(u32::MAX));'
 echo "== $ran_cases of $idx cases run${SHARD:+ (shard $SHARD)}${ONLY:+ (ONLY=$ONLY)}"
 [ "$ran_cases" -gt 0 ] || { echo "== no case ran: nothing was proven"; exit 5; }
 if [ -n "${DRY:-}" ]; then [ "$rc" = 0 ] && echo "== dry run: every edit applies; no gate was run, so no defect was judged" || echo "== dry run: rc=$rc (an edit did not apply)"; exit $rc; fi
