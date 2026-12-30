@@ -80,7 +80,9 @@ This file is read by `owner-cli` as it stands (a test of the tool reads it out o
 - **`validity.notAfterHeight` must lie above the checkpoint**, or the mandate is refused. 390000 is about a year
   ahead of signet's height at the end of 2026; set it from the height you see.
 - **One entry for every address.** The first trusted entry that covers an address decides its caps. Do not list an
-  address by itself when one of your descriptors already covers it, and do not list it twice.
+  address by itself when one of your descriptors already covers it, and do not list it twice. `owner-cli policy-sign`
+  and `policy-show` print a line starting `!! TWO TRUSTED ENTRIES COVER THE SAME ADDRESS` when a mandate does; the
+  signer accepts such a mandate all the same. The order of the list is part of the policy.
 - `freshness.required` is `false`: the witness is a developer option and not part of the product.
 
 ## 3. Fields
@@ -285,7 +287,7 @@ to be provably in the restrictive direction.
 
 | Field | tightening direction |
 |---|---|
-| `destinations.trusted` | an entry's `maxPerTx` / `maxPerWindow` lowered; **the set of entries unchanged: none added, none removed, every label with the identical address/descriptor** (R17: a removal or a narrower descriptor moves addresses into `unlisted`, under other caps and with their usage counted from zero, so it waits the timelock; to stop a destination at once, lower its two caps) |
+| `destinations.trusted` | an entry's `maxPerTx` / `maxPerWindow` lowered; **the set of entries unchanged and in the same order: none added, none removed, none moved, every label with the identical address/descriptor at the same position** (REQ-r22, issue #159: the first entry that covers an address decides its caps, so a change of order alone waits the timelock, whether or not two entries share an address; in the source, not in `v0.1.0` nor in the build of 2026-12-27, where a change of order alone applies at once. R17: a removal or a narrower descriptor moves addresses into `unlisted`, under other caps and with their usage counted from zero, so it waits the timelock; to stop a destination at once, lower its two caps) |
 | `destinations.unlisted.*` | lowered |
 | `version` | unchanged. A move between version 1 and version 2, in either direction, changes which classes exist and waits the timelock |
 | `destinations.return.*`, `destinations.voucher.maxPerWindow` (version 2) | lowered (to zero: the class is off at once; `owner-cli` writes zero for an object left out of the file) |

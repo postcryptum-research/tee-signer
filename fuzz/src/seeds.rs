@@ -177,6 +177,27 @@ fn build() -> Honest {
         }
         mandates.push(("v2-voucher-key-cap-zero", m));
     }
+    {
+        // REQ-r22 (issue #159), vector 6: two entries that cover one script, in both orders, and the swap with one
+        // cap lowered by a satoshi (a tightening in one direction only before the fix, which C-R10-5 did not see)
+        let mut first = mandate.clone();
+        first.destinations.trusted.insert(
+            0,
+            TrustedDest {
+                label: "tight".into(),
+                matcher: Matcher::Address { script_pubkey: cold.spk(0, 0).to_bytes() },
+                max_per_tx: 100_000,
+                max_per_window: 100_000,
+            },
+        );
+        let mut second = first.clone();
+        second.destinations.trusted.swap(0, 1);
+        let mut lowered = second.clone();
+        lowered.destinations.trusted[0].max_per_tx -= 1;
+        mandates.push(("overlap-tight-first", first));
+        mandates.push(("overlap-tight-second", second));
+        mandates.push(("overlap-tight-second-lowered", lowered));
+    }
     // the honest set is valid by construction — the oracles calibrated on it assume so (C-R10-5 over valid mandates)
     for (name, m) in &mandates {
         assert!(m.validate().is_ok(), "honest mandate variant {name} is invalid: {:?}", m.validate());

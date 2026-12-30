@@ -695,21 +695,21 @@ pub fn compare(installed: &Mandate, new: &Mandate) -> Result<Change, Immutable> 
     clear(installed.version == new.version);
     // trusted: the set of trusted classes may not change in a tightening (REQ-r17 §1, H-1 of the re-audit of
     // 2026-12-06). Every new entry exists in installed and every installed entry exists in new, under the same label
-    // with an IDENTICAL matcher; only the caps may move, down. An entry removed, or a descriptor narrowed, takes
+    // with an IDENTICAL matcher, at the same position; only the caps may move, down. An entry removed, or a descriptor narrowed, takes
     // addresses out of their class into `unlisted` — other caps, and usage counted from zero — so it is a loosening
     // like an addition: no script changes its class at once.
-    for n in &new.destinations.trusted {
-        match installed.destinations.trusted.iter().find(|o| o.label == n.label) {
-            None => clear(false),
-            Some(o) => {
-                clear(o.matcher == n.matcher);
-                clear(n.max_per_tx <= o.max_per_tx);
-                clear(n.max_per_window <= o.max_per_window);
-            }
-        }
-    }
-    for o in &installed.destinations.trusted {
-        clear(new.destinations.trusted.iter().any(|n| n.label == o.label));
+    // REQ-r22 (issue #159, found by the co-author): and in the same ORDER. The first entry that covers a script
+    // decides its class, its caps and its counter (`wallet::match_trusted_outputs`), and `validate` does not refuse
+    // two entries that cover one script. So the lists are walked by position: the same number of entries, and at
+    // every position the same label, the identical matcher, caps not raised. Any reordering waits the timelock,
+    // whether or not two entries overlap — telling that apart would need the derivation here.
+    let (ot, nt) = (&installed.destinations.trusted, &new.destinations.trusted);
+    clear(ot.len() == nt.len());
+    for (o, n) in ot.iter().zip(nt.iter()) {
+        clear(o.label == n.label);
+        clear(o.matcher == n.matcher);
+        clear(n.max_per_tx <= o.max_per_tx);
+        clear(n.max_per_window <= o.max_per_window);
     }
     let (ou, nu) = (installed.destinations.unlisted, new.destinations.unlisted);
     clear(nu.max_per_tx <= ou.max_per_tx);

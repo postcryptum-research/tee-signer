@@ -54,7 +54,7 @@ case_core() { GATE=gate_core case_ "$@"; }
 gate_r23() {
   local raw
   raw=$( (cd core && cargo test -q --test window_r15) 2>&1
-         (cd fuzz && cargo test -q --no-default-features --test findings_r23 --test findings_r23_freeze --test foreign_state -- --test-threads=1) 2>&1
+         (cd fuzz && cargo test -q --no-default-features --test findings_r22 --test findings_r23 --test findings_r23_freeze --test foreign_state -- --test-threads=1) 2>&1
          (cd enclave/rcore && cargo test -q --features nosgx,test-init --lib the_session_statics_in_sequence) 2>&1
          (cd enclave/rcore && cargo test -q --features nosgx,test-init --test replay finding_issue_16) 2>&1 )
   with_raw_tail "$raw" "$(grep -E 'test result|panicked|left:|right:' <<<"$raw" | sed 's/^thread.*panicked at //' | sort -u)"
@@ -347,6 +347,15 @@ case_r23 "R23 C (#164): a tightening no longer moves the window to its new lengt
   core/src/state.rs 's/^(\s+)s\.rebucket\(best\); \/\/ REQ-r23 C.*$/\1let _ = best;/' 'let _ = best;'
 case_r23 "R23 D2 (#165): an own input lifts the index bound to its own index again" \
   core/src/judge.rs 's/path\.index\.saturating_add\(1\)\.min\(held\.saturating_add\(m\.limits\.own_index_gap\)\);/path.index.saturating_add(1).min(held.saturating_add(u32::MAX));/' 'min(held.saturating_add(u32::MAX));'
+# --- REQ-r22 (issue #159): the order of the trusted entries. Looking entries up by label again makes a swap a
+# tightening: the named tests say so, and so does the replay gate through the class property on the deciding entry
+# (the seeds `overlap-tight-*` of `mandate_compare`). ---
+case_r23 "R22 (#159): compare looks trusted entries up by label again (a swap is a tightening) — the named tests" \
+  core/src/mandate.rs 's/^    for \(o, n\) in ot\.iter\(\)\.zip\(nt\.iter\(\)\) \{$/    for (o, n) in ot.iter().filter_map(|o| nt.iter().find(|n| n.label == o.label).map(|n| (o, n))) {/' 'nt.iter().find(|n| n.label == o.label).map(|n| (o, n))) {'
+case_ "R22 (#159): compare looks trusted entries up by label again — the replay gate (the class property on the deciding entry)" \
+  core/src/mandate.rs 's/^    for \(o, n\) in ot\.iter\(\)\.zip\(nt\.iter\(\)\) \{$/    for (o, n) in ot.iter().filter_map(|o| nt.iter().find(|n| n.label == o.label).map(|n| (o, n))) {/' 'nt.iter().find(|n| n.label == o.label).map(|n| (o, n))) {'
+case_r23 "R22 (#159): a tightening no longer needs the two lists to be equally long" \
+  core/src/mandate.rs 's/^    clear\(ot\.len\(\) == nt\.len\(\)\);$/    let _ = (ot.len(), nt.len());/' 'let _ = (ot.len(), nt.len());'
 echo "== $ran_cases of $idx cases run${SHARD:+ (shard $SHARD)}${ONLY:+ (ONLY=$ONLY)}"
 [ "$ran_cases" -gt 0 ] || { echo "== no case ran: nothing was proven"; exit 5; }
 if [ -n "${DRY:-}" ]; then [ "$rc" = 0 ] && echo "== dry run: every edit applies; no gate was run, so no defect was judged" || echo "== dry run: rc=$rc (an edit did not apply)"; exit $rc; fi

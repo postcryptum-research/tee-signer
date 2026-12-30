@@ -13,7 +13,9 @@ use arbitrary::Unstructured;
 use bitcoin::secp256k1::Secp256k1;
 
 use signer_core::encoding::Dec;
-use signer_core::mandate::{compare, Change, Immutable, Mandate, Matcher, OpReturnRule, PayjoinRule, SighashRule};
+use signer_core::mandate::{
+    compare, Change, Immutable, Mandate, Matcher, OpReturnRule, PayjoinRule, SighashRule, TrustedDest,
+};
 use signer_core::proto::{
     limits, HeadersResponse, IdentityCard, InitRequest, InitResponse, JudgeResponse, PolicyResponse, ReportResponse,
     Response, SealedResponse, SealedWith, SignResponse, StatusResponse, TestInitRequest, TpmProof,
@@ -105,10 +107,25 @@ pub fn mandate_decode(data: &[u8]) {
     }
 }
 
+/// The P2WPKH script a `wpkh(KEY/branch/*)` entry covers at `index` — derived here with the `bitcoin` crate, not by
+/// the core's matcher, so that the probes of the class property are the harness's own.
+fn descriptor_script(xpub: &[u8; 78], branch: u32, index: u32) -> Option<bitcoin::ScriptBuf> {
+    use bitcoin::bip32::{ChildNumber, Xpub};
+    let path = [ChildNumber::from_normal_idx(branch).ok()?, ChildNumber::from_normal_idx(index).ok()?];
+    let k = Xpub::decode(xpub).ok()?.derive_pub(probe_secp(), &path).ok()?;
+    Some(bitcoin::ScriptBuf::new_p2wpkh(&k.to_pub().wpubkey_hash()))
+}
+
+fn probe_secp() -> &'static bitcoin::secp256k1::Secp256k1<bitcoin::secp256k1::VerifyOnly> {
+    static S: std::sync::OnceLock<bitcoin::secp256k1::Secp256k1<bitcoin::secp256k1::VerifyOnly>> =
+        std::sync::OnceLock::new();
+    S.get_or_init(bitcoin::secp256k1::Secp256k1::verification_only)
+}
+
 /// One field of a mandate moved by the fuzzer's choice (`arbitrary` drives which and how).
 pub fn mutate_mandate(a: &Mandate, u: &mut Unstructured) -> Option<Mandate> {
     let mut b = a.clone();
-    match u.int_in_range(0u8..=31).ok()? {
+    match u.int_in_range(0u8..=33).ok()? {
         0 => b.limits.max_per_tx = u.arbitrary().ok()?,
         1 => b.limits.window_blocks = u.arbitrary().ok()?,
         2 => b.limits.window_max_outflow = u.arbitrary().ok()?,
@@ -136,6 +153,37 @@ pub fn mutate_mandate(a: &Mandate, u: &mut Unstructured) -> Option<Mandate> {
         }
         16 => {
             b.destinations.trusted.pop();
+        }
+        // REQ-r22 (issue #159): two entries change places — alone, or with the next step lowering a cap
+        32 => {
+            let n = b.destinations.trusted.len();
+            if n < 2 {
+                return None;
+            }
+            let i = u.int_in_range(0..=n - 1).ok()?;
+            let j = u.int_in_range(0..=n - 1).ok()?;
+            b.destinations.trusted.swap(i, j);
+        }
+        // an address entry for a script the first descriptor covers, in front of it or behind it
+        33 => {
+            let Matcher::Descriptor { xpub, branches, gap } = &b.destinations.trusted.first()?.matcher else {
+                return None;
+            };
+            if *gap == 0 {
+                return None;
+            }
+            let script = descriptor_script(xpub, *branches.first()?, 0)?;
+            let t = TrustedDest {
+                label: u.arbitrary::<String>().ok()?,
+                matcher: Matcher::Address { script_pubkey: script.to_bytes() },
+                max_per_tx: u.arbitrary().ok()?,
+                max_per_window: u.arbitrary().ok()?,
+            };
+            if u.arbitrary().ok()? {
+                b.destinations.trusted.insert(0, t);
+            } else {
+                b.destinations.trusted.push(t);
+            }
         }
         17 => {
             let mut t = b.destinations.trusted.first()?.clone();
@@ -306,6 +354,43 @@ fn check_compare_pair(a: &Mandate, b: &Mandate) {
                 o.label,
                 mandate_diff(x, y)
             );
+        }
+        // REQ-r22 (issue #159; the co-author's restatement in his review of the request): the property on the entry
+        // that DECIDES. The loop above looks an entry up by its label, as `compare` once did, so a swap of two
+        // entries that cover one script passed it. Here: for every script either list names — each address entry's
+        // script and the first address of each descriptor branch — the first entry that covers it has the same
+        // label in both lists, or none in both. Asked of the core's own matcher, with a small derivation bound; a
+        // list too expensive for the bound is not probed.
+        let probes: Vec<bitcoin::ScriptBuf> = x
+            .destinations
+            .trusted
+            .iter()
+            .chain(&y.destinations.trusted)
+            .flat_map(|t| match &t.matcher {
+                Matcher::Address { script_pubkey } => vec![bitcoin::ScriptBuf::from_bytes(script_pubkey.clone())],
+                Matcher::Descriptor { xpub, branches, gap } if *gap > 0 => {
+                    branches.iter().filter_map(|b| descriptor_script(xpub, *b, 0)).collect()
+                }
+                Matcher::Descriptor { .. } => vec![],
+            })
+            .collect();
+        let refs: Vec<&bitcoin::Script> = probes.iter().map(|s| s.as_script()).collect();
+        let first = |m: &Mandate| {
+            signer_core::wallet::match_trusted_outputs(probe_secp(), &m.destinations.trusted, &refs, 4_096)
+                .ok()
+                .map(|f| f.dest)
+        };
+        if let (Some(fx), Some(fy)) = (first(x), first(y)) {
+            let (tx, ty) = (&x.destinations.trusted, &y.destinations.trusted);
+            for ((ix, iy), script) in fx.iter().zip(&fy).zip(&probes) {
+                let (lx, ly) = (ix.map(|i| tx[i].label.as_str()), iy.map(|i| ty[i].label.as_str()));
+                assert!(
+                    lx == ly,
+                    "R22 ({dir}): a Tightening moves the script {} from the trusted entry {lx:?} to {ly:?}; the mandates differ in {:?}",
+                    hex::encode(script.as_bytes()),
+                    mandate_diff(x, y)
+                );
+            }
         }
         let (ou, nu) = (x.destinations.unlisted, y.destinations.unlisted);
         assert!(
