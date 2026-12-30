@@ -12,6 +12,14 @@
 //! never the end of the pass, so the FREEZE reflex and the journal line are reached whatever else failed
 //! (#13); and the node source remembers the hashes of the blocks it walked and re-walks from the deepest
 //! one that still stands when the chain was reorganised (#14).
+//!
+//! Issue #124: the status is read only as attested under the wallet record's identity key, and compared with the
+//! record the way `status`, `arm` and `anchor` compare it — a pending loosening, a pending rotation, a changed
+//! key or mandate that the record did not authorize is an ALARM (`POLICY_DIFFERS`), because a timelock protects
+//! only an owner who looks. A status that cannot be read or verified is a WARN, and an ALARM (`STATUS_SILENT`)
+//! after `stall_after` passes in a row: a change cannot be seen while the status is silent. The end of the
+//! mandate is a WARN before it comes (`MANDATE_ENDING`) and after (`MANDATE_EXPIRED`). Issue #141: a pass whose
+//! verdict is ALARM issues no witness token (`WITNESS_WITHHELD`).
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::path::PathBuf;
@@ -21,7 +29,8 @@ use serde::{Deserialize, Serialize};
 use signer_core::update::Message;
 
 use crate::{
-    btc_sat, hash_of, json_u32, open_locator, sign_message, submit_message, MandateJson, Signerd, WalletRecord,
+    btc_sat, count_findings, hash_of, json_u32, not_armed_text, open_locator, policy_findings, sign_message,
+    status_for_monitor, submit_message, to_mandate, MandateJson, Signerd, WalletRecord,
 };
 
 #[derive(Clone, Debug)]
@@ -48,6 +57,8 @@ pub struct Cfg {
     /// Spends the owner has looked at and accepted as known losses/known events: they stop
     /// re-alarming (persisted beside the journal). An acknowledgement is a human decision, logged.
     pub acknowledge: Vec<String>,
+    /// WARN when the mandate's `notAfterHeight` is this many blocks away or fewer.
+    pub mandate_end_warn: u32,
 }
 
 /// The persisted high-water mark (C-R4-5 / D-R4-6): written before the verdict.
@@ -57,6 +68,9 @@ struct Hwm {
     seq: u64,
     passes: u64,
     stall_passes: u32,
+    /// Issue #124: consecutive passes without an attested status.
+    #[serde(default)]
+    silent_passes: u32,
     /// Verified receipt txids seen so far (display order), so a receipt line that vanishes from
     /// the host's log is itself visible as a regression.
     #[serde(default)]
@@ -132,6 +146,27 @@ fn class_notes(receipts: &[Verified], new: &std::collections::HashSet<String>) -
         out.push(format!("paid by voucher in this log: {sum} sat in {n} transaction(s)"));
     }
     out
+}
+
+/// The end of the mandate against the chain tip: after `notAfterHeight` the enclave refuses every signing
+/// (`core/src/judge.rs`), so the owner is told `margin` blocks ahead. `None` without a chain view or far from it.
+fn mandate_end(tip_height: u32, not_after_height: u32, margin: u32) -> Option<(&'static str, String)> {
+    if tip_height == 0 {
+        return None;
+    }
+    if tip_height > not_after_height {
+        return Some((
+            "MANDATE_EXPIRED",
+            format!("the mandate ended at height {not_after_height} (chain tip {tip_height}): the enclave refuses every signing until you install a mandate with a later notAfterHeight"),
+        ));
+    }
+    let left = not_after_height.saturating_sub(tip_height);
+    (left <= margin).then(|| {
+        (
+            "MANDATE_ENDING",
+            format!("the mandate ends at height {not_after_height}, in {left} blocks (about {} hours): after that the enclave refuses every signing; a mandate with a later notAfterHeight is a loosening and waits out the timelock first", left.saturating_div(6)),
+        )
+    })
 }
 
 fn now() -> u64 {
@@ -1040,14 +1075,16 @@ pub fn pass(sd: &Signerd, cfg: &Cfg) -> Result<i32> {
         ));
     }
 
-    // 4. the feed, and the enclave's own freeze state
+    // 4. the status — read only as attested under the record's identity key (#124): the feed, the enclave's own
+    //    freeze state, and the policy against the owner's record
     let mut enclave_best = 0u32;
-    match sd.get("/v1/status") {
+    match sd.get("/v1/status").and_then(|st| status_for_monitor(sd, &w, st)) {
         Ok(st) => {
+            hwm.silent_passes = 0;
             enclave_best = match json_u32(&st["best_height"], "status best_height") {
                 Ok(v) => v,
                 Err(e) => {
-                    // an absurd height from the untrusted daemon reads as 0: a stall, not a healthy feed
+                    // an absurd height reads as 0: a stall, not a healthy feed
                     warn = true;
                     codes.push("STATUS_INVALID".into());
                     notes.push(e.to_string());
@@ -1076,18 +1113,129 @@ pub fn pass(sd: &Signerd, cfg: &Cfg) -> Result<i32> {
             if st["frozen"].as_bool() == Some(true) {
                 notes.push("signer is frozen".into());
             }
-            save_state(&hwm_path(cfg), &hwm, &mut warn, &mut codes, &mut notes);
+            // the record as it is NOW, not as the pass read it before the receipts and the chain scan, which take
+            // minutes: a change the owner signed meanwhile is in the file (the tool records it before it sends it),
+            // and judged against the older copy it would be an alarm and a freeze (review of #143, point 1)
+            let reread: Option<WalletRecord> = match std::fs::read_to_string(&cfg.wallet)
+                .map_err(anyhow::Error::from)
+                .and_then(|s| Ok(serde_json::from_str(&s)?))
+            {
+                Ok(r) => Some(r),
+                Err(e) => {
+                    warn = true;
+                    codes.push("STATE_FILE_CORRUPT".into());
+                    notes.push(format!("the wallet record could not be read again after the status ({e:#}); compared with the copy from the start of the pass"));
+                    None
+                }
+            };
+            let w_now = reread.as_ref().unwrap_or(&w);
+            // the counts first, as arm and anchor begin: a lower one is a signer restarted on an older state
+            // (against the record from BEFORE the status: a newer status another command recorded meanwhile would
+            // make this one look behind)
+            for d in count_findings(&w, &st) {
+                alarm = true;
+                codes.push("COUNTS_BEHIND".into());
+                notes.push(format!("the enclave attests {d} — the signature of a rollback: do not approve a start (`arm`, `anchor`) before you know why; FAQ, \"Before I re-arm or re-anchor…\""));
+            }
+            // a signer that waits for the owner's approval of this start signs nothing
+            if st["initialised"].as_bool() == Some(true) && st["boot_armed"].as_bool() == Some(false) {
+                warn = true;
+                codes.push("NOT_ARMED".into());
+                notes.push(not_armed_text(&st).into());
+            }
+            // the mandate file this monitor judges by (caps, the end of the mandate) against the one in force
+            match (to_mandate(&m), st["mandate_hash"].as_str()) {
+                (Ok(file), Some(attested)) if st["installed"].as_bool() == Some(true) => {
+                    let file_hash = hex::encode(file.hash());
+                    if !file_hash.eq_ignore_ascii_case(attested) {
+                        warn = true;
+                        codes.push("MANDATE_FILE_DIFFERS".into());
+                        notes.push(format!("{} is mandate {}…, the enclave has {}… installed: the caps and the end of the mandate in this report are the FILE's — give the monitor the mandate that is in force", cfg.mandate.display(), &file_hash[..16], &attested[..attested.len().min(16)]));
+                    }
+                }
+                (Err(e), _) => {
+                    warn = true;
+                    codes.push("MANDATE_FILE_DIFFERS".into());
+                    notes.push(format!(
+                        "{} does not build into a mandate ({e:#}): it cannot be compared with the installed one",
+                        cfg.mandate.display()
+                    ));
+                }
+                _ => {}
+            }
+            // #124: a change the record did not authorize — seen here, inside the timelock, not at the next arm
+            match policy_findings(w_now, &w, &st) {
+                Ok(found) => {
+                    for d in found {
+                        alarm = true;
+                        codes.push("POLICY_DIFFERS".into());
+                        notes.push(format!("{d} — not in your record {}. If it is yours: it was signed without this record — read the status once with the record you signed it with, and give the monitor that record. If it is not: someone holds a key of yours; `cancel` stops a PENDING change only until they hand it in again, `recover` with the recovery key replaces the owner key and voids what is pending; a mandate already in force stays until you sign yours again — FAQ, POLICY_DIFFERS", cfg.wallet.display()));
+                    }
+                }
+                Err(e) => {
+                    warn = true;
+                    codes.push("STATE_FILE_CORRUPT".into());
+                    notes.push(format!("the wallet record could not be compared with the status: {e:#}"));
+                }
+            }
+            // what is pending, in every pass's report (the owner's own change too: its height is worth seeing)
+            let away = |at: u64| {
+                if tip_height == 0 {
+                    String::new()
+                } else {
+                    format!(" ({} blocks from the chain tip {tip_height})", at.saturating_sub(u64::from(tip_height)))
+                }
+            };
+            if let Some((h, at)) =
+                st["pending"].as_array().and_then(|a| Some((a.first()?.as_str()?, a.get(1)?.as_u64()?)))
+            {
+                notes.push(format!(
+                    "a loosening is pending: mandate {}… activates at height {at}{}",
+                    &h[..h.len().min(16)],
+                    away(at)
+                ));
+            }
+            if let Some(at) = st["pending_owner"].as_u64() {
+                notes.push(format!("an owner-key rotation is pending: activates at height {at}{}", away(at)));
+            }
         }
         Err(e) => {
+            let text = format!("{e:#}");
             warn = true;
-            codes.push("SIGNERD_UNREACHABLE".into());
-            notes.push(format!("status: {e}"));
+            codes.push(
+                if text.contains("STATUS_UNATTESTED") || text.contains("STATUS_DIGEST_MISMATCH") {
+                    "STATUS_UNATTESTED"
+                } else {
+                    "SIGNERD_UNREACHABLE"
+                }
+                .into(),
+            );
+            hwm.silent_passes = hwm.silent_passes.saturating_add(1);
+            notes.push(format!("status: {text}; {} consecutive passes without an attested status", hwm.silent_passes));
+            if hwm.silent_passes >= cfg.stall_after {
+                alarm = true;
+                codes.push("STATUS_SILENT".into());
+                notes.push(format!("no attested status for {} passes in a row: a pending loosening or rotation cannot be seen while the status is silent, and the timelock runs meanwhile — look at the server", hwm.silent_passes));
+            }
         }
+    }
+    save_state(&hwm_path(cfg), &hwm, &mut warn, &mut codes, &mut notes);
+
+    // 5. the end of the mandate, against the monitor's own chain view
+    if let Some((code, note)) = mandate_end(tip_height, m.validity.not_after_height, cfg.mandate_end_warn) {
+        warn = true;
+        codes.push(code.into());
+        notes.push(note);
     }
 
     // 6. freshness witness, from the monitor's own view (D-R4-5)
     if m.freshness.required {
         match &cfg.witness_key {
+            Some(_) if alarm => {
+                // #141: a token says "the owner's monitor saw nothing wrong up to this tip"; this pass did
+                codes.push("WITNESS_WITHHELD".into());
+                notes.push("this pass is an ALARM: no witness token issued — with freshness required the enclave stops signing once the last token is more than maxTipLag blocks behind its tip".into());
+            }
             Some(_) if tip_height == 0 => {
                 // no chain view this pass: a token over no tip would be the monitor lying to the enclave
                 warn = true;
@@ -1492,6 +1640,25 @@ mod tests {
     /// `/v1/receipts` with the given lines, `/v1/status` with a bare installed status, `/v1/freeze` with
     /// `{}`, and 404 to anything else. Every request is recorded as "METHOD path".
     fn fake_signerd(receipts: serde_json::Value) -> (String, Arc<Mutex<Vec<String>>>) {
+        fake_signerd_status(receipts, serde_json::json!({ "installed": true, "best_height": 0 }))
+    }
+
+    /// The same stand-in with the `/v1/status` answer given by the test.
+    fn fake_signerd_status(
+        receipts: serde_json::Value,
+        status: serde_json::Value,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
+        fake_signerd_full(receipts, status, None, Box::new(|| {}))
+    }
+
+    /// The stand-in with a chain tip to give as the explorer (every address without history) and a hook run when
+    /// the receipts are asked for — the start of a pass, minutes before the status is read in a real one.
+    fn fake_signerd_full(
+        receipts: serde_json::Value,
+        status: serde_json::Value,
+        tip: Option<u32>,
+        on_receipts: Box<dyn Fn() + Send>,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -1524,11 +1691,16 @@ mod tests {
                 }
                 seen.lock().unwrap().push(format!("{method} {path}"));
                 let (status, body) = match (method.as_str(), path.as_str()) {
-                    ("GET", "/v1/receipts") => ("200 OK", receipts.to_string()),
-                    ("GET", "/v1/status") => {
-                        ("200 OK", serde_json::json!({ "installed": true, "best_height": 0 }).to_string())
+                    ("GET", "/v1/receipts") => {
+                        on_receipts();
+                        ("200 OK", receipts.to_string())
                     }
+                    ("GET", "/v1/status") => ("200 OK", status.to_string()),
                     ("POST", "/v1/freeze") => ("200 OK", "{}".to_string()),
+                    ("POST", "/v1/message") => ("200 OK", "{}".to_string()),
+                    ("GET", "/blocks/tip/height") if tip.is_some() => ("200 OK", tip.unwrap_or(0).to_string()),
+                    ("GET", "/blocks/tip/hash") if tip.is_some() => ("200 OK", "11".repeat(32)),
+                    ("GET", p) if tip.is_some() && p.starts_with("/address/") => ("200 OK", "[]".to_string()),
                     _ => ("404 Not Found", "{\"error\":\"no such path\"}".to_string()),
                 };
                 let _ = write!(
@@ -1569,6 +1741,7 @@ mod tests {
             node_rpc: None,
             node_cookie: None,
             acknowledge: Vec::new(),
+            mandate_end_warn: 1008,
         };
         let sd = Signerd { url, token: "t".into(), record: None, offline: None, out: None };
         let code = pass(&sd, &cfg).expect("the pass reaches its verdict although the chain source is down");
@@ -1578,6 +1751,278 @@ mod tests {
         let j = std::fs::read_to_string(dir.join("monitor.jsonl")).unwrap();
         assert!(j.contains("\"verdict\":\"ALARM\"") && j.contains("RECEIPT_SIG") && j.contains("CHAIN_SOURCE"), "{j}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- issue #124 (the monitor compares the attested status with the owner's record) and #141 (no token on an
+    //      ALARM pass)
+
+    const INSTALLED: [u8; 32] = [7u8; 32];
+    const LOOSER: [u8; 32] = [0xcc; 32];
+
+    /// The daemon's answer carrying an attested status of an installed wallet, with or without a pending loosening.
+    fn status_json(pending: Option<([u8; 32], u32)>) -> serde_json::Value {
+        use crate::reaudit_r13 as r13;
+        let (sk, _, _) = r13::identity();
+        let mut r = r13::attested(INSTALLED, false, 1, 0, 1, true);
+        r.pending = pending;
+        r.policy_digest = signer_core::state::policy_digest_parts(
+            &r.mandate_hash,
+            false,
+            r.pending,
+            None,
+            &r13::OWNER,
+            &r13::RECOVERY,
+            false,
+        );
+        r.attest_sig = signer_core::sign::sign_digest_secp(&Secp256k1::new(), &sk, &r.attest_digest());
+        r13::daemon_json(&r, "", false)
+    }
+
+    /// A scratch directory holding the record of the wallet `status_json` attests (its policy: the installed
+    /// mandate, and the loosenings this record's owner signed) and a mandate file; the configuration of one pass.
+    fn monitored(name: &str, url: &str, authorized: &[[u8; 32]], freshness: bool) -> (PathBuf, Cfg) {
+        use crate::reaudit_r13 as r13;
+        let (_, pk, pk_hex) = r13::identity();
+        let mut w = wallet_json(&throwaway_xpub(), &pk_hex, &hex::encode(signer_core::sha256(&pk)));
+        w["owner_pk"] = hex::encode(r13::OWNER).into();
+        w["recovery_pk"] = hex::encode(r13::RECOVERY).into();
+        w["policy"] = serde_json::json!({
+            "mandate_hash": hex::encode(INSTALLED), "frozen": false, "tpm_bound": false, "digest": "",
+            "authorized_mandates": authorized.iter().map(hex::encode).collect::<Vec<_>>()
+        });
+        let dir = scratch(name);
+        std::fs::write(dir.join("wallet.json"), w.to_string()).unwrap();
+        let mandate = if freshness {
+            mandate_json().replace("\"required\": false", "\"required\": true")
+        } else {
+            mandate_json().to_string()
+        };
+        std::fs::write(dir.join("mandate.json"), mandate).unwrap();
+        let cfg = Cfg {
+            wallet: dir.join("wallet.json"),
+            mandate: dir.join("mandate.json"),
+            esplora: url.to_string(),
+            interval: 0,
+            journal: dir.join("monitor.jsonl"),
+            once: true,
+            freeze: true,
+            witness_key: None,
+            stall_after: 3,
+            max_tip_lag: None,
+            max_addresses: 4,
+            esplora_delay_ms: 0,
+            full_every: 1,
+            node_rpc: None,
+            node_cookie: None,
+            acknowledge: Vec::new(),
+            mandate_end_warn: 1008,
+        };
+        (dir, cfg)
+    }
+
+    fn count(calls: &Arc<Mutex<Vec<String>>>, what: &str) -> usize {
+        calls.lock().unwrap().iter().filter(|c| *c == what).count()
+    }
+
+    /// Issue #124, red before the fix: the enclave attests a pending loosening the owner's record did not sign.
+    /// The monitor read the height and three flags and said nothing; now the pass is an ALARM with a code of its
+    /// own and the FREEZE goes out — inside the timelock.
+    #[test]
+    fn a_pending_loosening_the_record_did_not_sign_is_an_alarm() {
+        let (url, calls) = fake_signerd_status(serde_json::json!([]), status_json(Some((LOOSER, 500))));
+        let (dir, cfg) = monitored("policy-differs", &url, &[], false);
+        let sd = Signerd { url, token: "t".into(), record: None, offline: None, out: None };
+        let code = pass(&sd, &cfg).unwrap();
+        let j = std::fs::read_to_string(dir.join("monitor.jsonl")).unwrap();
+        assert_eq!(code, 2, "{j}");
+        assert!(j.contains("POLICY_DIFFERS") && j.contains("a loosening you did not sign"), "{j}");
+        assert_eq!(count(&calls, "POST /v1/freeze"), 1, "{:?}", calls.lock().unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The other side: the same pending loosening, signed with this record — no alarm, no freeze; the pass names
+    /// it and its height (the verdict is WARN only because this test has no chain source).
+    #[test]
+    fn the_owners_own_pending_loosening_is_named_not_alarmed() {
+        let (url, calls) = fake_signerd_status(serde_json::json!([]), status_json(Some((LOOSER, 500))));
+        let (dir, cfg) = monitored("policy-own", &url, &[LOOSER], false);
+        let sd = Signerd { url, token: "t".into(), record: None, offline: None, out: None };
+        let code = pass(&sd, &cfg).unwrap();
+        let j = std::fs::read_to_string(dir.join("monitor.jsonl")).unwrap();
+        assert_eq!(code, 1, "{j}");
+        assert!(
+            !j.contains("POLICY_DIFFERS") && j.contains("a loosening is pending") && j.contains("height 500"),
+            "{j}"
+        );
+        assert_eq!(count(&calls, "POST /v1/freeze"), 0);
+        // and with nothing pending: nothing said about the policy at all
+        let (url, _) = fake_signerd_status(serde_json::json!([]), status_json(None));
+        let (dir2, cfg) = monitored("policy-quiet", &url, &[], false);
+        let sd = Signerd { url, token: "t".into(), record: None, offline: None, out: None };
+        assert_eq!(pass(&sd, &cfg).unwrap(), 1);
+        let j = std::fs::read_to_string(dir2.join("monitor.jsonl")).unwrap();
+        assert!(!j.contains("POLICY_DIFFERS") && !j.contains("pending") && !j.contains("STATUS_"), "{j}");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    /// A status without the enclave's attestation is not read: a WARN, and an ALARM once it has been silent for
+    /// `stall_after` passes in a row — hiding the status must not be a way to let a timelock run out unseen.
+    #[test]
+    fn a_status_that_stays_unattested_becomes_an_alarm() {
+        let (url, calls) = fake_signerd(serde_json::json!([]));
+        let (dir, cfg) = monitored("status-silent", &url, &[], false);
+        let sd = Signerd { url, token: "t".into(), record: None, offline: None, out: None };
+        assert_eq!(pass(&sd, &cfg).unwrap(), 1);
+        assert_eq!(pass(&sd, &cfg).unwrap(), 1);
+        let j = std::fs::read_to_string(dir.join("monitor.jsonl")).unwrap();
+        assert!(j.contains("STATUS_UNATTESTED") && !j.contains("STATUS_SILENT"), "{j}");
+        assert_eq!(count(&calls, "POST /v1/freeze"), 0);
+        assert_eq!(pass(&sd, &cfg).unwrap(), 2);
+        let j = std::fs::read_to_string(dir.join("monitor.jsonl")).unwrap();
+        assert!(j.contains("STATUS_SILENT"), "{j}");
+        assert_eq!(count(&calls, "POST /v1/freeze"), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Issue #141: a pass whose verdict is ALARM issues no witness token. The witness key is not even opened (the
+    /// locator names no file), and nothing but the FREEZE is posted.
+    /// #141, and point 5 of the review of #143: with a chain tip in view the token step is reached. The pass without
+    /// the alarm goes on to open the witness key (here a file that is not there: `WITNESS_REFUSED`); the pass with
+    /// the alarm does not get that far. Before the fix both would have opened the key. (No token is signed in
+    /// either: a key file's passphrase comes from the process environment, which tests of one binary share.)
+    #[test]
+    fn an_alarm_pass_issues_no_witness_token() {
+        let run = |name: &str, pending: Option<([u8; 32], u32)>| {
+            let (url, calls) =
+                fake_signerd_full(serde_json::json!([]), status_json(pending), Some(120), Box::new(|| {}));
+            let (dir, mut cfg) = monitored(name, &url, &[], true);
+            cfg.witness_key = Some(dir.join("no-such-key").display().to_string());
+            let sd = Signerd { url, token: "t".into(), record: None, offline: None, out: None };
+            let code = pass(&sd, &cfg).unwrap();
+            let j = std::fs::read_to_string(dir.join("monitor.jsonl")).unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+            (code, j, count(&calls, "POST /v1/message"))
+        };
+        let (code, j, sent) = run("witness-withheld", Some((LOOSER, 500)));
+        assert_eq!(code, 2, "{j}");
+        assert!(
+            j.contains("WITNESS_WITHHELD") && !j.contains("WITNESS_REFUSED") && !j.contains("WITNESS_SKIPPED"),
+            "{j}"
+        );
+        assert_eq!(sent, 0);
+        // the twin without the pending change: the same pass reaches the key
+        let (code, j, _) = run("witness-reached", None);
+        assert_eq!(code, 1, "{j}");
+        assert!(
+            j.contains("WITNESS_REFUSED") && !j.contains("WITNESS_WITHHELD") && !j.contains("WITNESS_SKIPPED"),
+            "{j}"
+        );
+    }
+
+    /// Review of #143, point 1: the owner signs a loosening WHILE a pass runs — after the pass read the record, and
+    /// before it reads the status. The tool records the change before it sends it, so the record on disk knows it;
+    /// the pass compares with the record as it is when the status arrives, and names the change instead of alarming.
+    #[test]
+    fn a_change_the_owner_signs_during_a_pass_is_not_an_alarm() {
+        let dir_slot: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
+        let slot = dir_slot.clone();
+        let hook = move || {
+            let Some(rec) = slot.lock().unwrap().clone() else { return };
+            let mut w: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&rec).unwrap()).unwrap();
+            w["policy"]["authorized_mandates"] = serde_json::json!([hex::encode(LOOSER)]);
+            std::fs::write(&rec, w.to_string()).unwrap();
+        };
+        let (url, calls) =
+            fake_signerd_full(serde_json::json!([]), status_json(Some((LOOSER, 500))), None, Box::new(hook));
+        let (dir, cfg) = monitored("signed-during-pass", &url, &[], false);
+        *dir_slot.lock().unwrap() = Some(dir.join("wallet.json"));
+        let sd = Signerd { url, token: "t".into(), record: None, offline: None, out: None };
+        let code = pass(&sd, &cfg).unwrap();
+        let j = std::fs::read_to_string(dir.join("monitor.jsonl")).unwrap();
+        assert!(code != 2 && !j.contains("POLICY_DIFFERS") && j.contains("a loosening is pending"), "{code}: {j}");
+        assert_eq!(count(&calls, "POST /v1/freeze"), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review of #143, point 2: counts below the record's are an alarm; a signer that waits for `arm` is said.
+    #[test]
+    fn lower_counts_are_an_alarm_and_an_unarmed_signer_is_said() {
+        use crate::reaudit_r13 as r13;
+        let (sk, _, _) = r13::identity();
+        let mut r = r13::attested(INSTALLED, false, 1, 0, 1, true);
+        r.boot_armed = false;
+        r.policy_digest = signer_core::state::policy_digest_parts(
+            &r.mandate_hash,
+            false,
+            None,
+            None,
+            &r13::OWNER,
+            &r13::RECOVERY,
+            false,
+        );
+        r.attest_sig = signer_core::sign::sign_digest_secp(&Secp256k1::new(), &sk, &r.attest_digest());
+        let (url, calls) = fake_signerd_status(serde_json::json!([]), r13::daemon_json(&r, "", false));
+        let (dir, cfg) = monitored("counts-behind", &url, &[], false);
+        // the record has seen more operations than the enclave now attests (ops 1)
+        let rec = dir.join("wallet.json");
+        let mut w: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&rec).unwrap()).unwrap();
+        w["last_seen_ops"] = 4.into();
+        std::fs::write(&rec, w.to_string()).unwrap();
+        let sd = Signerd { url, token: "t".into(), record: None, offline: None, out: None };
+        assert_eq!(pass(&sd, &cfg).unwrap(), 2);
+        let j = std::fs::read_to_string(dir.join("monitor.jsonl")).unwrap();
+        assert!(j.contains("COUNTS_BEHIND") && j.contains("ops 1 < 4") && j.contains("NOT_ARMED"), "{j}");
+        assert!(!j.contains("POLICY_DIFFERS"), "{j}");
+        assert_eq!(count(&calls, "POST /v1/freeze"), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Second review of #143, point 5: another command of the owner records a NEWER status while the pass runs.
+    /// The record on disk then holds higher counts than the status the pass has in hand; the counts are compared
+    /// with the record as read at the start of the pass, so this is not a rollback.
+    #[test]
+    fn a_newer_status_recorded_during_a_pass_is_not_a_rollback() {
+        let slot: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
+        let s2 = slot.clone();
+        let hook = move || {
+            let Some(rec) = s2.lock().unwrap().clone() else { return };
+            let mut w: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&rec).unwrap()).unwrap();
+            w["last_seen_ops"] = 4.into();
+            std::fs::write(&rec, w.to_string()).unwrap();
+        };
+        let (url, calls) = fake_signerd_full(serde_json::json!([]), status_json(None), None, Box::new(hook));
+        let (dir, cfg) = monitored("newer-status", &url, &[], false);
+        *slot.lock().unwrap() = Some(dir.join("wallet.json"));
+        let sd = Signerd { url, token: "t".into(), record: None, offline: None, out: None };
+        let code = pass(&sd, &cfg).unwrap();
+        let j = std::fs::read_to_string(dir.join("monitor.jsonl")).unwrap();
+        assert!(code != 2 && !j.contains("COUNTS_BEHIND"), "{code}: {j}");
+        assert_eq!(count(&calls, "POST /v1/freeze"), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Review of #143, point 3: the mandate FILE is what the caps and the end are judged by; when it is not the
+    /// mandate in force, the pass says so. (The fixture's status attests `INSTALLED`, not the file's hash.)
+    #[test]
+    fn a_mandate_file_that_is_not_the_installed_mandate_is_said() {
+        let (url, _) = fake_signerd_status(serde_json::json!([]), status_json(None));
+        let (dir, cfg) = monitored("mandate-file", &url, &[], false);
+        let sd = Signerd { url, token: "t".into(), record: None, offline: None, out: None };
+        assert_eq!(pass(&sd, &cfg).unwrap(), 1);
+        let j = std::fs::read_to_string(dir.join("monitor.jsonl")).unwrap();
+        assert!(j.contains("MANDATE_FILE_DIFFERS") && !j.contains("POLICY_DIFFERS"), "{j}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_end_of_the_mandate_is_said_before_it_comes() {
+        assert_eq!(mandate_end(0, 100_000, 1008), None, "no chain view: nothing to say");
+        assert_eq!(mandate_end(98_991, 100_000, 1008), None, "1009 blocks left");
+        assert_eq!(mandate_end(98_992, 100_000, 1008).unwrap().0, "MANDATE_ENDING", "1008 blocks left");
+        assert_eq!(mandate_end(100_000, 100_000, 1008).unwrap().0, "MANDATE_ENDING", "the last block it holds in");
+        assert_eq!(mandate_end(100_001, 100_000, 1008).unwrap().0, "MANDATE_EXPIRED");
+        assert_eq!(mandate_end(99_999, 100_000, 0), None, "margin 0: only the end itself is said");
     }
 
     /// F-2026-12-02-05 (Medium, the second model's M-1) — INVERTED by the R13 fix. Before it, `OPS_REGRESSION` was
@@ -1611,6 +2056,7 @@ mod tests {
             node_rpc: None,
             node_cookie: None,
             acknowledge: Vec::new(),
+            mandate_end_warn: 1008,
         };
         let sd = Signerd { url, token: "t".into(), record: None, offline: None, out: None };
         let code = pass(&sd, &cfg).expect("the pass reaches its verdict");

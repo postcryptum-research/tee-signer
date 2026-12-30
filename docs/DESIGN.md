@@ -234,11 +234,22 @@ device with its own display removes it: the TPM_sign phone owner app, or a Bitco
 signing the canonical mandate as a message (secp256k1, BIP137/BIP322 — the enclave already carries
 secp256k1). Both are later rounds; v1 is P-256 through `hw-signer`.
 
-1. `owner-cli policy diff` fetches the installed mandate + signature from `signerd`, verifies it
-   against the owner public key the owner holds, and shows the diff with the new file (JSON →
-   canonical bytes, unknown fields are an error).
-2. `owner-cli policy sign` signs with the owner device (PIN + touch on a YubiKey), nonce =
-   installed + 1.
+1. `owner-cli policy-sign` takes the installed mandate from `signerd` (or from the file
+   `signerd policy --out` wrote) and accepts it as the basis only if its hash is the `mandate_hash`
+   of the status **attested under the enclave's identity key** — the wallet record is required for
+   that; it then shows the diff with the new file (JSON → canonical bytes, unknown fields are an
+   error) and core's classification. A loosening is signed only on a confirmation of its own; while a
+   change is pending nothing is signed; an install (nonce 0) over a record that already holds a
+   policy is signed only when asked for with `--nonce 0`. `policy-show` prints the same diff
+   without a key, as an unverified preview.
+   **Limit:** the install check rests on the record holding history. A record without any (a copy made
+   right after `init`, restored later) is indistinguishable from a wallet before its first install;
+   a wallet born bound to a TPM is backstopped by the enclave (an install over an installed state fails
+   the counter proof and the chain index), a wallet without a TPM is not — it has no monotonic anchor
+   (C-R14's open residual, the C-R13-1 family). What narrows it there is on the owner's side: a copy of the record
+   made after the install carries the history, and at nonce 0 the tool prints that the signer claims a first install,
+   which the owner can contradict.
+2. It then signs with the owner device (PIN + touch on a YubiKey), nonce = installed + 1.
 3. `signerd` submits; the enclave verifies: signature, `enclave_id` match, nonce, network match,
    checkpoint not older than the current one.
 4. **Tightening** (every field moves in the restrictive direction — defined field by field in
