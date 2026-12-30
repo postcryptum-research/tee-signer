@@ -214,9 +214,11 @@ came earlier. The enclave is not involved and nothing is signed.
 
 **6. The mandate: written and signed on the laptop, handed to the server.** Start from the
 example in [`POLICY.md`](POLICY.md) §2: your cold-storage descriptor as a *trusted*
-destination with its own caps, `unlisted` caps for customer payouts (e.g. `maxPerTx` 1 000 000
-sat, `maxPerWindow` 5 000 000 sat), `limits.window` of 144 blocks, fee bounds,
-`validity.notAfterHeight` about a year ahead, `timelockBlocks` 144. The signed message names
+destination with its own caps, `return` caps for refunds to the address that paid (e.g.
+`maxPerTx` 1 000 000 sat, `maxPerWindow` 5 000 000 sat), a `voucher` cap for payouts you sign one
+by one, `limits.window` of 144 blocks, fee bounds, `validity.notAfterHeight` about a year ahead of
+the height you see today, `timelockBlocks` 144. Replace the example's key, address and fingerprint
+with your own, and leave `chain` out: `policy-build` below writes it. The signed message names
 the enclave and the next nonce, so the laptop needs the server's status file first.
 
 On the server:
