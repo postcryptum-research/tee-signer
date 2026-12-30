@@ -450,7 +450,9 @@ or use a voucher that you signed. They can pay an address of their own only if t
    ([#166](https://github.com/postcryptum-research/tee-signer/issues/166)): root can create an empty wallet of their
    own in the restarted enclave, and that counts as your
    approval too. Until this is fixed, root can spend the window's budget of such a wallet again after every
-   restart, without you. After the fix a limit stays. Your approval belongs to one running copy and does not end the
+   restart, without you. A start you do approve can cost the whole balance as well, because the approved copy
+   also accepts states that another start has sealed ([#171](https://github.com/postcryptum-research/tee-signer/issues/171)).
+   After both fixes a limit stays. Your approval belongs to one running copy and does not end the
    approval of an earlier one, so every start you approve can leave one more copy signing, each with its own budget
    in every window, until the mandate expires, the machine is reset or you move the coins; a copy root keeps idle
    and feeds the blocks later can spend one budget for every window since the two parted, within minutes, before the

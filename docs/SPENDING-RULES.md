@@ -189,10 +189,11 @@ While the chain view is not frozen, a changed checkpoint has to be a header the 
 
 ## 7. What always holds
 
-**(A)** marks what rests on one assumption: the host presents no older sealed state and runs no second armed copy. A wallet born with the TPM's chain index enforces this itself, until the owner approves an older state with an `Anchor`. Any other wallet does not. Without the assumption:
+**(A)** marks what rests on one assumption: the host always presents the newest sealed state and runs no second armed copy. A wallet born with the TPM's chain index enforces this itself, until the owner approves an older state with an `Anchor`. Any other wallet does not. Without the assumption:
 
 - an older state the owner approves brings one budget for every window begun since ([#138](https://github.com/postcryptum-research/tee-signer/issues/138))
 - an earlier approved copy keeps budgets of its own ([#141](https://github.com/postcryptum-research/tee-signer/issues/141))
+- without a TPM both cost more today, up to the whole balance, because an approved load also takes states that another start has sealed [D7]
 - on a wallet bound to the TPM's counter alone, root can start several copies from one state, each with budgets of its own, and needs no approval ([#63](https://github.com/postcryptum-research/tee-signer/issues/63))
 - a thief with the owner key and root on the server is bounded only by the balance ([#122](https://github.com/postcryptum-research/tee-signer/issues/122))
 - without a TPM, root needs no approval at all today [D6], and an older mandate can come back without a restart [D4].
@@ -257,7 +258,7 @@ Read at `e7f14c2faaf8f7e37cd66405b12b9d9a36bc455b`. The last column names the fu
 
 ### 9.2 Where the code does something else than intended
 
-The most serious one is D6.
+The most serious ones are D6 and D7.
 
 - **D1. The order of the trusted list ([#159](https://github.com/postcryptum-research/tee-signer/issues/159)).** Two entries can cover the same address, and the first one decides its limits. An update that only swaps them counts as tighter and applies at once, and it can raise the limit of that address.
 - **D2. A new window length ([#164](https://github.com/postcryptum-research/tee-signer/issues/164)).** The past payments should count for one full window from the update. They start to count anew at every payment that is refused, so if they leave no room, every payout is refused from then on.
@@ -265,3 +266,4 @@ The most serious one is D6.
 - **D4. `FREEZE` on an older state ([#163](https://github.com/postcryptum-research/tee-signer/issues/163)).** It raises that state's `ops`, and `ops` is what a load compares. On a wallet without a TPM an older state can catch up in this way as long as no payment was accepted since, and after an `Unfreeze` its old mandate is in force again.
 - **D5. A very deep fork ([#158](https://github.com/postcryptum-research/tee-signer/issues/158#issuecomment-8215189315)).** The chain view freezes only if the enclave still keeps the block where the other chain forks off, so up to `maxReorg` + 11 blocks back. A deeper fork is refused as `HEADER_INVALID`. The best height then stands still and a re-pin is refused, because the chain view is not frozen.
 - **D6. An approval is not tied to a wallet ([#166](https://github.com/postcryptum-research/tee-signer/issues/166)).** On a wallet without a TPM a restarted load should wait for the owner's `Arm`. But an `INIT` with any two keys, or an `Arm` for another wallet without a TPM, arms the load for every state without a TPM. So root can restart the signer and have it sign on an older state, again and again, without the owner.
+- **D7. States of another start ([#171](https://github.com/postcryptum-research/tee-signer/issues/171)).** On a wallet without a TPM a load compares only the counts of a state with its own. It does not ask which start has sealed it. Root can have states with an almost unused budget sealed before the restart or in a second copy, and give them to the approved load one after the other. So one approval can cost the whole balance.
