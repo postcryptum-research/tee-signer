@@ -114,9 +114,7 @@ scp ~/tee-owner/exchange/owner.pub ~/tee-owner/exchange/recovery.pub you@your-se
 
 **On a server that has no TPM** steps 3 and 4 create a wallet without a TPM binding. We recommend a wallet that is
 born with the TPM's chain index; a later `anchor` cannot add it. Whoever runs a wallet without a TPM binding does so
-at their own risk, and `init` says so when it creates one. Today this risk includes a gap: root can have such a
-wallet sign on an older state without your approval
-([#166](https://github.com/postcryptum-research/tee-signer/issues/166)).
+at their own risk, and `init` says so when it creates one. On the builds published so far (`v0.1.0`, the build of 2026-12-27) this risk includes two gaps that are fixed in the source: root can have such a wallet sign on an older state without your approval ([#166](https://github.com/postcryptum-research/tee-signer/issues/166)), and a restart you approve can cost the whole balance ([#171](https://github.com/postcryptum-research/tee-signer/issues/171)).
 
 **3. The server: `init`.** What happens physically: the two public keys go into the enclave.
 Inside it, 256 bits of hardware randomness become a 24-word BIP39 mnemonic and a BIP32 master
@@ -271,7 +269,7 @@ plugin's log says that it waits for the owner's voucher. The token rate-limits a
 secret in the threat model (an attacker who has it is still bound by the mandate).
 
 **8. After any restart of the signer** — a reboot, an update, a crash — the enclave signs nothing
-until you approve that start (R7; a wallet without a TPM has a gap here, #166). The status file says
+until you approve that start (R7; for a wallet without a TPM only from the build with the fix of #166 on). The status file says
 `boot_armed: false` and carries the
 start's challenge; the plugin's settings page shows the same pause, with the challenge. Approve it the same way as any
 owner step: status file to the laptop, a signed message back.
@@ -412,7 +410,7 @@ the BTCPay container) and talking to `signerd` with the token. Then they can:
   budget, within minutes and never more than the windows that have passed — `monitor` reports the standing feed as `FEED_STALL`); an older state is a **rollback** — but restoring the
   sidecar's state file needs root on the server, not a BTCPay login, and the restart it needs
   leaves the enclave unarmed until your key says otherwise (scenario 3 of "What can an attacker
-  still steal?", also on the gap without a TPM, #166).
+  still steal?", also on the gaps without a TPM in the builds so far, #166 and #171).
 
 What they cannot do: change the mandate (it needs your owner key's signature with the next
 nonce), unfreeze, rotate the owner, or get the seed out of a T2 enclave. What you do: on the server,
@@ -446,13 +444,7 @@ or use a voucher that you signed. They can pay an address of their own only if t
    same window again — a restart takes seconds. Assume root drains the hot wallet's balance, a
    window at a time — *that was the gap R7 closes.* Restoring an old state file needs a restart,
    and a restarted enclave judges and signs nothing until you approve that start with your key
-   (`arm`): root gets a silent enclave, not a drain, while you are away. **Without a TPM this does not hold today**
-   ([#166](https://github.com/postcryptum-research/tee-signer/issues/166)): root can create an empty wallet of their
-   own in the restarted enclave, and that counts as your
-   approval too. Until this is fixed, root can spend the window's budget of such a wallet again after every
-   restart, without you. A start you do approve can cost the whole balance as well, because the approved copy
-   also accepts states that another start has sealed ([#171](https://github.com/postcryptum-research/tee-signer/issues/171)).
-   After both fixes a limit stays. Your approval belongs to one running copy and does not end the
+   (`arm`): root gets a silent enclave, not a drain, while you are away. **Without a TPM this does not hold on the builds published so far** (`v0.1.0`, the build of 2026-12-27; both gaps are fixed in the source and closed from the next build on). There root can create an empty wallet of their own in the restarted enclave, and that counts as your approval too ([#166](https://github.com/postcryptum-research/tee-signer/issues/166)): the window's budget of such a wallet can be spent again after every restart, without you. And a start you do approve can cost the whole balance, because the approved copy also accepts states that another start has sealed ([#171](https://github.com/postcryptum-research/tee-signer/issues/171)). With both fixes a limit stays. Your approval belongs to one running copy and does not end the
    approval of an earlier one, so every start you approve can leave one more copy signing, each with its own budget
    in every window, until the mandate expires, the machine is reset or you move the coins; a copy root keeps idle
    and feeds the blocks later can spend one budget for every window since the two parted, within minutes, before the
@@ -504,8 +496,7 @@ longer than your longest absence), and the recovery key cancels. The timelock is
 a version 2 mandate with vouchers on. There the owner key signs payments, and a thief who has it
 and the server pays up to the voucher cap per window without waiting.) Against root on the server: a
 rollback needs a restart, and a restarted enclave signs nothing until you approve that start with
-your key — at 3 a.m. it simply waits (scenario 3; pause build only, `AUTO_ARM` forfeits it; not yet
-without a TPM, #166).
+your key — at 3 a.m. it simply waits (scenario 3; pause build only, `AUTO_ARM` forfeits it; without a TPM only from the build with the fixes of #166 and #171 on).
 
 ### How do I watch for a change I did not sign? (`owner-cli monitor`)
 
@@ -1126,8 +1117,7 @@ the fixes are one round, R13 (`audit/REQ-r13-reaudit-*.md`). What you see:
   status, and the displayed mandate and freeze flag were read unverified.
 - **The monitor freezes on an operation count that went down.** `OPS_REGRESSION` is an alarm (one `POST /v1/freeze`,
   exit code 2), like a seq regression; before R13 it was journaled and nothing else.
-- **The enclave refuses more.** `STATE_ROLLBACK`: a blob older than one this enclave load already sealed — the operation
-  count, not only the signings, so a freeze or a tightening counts. `INSTALL_AFTER_ANCHOR`: the server tried to install
+- **The enclave refuses more.** `STATE_ROLLBACK`: a blob older than one this enclave load already sealed — the operation count, not only the signings, so a freeze or a tightening counts — or, from the build with REQ-r23 on, any blob other than the one this load sealed last (a state another start of the enclave sealed, or the wallet's state after another wallet was created in the same load). The signer then needs a restart, and a wallet without a TPM your approval of it. `INSTALL_AFTER_ANCHOR`: the server tried to install
   the kept keys-only blob in a process that has worked on your anchored wallet. `TRUSTED_INDEX`: an inconsistency between
   classification and mandate, refused rather than paid at a default cap. On an honest server you never see the second
   and the third; if you do, the server is not honest — freeze, investigate.
@@ -1137,7 +1127,7 @@ the fixes are one round, R13 (`audit/REQ-r13-reaudit-*.md`). What you see:
   and is re-created at the migration.
 - **One thing stays, stated.** A fresh server process has no memory of a lineage: root can restart and install the kept
   keys-only blob into a new, unanchored wallet state. On the production (PAUSE) build that state signs nothing until you
-  `arm` it (today root can get past this too, #166), and the tool refuses that `arm` on three distinct regressions —
+  `arm` it (on the builds so far root can get past this too, #166), and the tool refuses that `arm` on three distinct regressions —
   operations, the TPM binding, the policy —
   unless you override explicitly (and logs that you did). The counter proof at install time that closes this
   mechanically is the next round (R14).

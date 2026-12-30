@@ -146,11 +146,28 @@ no-monotonic-counter limit of Q3 in its sharpest form.
   one up, so a load the owner approved is one past every state from before that approval, whatever was done to
   those states' counts. An honest server never meets the mark: every message that raises `nonce` raises the count
   too. Not covered, and the owner's tool's to catch: an `unfreeze` the owner signs anew for an older state
-  (`owner-cli unfreeze` compares the status with the wallet record). Not covered either, and open (#171): a state
+  (`owner-cli unfreeze` compares the status with the wallet record). Not covered by this mark either: a state
   that another copy sealed AFTER this load's approval — a copy the owner approved later, or an `unfreeze` applied
-  elsewhere to the same message number — carries a number that is not below the mark, and is accepted. And the mark is this load's memory: it refuses
+  elsewhere to the same message number — carries a number that is not below the mark (#171). The next rule closes that. And the mark is this load's memory: it refuses
   an older state in a load that has sealed a later message, whichever load froze that state; it does nothing in a
   load started fresh on the older state alone, which is the boot-arm's job (§4b) and the TPM's (§4c, §4d).
+- **After its first seal a load works only on the blob it sealed last (REQ-r23 B3, issue #171).** The marks say that
+  a blob is not older than this load's work. They do not say which load sealed it: another load of the same enclave —
+  a copy root started beside this one and the owner approved as an ordinary restart, or a load nobody approved — can
+  seal a state with counts as high or higher, in which almost nothing of the budget is used, or in which an old
+  `unfreeze` was applied to the same message number. So the shell keeps the SHA-256 of the blob it sealed last
+  (`note_sealed`, called at the one place a blob is sealed, `seal_or`), and `check_ops` takes the presented blob as a
+  third argument: before the load's first seal every blob passes, as before; after it `APPLY_MESSAGE`, `FREEZE`,
+  `HEADERS`, `JUDGE`, `SIGN` and `INSTALL` refuse every other blob with `STATE_ROLLBACK`. One exception: a header
+  update does not raise the count, and a daemon that could not write its result goes on with the blob it had; so the
+  blob the last header update was made on stays good beside the update's result, until the next seal of any kind.
+  That blob had to pass the same check itself, so the exception cannot bring in a foreign one. `INIT` is a seal too:
+  in a running load it makes that load's wallet `STATE_ROLLBACK` until a restart (fail-closed; root can stop the signer
+  in many ways). The two hashes live in the session and are cleared by a reload; nothing sealed changes. After the
+  first seal this rule implies the three marks; they stay as a second line (the auditor's answer B3-2), and since no
+  answer shows them any more, a test build reads them directly (`test_support::marks`). What the rule leaves: a load
+  before its first seal takes any blob — a rollback across a restart the owner does not notice (#138), and each
+  approved copy on its own lineage (#141). Only a TPM binding ends those, the chain index fully.
 - **One load serves one wallet, and the marks are the load's, not a wallet's (stated with REQ-r23, the auditor's
   ruling of 2026-12-30).** The two marks are the highest sequence and operation count of whatever this load has
   sealed or opened. If a host puts a second wallet through the same load, a state of the first with a lower count is
@@ -193,8 +210,7 @@ once a load has verified a proof of an anchored lineage, a blob WITHOUT an ancho
 missing proof (rule 4) and `INSTALL` refuses `INSTALL_AFTER_ANCHOR` (rule 3; and `STATE_ROLLBACK` when the operation
 mark is above zero) — the keys-only INIT blob the host kept cannot start a second, unanchored lineage inside that
 process and sign proof-less from it. A fresh process has no such memory: that is the stated residual **C-R13-1**
-(`THREAT-MODEL.md §5`) — on the PAUSE build the reinstalled lineage is `NOT_ARMED` until the owner's `Arm` (today an
-`INIT` of any other wallet arms it too, #166), and the
+(`THREAT-MODEL.md §5`) — on the PAUSE build the reinstalled lineage is `NOT_ARMED` until the owner's `Arm` (on a build before REQ-r23 an `INIT` of any other wallet armed it too, #166), and the
 owner's tool refuses that `Arm` fail-closed on the operations, `tpm_bound` and policy regressions against its record
 (C-R13-2); the mechanical belt, a counter proof at INSTALL time, is R14 (C-R13-4).
 
@@ -298,8 +314,7 @@ by itself). R7 makes the restart itself the gate:
   handed a blob older than the one it armed on). `INIT` arms the process it runs in. **Since R13 (F-2026-12-02-02, rule 1) the arm is not a flag but a binding to the
   blob that armed it** — its operation count and its anchor identity (the digest of the TPM attestation key and index
   Name; zero for an unanchored state): `JUDGE`/`SIGN` ask `armed_for(ops, anchor)`, and a blob behind that count or
-  bound to another TPM is `NOT_ARMED`. All unanchored states share the zero identity, so for them the arm does not tell
-  one wallet from another, and an `INIT`, which needs no signature, arms the load for every one of them (#166). A
+  bound to another TPM is `NOT_ARMED`. Since REQ-r23 A the identity carries the wallet's enclave id as well (§ "One load serves one wallet" above), so an arm for one unanchored wallet is not an arm for another. Before it all unanchored states shared the zero identity, and an `INIT`, which needs no signature, armed the load for every one of them (#166). A
   verified counter proof arms the load for the blob it opened (§4c), an accepted
   `Arm`/`Anchor` for the blob it sealed, `INIT` for the keys-only blob at count 0. (From outside, rule 1 is shadowed by
   the operation mark and the tpm-less refusal; its own vectors are the `session.rs` unit tests.)
