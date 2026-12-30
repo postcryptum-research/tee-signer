@@ -3877,31 +3877,42 @@ fn main() -> Result<()> {
             let sd = client(&cli)?;
             // Issue #163: an `unfreeze` names the enclave and the next number, not a state. Signed for an older
             // state that root has frozen, it puts that state's mandate back to work. So the state is compared with
-            // the record first, as `arm` does: the record and the receipts BEFORE the status.
-            match cli.wallet_record.as_ref() {
-                None => eprintln!("note: no --wallet-record given — the state you unfreeze is NOT compared with what you last saw; an older state, with its older mandate, would be unfrozen unnoticed"),
+            // the record first, as `arm` does: the record and the receipts BEFORE the status. The number that is signed
+            // comes from the status that was compared: a later answer of the daemon can be another state's (the
+            // co-author's review of #170).
+            let nonce = match cli.wallet_record.as_ref() {
+                None => {
+                    eprintln!("note: no --wallet-record given — the state you unfreeze is NOT compared with what you last saw; an older state, with its older mandate, would be unfrozen unnoticed");
+                    sd.next_nonce()?
+                }
                 Some(rec_path) => {
                     let w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(rec_path)?)?;
                     let receipt_seq = receipt_seq_for_override(&sd, &w);
                     let st = sd.get("/v1/status")?;
-                    let (_, _, _, regressions) = count_regressions(&w, &st, receipt_seq)?;
+                    let (_, _, compared, regressions) = count_regressions(&w, &st, receipt_seq)?;
                     if !regressions.is_empty() {
                         eprintln!("ROLLBACK SIGNATURE: {}. The frozen state is an older one than you last saw: unfreezing it puts its mandate back to work.", regressions.join("; "));
                         if !*i_have_investigated {
                             bail!("REFUSED to unfreeze over a rollback signature; after investigating, repeat with --i-have-investigated (logged in the record)");
                         }
-                        let line =
-                            format!("{} unfreeze with --i-have-investigated over: {}", now_utc(), regressions.join("; "));
+                        let line = format!(
+                            "{} unfreeze with --i-have-investigated over: {}",
+                            now_utc(),
+                            regressions.join("; ")
+                        );
                         eprintln!("ACCEPTED BY THE OWNER and logged: {line}");
                         let _lock = lock_record(rec_path)?;
                         let mut now: WalletRecord = serde_json::from_str(&std::fs::read_to_string(rec_path)?)?;
                         now.rollback_acceptances.get_or_insert_with(Vec::new).push(line);
                         write_record(rec_path, &now)?;
                     }
+                    let n = next_nonce(compared)?;
+                    eprintln!("owner message nonce {n} (the compared status's {compared} + 1)");
+                    n
                 }
-            }
+            };
             let okey = open_locator(key)?;
-            let mut msg = Message::Unfreeze { enclave_id: sd.enclave_id()?, nonce: sd.next_nonce()?, sig: [0; 64] };
+            let mut msg = Message::Unfreeze { enclave_id: sd.enclave_id()?, nonce, sig: [0; 64] };
             sign_message(&okey, &mut msg)?;
             authorize(&cli, |p| p.authorized_unfreeze = true)?;
             submit_message(&sd, &msg)?;
