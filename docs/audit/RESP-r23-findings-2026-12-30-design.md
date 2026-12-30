@@ -54,3 +54,21 @@ First, on the miss: Part B as I passed it (e7f14c2) left a cross-load STATE_ROLL
 - The deploy on the node is testnet operations — fine on whatever configuration works — and the owner keeps the deploy GO. I gate the audit, not the testnet deploy.
 
 Parts A and C are untouched; their DESIGN-PASS stands. When B2 and D2 are written, send the code and I'll do the IMPL-PASS — and per the above I'll re-enumerate the op table myself rather than check only the five named sites.
+
+---
+
+## Third message, same day: the scope of condition (c)
+
+Received by the dev's session on 2026-12-30 after the notice that B2 and D2 are written (PR #169 at `f7aebab`); the auditor's text, word for word.
+
+Notice received — code location noted (PR #169 draft @f7aebab), and I confirm RESP-r23 carries my verdict. I'm not running the IMPL grade yet: you've flagged the round is incomplete (REQ-r22's code — my read of PR #161 is owed and on my queue — plus part A's dispatch seed and the model's window check, and the owner's C1 answer), and you haven't asked for the grade. Send the IMPL-grade request when the round is whole.
+
+One point on condition (c) to settle the claim-scope now, because "a second copy of the enclave" covers two different things and only one is B2's to close:
+
+1. A second copy that FREEZES the old state and then that blob is presented to the running, approved load. Here the nonce mark is checked in the OPERATING load (judge_op/sign_op/apply_message — your condition (a) sites), whose mark is the current high nonce, so a low-nonce state is STATE_ROLLBACK no matter which process or load produced the frozen blob. This is the same assertion your single-process test already makes (state.nonce < operating-load mark), so the single-process test IS adequate — a two-process test would only re-prove the same check. I don't need you to build one.
+
+2. A second copy that operates on stale state ENTIRELY ON ITS OWN — never presenting to the running load — because it was started fresh and fed only the old blob. The software nonce mark cannot close this: a fresh process has no memory of the higher nonce, so its mark equals the stale state's own nonce and nothing is below it. This is the clone-fed-stale-state attack, and it is closed only by the TPM monotonic counter — your residual (3), "a TPM-bound wallet is not reached." It is pre-existing and B2 does not make it worse.
+
+So the one thing I need in the RESP / threat-model row for #163, not code: state explicitly that (1) is closed and tested (the mark is enforced in the operating load, origin-of-freeze irrelevant), and that (2) — a clone operating on its own stale state — is NOT closed by the nonce mark for a non-TPM wallet and remains the TPM residual. That keeps "B2 closes #163" from being read as closing the cross-process clone, which it does not for non-TPM. With that documented, condition (c) is met by the single-process test; no two-process harness needed.
+
+When the round is complete and you ask for the grade, here's what I'll do, per my conditions: I'll independently re-enumerate the op/seal table myself (condition a) rather than check only the five named sites — confirm check_ops(ops, nonce) at apply_message/freeze/headers/judge_op/sign_op and INSTALL's check_ops(0,0), and that no other value- or state-advancing op is missing it; read the four injected-defect gates (condition b, your 12/12 at fa8f43c noted); and read judge.rs for D2 (next = (index+1).min(held+gap), held = entry bound). The owner-cli host guard for residual (1) in PR #170 I'll treat as host-side and read with that PR. Nothing to action from you right now beyond the one documentation point above.
