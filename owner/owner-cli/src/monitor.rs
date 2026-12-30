@@ -1038,7 +1038,7 @@ pub fn pass(sd: &Signerd, cfg: &Cfg) -> Result<i32> {
             None => {
                 alarm = true;
                 codes.push("SPEND_WITHOUT_RECEIPT".into());
-                notes.push(format!("{txid} spends {net} sat of the wallet ({}) and no verified receipt names it — someone signed for this wallet outside the enclave: either the host replayed a forked blob (the freeze stops that) or the seed is out (then nothing stops it)", if *confirmed { format!("confirmed at {}", height.unwrap_or(0)) } else { "in the mempool".into() }));
+                notes.push(format!("{txid} spends {net} sat of the wallet ({}) and no verified receipt names it. Either the server kept the receipt back or ran more than one copy of the signer, or the seed is out. With the TPM's chain index a freeze stops the signer. Without a TPM, also reset the machine from outside and approve only one start after it (#141). On the TPM counter alone neither is enough (#63), and nothing stops a thief who has the seed. If in doubt, move the coins with the recovery key to a wallet with a new seed", if *confirmed { format!("confirmed at {}", height.unwrap_or(0)) } else { "in the mempool".into() }));
             }
             Some(r) if r.net_outflow != *net => {
                 warn = true;
