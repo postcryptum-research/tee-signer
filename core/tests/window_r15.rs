@@ -10,8 +10,8 @@ use signer_core::classify::classify;
 use signer_core::judge::{judge, Verdict};
 use signer_core::mandate::Mandate;
 use signer_core::reason::Reason;
-use signer_core::update::Message;
 use signer_core::state::{window_geometry, State, Window, MAX_BUCKETS, STATE_VERSION_WINDOW};
+use signer_core::update::Message;
 
 fn payout(w: &Wallet, dest: bitcoin::ScriptBuf, amount: u64, fee: u64) -> Vec<u8> {
     build_psbt(

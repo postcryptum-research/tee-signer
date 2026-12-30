@@ -3310,6 +3310,19 @@ fn finding_issue_166_the_restart_approval_names_the_wallet() {
     let (state, enclave_id) = no_tpm_wallet(&owner, &recovery, entropy, [0x55; 32]);
     // vector 3: the first setup is unchanged — the load that created the wallet is armed for it
     assert!(status_of(&state).boot_armed, "the load that ran INIT and INSTALL is armed for its wallet");
+    // some history for this wallet (two stops, each lifted by the owner), so that its count stays above the other
+    // wallet's below: the marks of a load are not per wallet, and a blob under them is refused as a rollback before
+    // the approval is even asked for
+    let mut state = state;
+    for nonce in 1..=2u64 {
+        let r = call(op::FREEZE, &state);
+        assert!(r.ok, "{:?}", r.reasons);
+        let mut m = Message::Unfreeze { enclave_id, nonce, sig: [0; 64] };
+        owner.sign(&mut m);
+        let r = bare_apply(&proto::SealedResponse::decode(&r.payload).unwrap().sealed, &m);
+        assert!(r.ok, "{:?}", r.reasons);
+        state = proto::SealedResponse::decode(&r.payload).unwrap().sealed;
+    }
 
     let w = wallet(&entropy, bitcoin::Network::Regtest, 1);
     let data = payout_psbt(&secp, &w, 1, 5, 2_000_000, 900_000, 2_000).serialize();
@@ -3322,7 +3335,11 @@ fn finding_issue_166_the_restart_approval_names_the_wallet() {
         call(op::TEST_RESET_SESSION, &[]); // a restart: this wallet waits for its owner
         assert_eq!(call(op::JUDGE, &pay).reasons, vec!["NOT_ARMED"], "round {round}: after the restart");
         assert!(call(op::INIT, &other.encode()).ok);
-        assert_eq!(call(op::JUDGE, &pay).reasons, vec!["NOT_ARMED"], "round {round}: the INIT of another wallet armed this one");
+        assert_eq!(
+            call(op::JUDGE, &pay).reasons,
+            vec!["NOT_ARMED"],
+            "round {round}: the INIT of another wallet armed this one"
+        );
         assert_eq!(call(op::SIGN, &pay).reasons, vec!["NOT_ARMED"], "round {round}: SIGN");
         assert!(!status_of(&state).boot_armed, "round {round}: the status says so too");
     }
@@ -3371,7 +3388,11 @@ fn finding_issue_163_freeze_refuses_a_blob_below_the_mark() {
     // an older blob is not frozen any more, however often it is tried: its count never catches up
     for _ in 0..4 {
         assert_eq!(call(op::FREEZE, &first).reasons, vec!["STATE_ROLLBACK"], "the state from before the freeze");
-        assert_eq!(call(op::FREEZE, &frozen).reasons, vec!["STATE_ROLLBACK"], "the frozen state from before the unfreeze");
+        assert_eq!(
+            call(op::FREEZE, &frozen).reasons,
+            vec!["STATE_ROLLBACK"],
+            "the frozen state from before the unfreeze"
+        );
     }
     // so the old unfreeze has nothing to come back on
     assert_eq!(bare_apply(&frozen, &unfreeze(1)).reasons, vec!["STATE_ROLLBACK"]);
