@@ -145,7 +145,9 @@ no-monotonic-counter limit of Q3 in its sharpest form.
   one up, so a load the owner approved is one past every state from before that approval, whatever was done to
   those states' counts. An honest server never meets the mark: every message that raises `nonce` raises the count
   too. Not covered, and the owner's tool's to catch: an `unfreeze` the owner signs anew for an older state
-  (`owner-cli unfreeze` compares the status with the wallet record).
+  (`owner-cli unfreeze` compares the status with the wallet record). And the mark is this load's memory: it refuses
+  an older state in a load that has sealed a later message, whichever load froze that state; it does nothing in a
+  load started fresh on the older state alone, which is the boot-arm's job (§4b) and the TPM's (§4c, §4d).
 - **One load serves one wallet, and the marks are the load's, not a wallet's (stated with REQ-r23, the auditor's
   ruling of 2026-12-30).** The two marks are the highest sequence and operation count of whatever this load has
   sealed or opened. If a host puts a second wallet through the same load, a state of the first with a lower count is
