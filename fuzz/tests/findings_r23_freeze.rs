@@ -135,7 +135,8 @@ fn the_current_state_freezes_twice_and_the_owner_lifts_it() {
 /// rollback at each of the five operations that work on a state, in a load the owner approved. A copy running
 /// beside this one is that other load: the marks are the load's own memory and no call carries them across, so what
 /// decides here is the blob it hands over and nothing else. (One process holds one load, so the other copy's work
-/// is done before this load starts; a copy that runs at the same time produces the same blobs.)
+/// is done before this load starts. That covers a copy whose blobs are from before this load's approval. A copy the
+/// owner approves LATER seals blobs with a higher message number, and this mark accepts those: issue #171.)
 #[test]
 fn a_state_frozen_by_another_load_is_a_rollback_at_every_operation() {
     let session = dispatch::raw_session();

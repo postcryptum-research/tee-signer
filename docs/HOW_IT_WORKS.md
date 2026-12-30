@@ -53,16 +53,19 @@ the budget by moving the clock.
 | The attacker logs in as BTCPay admin (the November 2026 attack, as reported) | the whole wallet is swept | at most what the mandate allows for the current window — to unlisted destinations capped per transaction and per window; the merchant freezes and the budget rolls back nothing |
 | A malicious plugin, or code execution inside the BTCPay container | same | same: the plugin can only *ask* the enclave |
 | Malware with the merchant's user rights on the server | same | same, plus the sealed state can be read but not opened |
-| **Root** on the server | same — root reads everything BTCPay reads | **T1** (SGX1 without Flexible Launch Control): root can read the enclave's memory, as it can read today's seed — no worse than today, and no better on this one front. **T2** (FLC + DCAP): the seed stays out of root's reach, and from R7 so does the balance while you are away: a restart needs your key, or with a TPM the TPM's proof that the state is the latest (scenario 3 below; without a TPM an earlier approved copy that root left running keeps signing, #141) |
+| **Root** on the server | same — root reads everything BTCPay reads | **T1** (SGX1 without Flexible Launch Control): root can read the enclave's memory, as it can read today's seed — no worse than today, and no better on this one front. **T2** (FLC + DCAP): the seed stays out of root's reach, and from R7 so does the balance while you are away: a restart needs your key, or with a TPM the TPM's proof that the state is the latest (scenario 3 below; not yet without a TPM, #166, and there an earlier approved copy that root left running keeps signing, #141) |
 | The host's clock or block feed is manipulated | the wallet does not care | windows run on verified block headers; a withheld feed stops windows from rolling (while it is withheld, the current window's remaining budget is the cap; when the held headers arrive, every window they begin brings its budget, within minutes and never more than the windows that have passed — watch for `FEED_STALL`) |
 | The merchant's owner device is stolen | — | the thief can only submit a *loosening*, which waits a **timelock** (one day by default) during which the merchant cancels with the recovery key; a tightening would only hurt the thief |
 | The server dies, the disk is lost | the seed is in the database backup — or gone | the seed also exists in the **recovery blob**, encrypted to the merchant's offline recovery key: restore into any BIP84 wallet ([`CONTINUITY.md`](CONTINUITY.md)) |
 
 ## What an attacker can still steal
 
-Written the way an attacker thinks: who they are, what they do, what they get. The amounts use
-the example mandate in [`POLICY.md`](POLICY.md): unlisted payouts capped at 0.01 BTC per
-transaction and 0.05 BTC per window of 144 blocks.
+Written the way an attacker thinks: who they are, what they do, what they get. The amounts are those of
+a version 1 mandate whose `unlisted` class, the allowance to any address, is capped at 0.01 BTC
+per transaction and 0.05 BTC per window of 144 blocks. The example in [`POLICY.md`](POLICY.md)
+is a version 2 mandate and has no such class. Under it the attacker of case 1 can pay one of
+your trusted addresses, send a coin back to the address that paid it within the `return` caps,
+or use a voucher that you signed. They can pay an address of their own only if the coin came from it.
 
 1. **Logged in as your BTCPay admin, or running a plugin they planted** (the November 2026 attack, as the press reported it). They make the enclave pay to their own addresses: 0.01 BTC per transaction, 0.05 BTC
    per window, then nothing until the next window — whether or not you are awake. They cannot take the rest
@@ -80,7 +83,18 @@ transaction and 0.05 BTC per window of 144 blocks.
    same window again — a restart takes seconds. Assume root drains the hot wallet's balance, a
    window at a time — *that was the gap R7 closes.* Restoring an old state file needs a restart,
    and a restarted enclave judges and signs nothing until you approve that start with your key
-   (`arm`): root gets a silent enclave, not a drain, while you are away. Without a TPM this has a limit. Your approval belongs to one running copy and does not end the approval of an earlier one, so every start you approve can leave one more copy signing, each with its own budget in every window, until the mandate expires, the machine is reset or you move the coins; a copy root keeps idle and feeds the blocks later can spend one budget for every window since the two parted, within minutes, before the first alarm; a freeze or a tightening reaches only the copy root passes it to (#141; a wallet born with the TPM's chain index does not have this). What remains, per start you approve after a rollback you did not notice: one
+   (`arm`): root gets a silent enclave, not a drain, while you are away. **Without a TPM this does not hold today**
+   ([#166](https://github.com/postcryptum-research/tee-signer/issues/166)): root can create an empty wallet of their
+   own in the restarted enclave, and that counts as your
+   approval too. Until this is fixed, root can spend the window's budget of such a wallet again after every
+   restart, without you. A start you do approve can cost the whole balance as well, because the approved copy
+   also accepts states that another start has sealed ([#171](https://github.com/postcryptum-research/tee-signer/issues/171)).
+   After both fixes a limit stays. Your approval belongs to one running copy and does not end the
+   approval of an earlier one, so every start you approve can leave one more copy signing, each with its own budget
+   in every window, until the mandate expires, the machine is reset or you move the coins; a copy root keeps idle
+   and feeds the blocks later can spend one budget for every window since the two parted, within minutes, before the
+   first alarm; a freeze or a tightening reaches only the copy root passes it to (#141; a wallet born with the TPM's
+   chain index does not have this). What remains, per start you approve after a rollback you did not notice: one
    window's budget for every window begun since the copy was made, and at least one (root can feed
    the blocks that already exist one window at a time, #138) — `arm` refuses when
    the enclave remembers fewer operations than you last saw, unless you override it in writing.
@@ -138,7 +152,8 @@ longer than your longest absence), and the recovery key cancels. The timelock is
 a version 2 mandate with vouchers on. There the owner key signs payments, and a thief who has it
 and the server pays up to the voucher cap per window without waiting.) Against root on the server: a
 rollback needs a restart, and a restarted enclave signs nothing until you approve that start with
-your key — at 3 a.m. it simply waits (scenario 3; pause build only, `AUTO_ARM` forfeits it). With a
+your key — at 3 a.m. it simply waits (scenario 3; pause build only, `AUTO_ARM` forfeits it; not yet
+without a TPM, #166). With a
 TPM it starts again on its own and the TPM refuses an older copy; a wallet on the TPM counter
 alone keeps the gap of issue #63 (scenario 3).
 
@@ -156,7 +171,7 @@ Two keys, kept apart, neither ever on the BTCPay box:
 
 A mandate **tightening** applies at once. A **loosening** — a higher cap, a new trusted
 destination, a new owner — waits the mandate's timelock, visible at `status`, cancellable by
-either key. One change in flight at a time. Anyone may **freeze** (no signature needed); only the
+either key. One mandate change in flight at a time. Anyone may **freeze** (no signature needed); only the
 owner unfreezes.
 
 ## Honest tiers
@@ -164,7 +179,7 @@ owner unfreezes.
 | Tier | Hardware | Closes the November 2026 attack as reported | Protects from root on the server |
 |---|---|---|---|
 | **T1** | SGX1 without FLC (cheap bare metal, e.g. Xeon E3 v5/v6); the enclave can only be launched in debug mode; no remote attestation. **The project's build-and-test tier: it runs, but not for money** | yes | **no** — root reads a debug enclave |
-| **T2** | SGX with FLC + DCAP (Azure DCsv3, Xeon E-2200+, Ice Lake+); non-debug launch; the enclave's identity is attested and verified on the owner's machine | yes | the seed: yes; the balance: yes in the pause build — a rollback needs a restart and a restart needs your key, or with a TPM the TPM's proof that the state is the latest (scenario 3); with the TPM's chain index (R18) one copy of a state signs, while a wallet on the counter alone keeps issue #63, and a wallet without a TPM can have several approved copies signing at once, one more for every start you approve (#141); an `AUTO_ARM` build forfeits the pause and, without a TPM, the exposure is the hot-wallet float again |
+| **T2** | SGX with FLC + DCAP (Azure DCsv3, Xeon E-2200+, Ice Lake+); non-debug launch; the enclave's identity is attested and verified on the owner's machine | yes | the seed: yes; the balance: yes in the pause build — a rollback needs a restart and a restart needs your key, or with a TPM the TPM's proof that the state is the latest (scenario 3); with the TPM's chain index (R18) one copy of a state signs, while a wallet on the counter alone keeps issue #63, and a wallet without a TPM is still open to root after a restart (#166) and can have several approved copies signing at once, one more for every start you approve (#141); an `AUTO_ARM` build forfeits the pause and, without a TPM, the exposure is the hot-wallet float again |
 | **T0** | software, no TEE | dev and CI only | no |
 
 In practice: today's BTCPay seed is readable by the BTCPay service user (not root), by the admin,

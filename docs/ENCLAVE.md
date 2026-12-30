@@ -36,8 +36,9 @@ Envelope v2 since R14 (canonical encoding, then sgx_seal_data, MRENCLAVE policy 
   genesis        Option<TpmAnchor>  R14: the TPM the wallet was born bound to at `init` and the birth counter
                         (frozen; a born-bound INSTALL is proven at birth + 1); R18: with a chain index, its
                         handle and its birth value as well (§4d)
-  state          bytes  signer_core::state::State::encode() — state encoding v4 since R15 (the window as a
-                        ring of N + 1 bucket sums); R16: a build decodes its own version only
+  state          bytes  signer_core::state::State::encode() — state encoding v6 since R20 (returns and
+                        vouchers; v5, R18: the TPM chain; v4, R15: the window as a ring of N + 1
+                        bucket sums); R16: a build decodes its own version only
   last_judged    Option<{ psbt_hash[32], txid[32], seq u64, mandate_hash[32], receipt }>   the record the two-phase sign checks (§4)
 AAD = "tee-signer/envelope/v1" ‖ MRENCLAVE-policy marker
 ```
@@ -145,7 +146,9 @@ no-monotonic-counter limit of Q3 in its sharpest form.
   one up, so a load the owner approved is one past every state from before that approval, whatever was done to
   those states' counts. An honest server never meets the mark: every message that raises `nonce` raises the count
   too. Not covered, and the owner's tool's to catch: an `unfreeze` the owner signs anew for an older state
-  (`owner-cli unfreeze` compares the status with the wallet record). And the mark is this load's memory: it refuses
+  (`owner-cli unfreeze` compares the status with the wallet record). Not covered either, and open (#171): a state
+  that another copy sealed AFTER this load's approval — a copy the owner approved later, or an `unfreeze` applied
+  elsewhere to the same message number — carries a number that is not below the mark, and is accepted. And the mark is this load's memory: it refuses
   an older state in a load that has sealed a later message, whichever load froze that state; it does nothing in a
   load started fresh on the older state alone, which is the boot-arm's job (§4b) and the TPM's (§4c, §4d).
 - **One load serves one wallet, and the marks are the load's, not a wallet's (stated with REQ-r23, the auditor's
@@ -181,15 +184,17 @@ certify `counter == expected`; otherwise `TPM_REQUIRED` / `TPM_PARSE` / `TPM_NON
 the counter after persisting the blob. A fresh proof also arms the load (§4b's pause satisfied by the
 counter instead of the owner): an unattended restart with the bound kept. The pure reads `status`, `policy`,
 `report` need no proof and are labeled possibly stale. The `Anchor` message is the attended override and
-the one message that opens a blob without a proof: a rolled-back or desynchronised blob can be re-anchored
-only by the owner (signature, next nonce, this load's challenge, `seq_seen`, and since R12 `ops_seen` and the
+the one message whose proof is not compared with the value the blob expects. It still needs a live proof of the
+bound TPM, and a rolled-back or desynchronised blob can be re-anchored only by the owner (signature, next nonce,
+this load's challenge, `seq_seen`, and since R12 `ops_seen` and the
 owner's `expected_policy` — the policy first, `ARM_POLICY_MISMATCH`). Honest scope: the bound holds
 against root inside the VM; against the provider who owns a virtual TPM it reverts to the hot float. **R13 (F-2026-12-02-02, the auditor's PoC):**
 once a load has verified a proof of an anchored lineage, a blob WITHOUT an anchor is refused `TPM_REQUIRED` like a
 missing proof (rule 4) and `INSTALL` refuses `INSTALL_AFTER_ANCHOR` (rule 3; and `STATE_ROLLBACK` when the operation
 mark is above zero) — the keys-only INIT blob the host kept cannot start a second, unanchored lineage inside that
 process and sign proof-less from it. A fresh process has no such memory: that is the stated residual **C-R13-1**
-(`THREAT-MODEL.md §5`) — on the PAUSE build the reinstalled lineage is `NOT_ARMED` until the owner's `Arm`, and the
+(`THREAT-MODEL.md §5`) — on the PAUSE build the reinstalled lineage is `NOT_ARMED` until the owner's `Arm` (today an
+`INIT` of any other wallet arms it too, #166), and the
 owner's tool refuses that `Arm` fail-closed on the operations, `tpm_bound` and policy regressions against its record
 (C-R13-2); the mechanical belt, a counter proof at INSTALL time, is R14 (C-R13-4).
 
@@ -292,8 +297,10 @@ by itself). R7 makes the restart itself the gate:
   session mark to the armed blob's sequence and sets armed (C-R7-3: an armed process is never
   handed a blob older than the one it armed on). `INIT` arms the process it runs in. **Since R13 (F-2026-12-02-02, rule 1) the arm is not a flag but a binding to the
   blob that armed it** — its operation count and its anchor identity (the digest of the TPM attestation key and index
-  Name; zero for an unanchored state): `JUDGE`/`SIGN` ask `armed_for(ops, anchor)`, and a blob behind that count or of
-  another lineage is `NOT_ARMED`. A verified counter proof arms the load for the blob it opened (§4c), an accepted
+  Name; zero for an unanchored state): `JUDGE`/`SIGN` ask `armed_for(ops, anchor)`, and a blob behind that count or
+  bound to another TPM is `NOT_ARMED`. All unanchored states share the zero identity, so for them the arm does not tell
+  one wallet from another, and an `INIT`, which needs no signature, arms the load for every one of them (#166). A
+  verified counter proof arms the load for the blob it opened (§4c), an accepted
   `Arm`/`Anchor` for the blob it sealed, `INIT` for the keys-only blob at count 0. (From outside, rule 1 is shadowed by
   the operation mark and the tpm-less refusal; its own vectors are the `session.rs` unit tests.)
 - `STATUS` carries `boot_armed`, `boot_challenge`, `auto_arm`, and since R12 `ops`, `policy_digest` and `attest_sig`

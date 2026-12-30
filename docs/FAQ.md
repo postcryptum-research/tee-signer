@@ -112,7 +112,11 @@ scp ~/tee-owner/exchange/owner.pub ~/tee-owner/exchange/recovery.pub you@your-se
 
 **Before step 3, on a server that has a TPM:** do [the section on the TPM](#how-do-i-put-a-tpm-in-front-of-the-signer-r9) first and create the wallet bound to it. A wallet gets the TPM's chain index only at birth, never later, and without it the limit of issue #141 applies: every start you approve can leave an earlier approved copy signing beside the new one. There, skip the anchor steps, which are for a wallet that exists already, and follow "From the R14 build on". Its two `init` commands take the place of the `init` commands in steps 3 and 4 here (a second `init` on the server is refused: "already initialised"). Make the quote of step 3 between the two, and go on with `recovery-verify` in step 4.
 
-**On a server that has no TPM** steps 3 and 4 create a wallet without a TPM binding. We recommend a wallet that is born with the TPM's chain index; a later `anchor` cannot add it. Whoever runs a wallet without a TPM binding does so at their own risk, and `init` says so when it creates one.
+**On a server that has no TPM** steps 3 and 4 create a wallet without a TPM binding. We recommend a wallet that is
+born with the TPM's chain index; a later `anchor` cannot add it. Whoever runs a wallet without a TPM binding does so
+at their own risk, and `init` says so when it creates one. Today this risk includes a gap: root can have such a
+wallet sign on an older state without your approval
+([#166](https://github.com/postcryptum-research/tee-signer/issues/166)).
 
 **3. The server: `init`.** What happens physically: the two public keys go into the enclave.
 Inside it, 256 bits of hardware randomness become a 24-word BIP39 mnemonic and a BIP32 master
@@ -214,9 +218,11 @@ came earlier. The enclave is not involved and nothing is signed.
 
 **6. The mandate: written and signed on the laptop, handed to the server.** Start from the
 example in [`POLICY.md`](POLICY.md) §2: your cold-storage descriptor as a *trusted*
-destination with its own caps, `unlisted` caps for customer payouts (e.g. `maxPerTx` 1 000 000
-sat, `maxPerWindow` 5 000 000 sat), `limits.window` of 144 blocks, fee bounds,
-`validity.notAfterHeight` about a year ahead, `timelockBlocks` 144. The signed message names
+destination with its own caps, `return` caps for refunds to the address that paid (e.g.
+`maxPerTx` 1 000 000 sat, `maxPerWindow` 5 000 000 sat), a `voucher` cap for payouts you sign one
+by one, `limits.window` of 144 blocks, fee bounds, `validity.notAfterHeight` about a year ahead of
+the height you see today, `timelockBlocks` 144. Replace the example's key, address and fingerprint
+with your own, and leave `chain` out: `policy-build` below writes it. The signed message names
 the enclave and the next nonce, so the laptop needs the server's status file first.
 
 On the server:
@@ -256,13 +262,17 @@ comma-separated `http(s)://host:port`; any other URL is not saved, and a redirec
 followed), the token (in the sidecar's state volume: `docker exec
 tee-btcpay-tee-signer-1 cat /var/lib/signerd/token`), minimum confirmations, a fallback fee
 rate. Enable the **TEE signer** payout processor for the store's on-chain payouts; use **Send
-through the enclave** for manual sends. Create a small pull payment and a payout: the processor
-builds the PSBT, the enclave signs it, and `seq` in the status — the enclave's count of
-signatures — advances by one. The token rate-limits and keeps stray containers out; it is not a
+through the enclave** for manual sends. Create a small pull payment and a payout to an address
+the mandate allows: one of your trusted addresses, or an address you signed a voucher for
+(`owner-cli voucher`, under "How do I pay an address that is not on my list" below). The processor builds the
+PSBT, the enclave signs it, and `seq` in the status — the enclave's count of signatures —
+advances by one. A payout to any other address is not signed under a version 2 mandate: the
+plugin's log says that it waits for the owner's voucher. The token rate-limits and keeps stray containers out; it is not a
 secret in the threat model (an attacker who has it is still bound by the mandate).
 
 **8. After any restart of the signer** — a reboot, an update, a crash — the enclave signs nothing
-until you approve that start (R7). The status file says `boot_armed: false` and carries the
+until you approve that start (R7; a wallet without a TPM has a gap here, #166). The status file says
+`boot_armed: false` and carries the
 start's challenge; the plugin's settings page shows the same pause, with the challenge. Approve it the same way as any
 owner step: status file to the laptop, a signed message back.
 
@@ -301,10 +311,14 @@ set it up: ["How do I put a TPM in front of the signer?"](#how-do-i-put-a-tpm-in
 below.
 
 **What you get:** the seed is never a file; a stolen admin login, a bad plugin or a hacked BTCPay
-container can at most spend the current window's unlisted budget, to destinations capped per
-transaction — that window cap is the ceiling on the damage. Root on the server cannot read the
+container can at most do what the mandate lists. With the setup's version 2 example that is a
+payment to one of your trusted addresses, a return of a received coin to the address that paid
+it, and a payment you signed a voucher for, each within its caps. An address of the attacker's
+own is paid only if the coin came from it. Under a version 1 mandate with an `unlisted` budget
+they can also spend that budget in every window. Root on the server cannot read the
 seed, and cannot replay a window's payouts while you are away: that needs a restart, and a
-restarted enclave waits for your key (without a TPM, an earlier copy you approved and root left running does not wait: see "What can an attacker still steal?", case 3). You change the mandate, unfreeze or cancel by handing the
+restarted enclave waits for your key (without a TPM this does not hold today: see "What can an attacker still
+steal?", case 3). You change the mandate, unfreeze or cancel by handing the
 server a signed file; nobody has to be present for routine payouts.
 
 **What to know:** the project's own T2 node is a shared Azure VM; a production deployment wants
@@ -398,7 +412,7 @@ the BTCPay container) and talking to `signerd` with the token. Then they can:
   budget, within minutes and never more than the windows that have passed — `monitor` reports the standing feed as `FEED_STALL`); an older state is a **rollback** — but restoring the
   sidecar's state file needs root on the server, not a BTCPay login, and the restart it needs
   leaves the enclave unarmed until your key says otherwise (scenario 3 of "What can an attacker
-  still steal?").
+  still steal?", also on the gap without a TPM, #166).
 
 What they cannot do: change the mandate (it needs your owner key's signature with the next
 nonce), unfreeze, rotate the owner, or get the seed out of a T2 enclave. What you do: on the server,
@@ -409,9 +423,12 @@ unfreeze --key …` back; with the record the tool notes the unfreeze as yours �
 
 ### What can an attacker still steal?
 
-Written the way an attacker thinks: who they are, what they do, what they get. The amounts use
-the example mandate in [`POLICY.md`](POLICY.md): unlisted payouts capped at 0.01 BTC per
-transaction and 0.05 BTC per window of 144 blocks.
+Written the way an attacker thinks: who they are, what they do, what they get. The amounts are those of
+a version 1 mandate whose `unlisted` class, the allowance to any address, is capped at 0.01 BTC
+per transaction and 0.05 BTC per window of 144 blocks. The example in [`POLICY.md`](POLICY.md)
+is a version 2 mandate and has no such class. Under it the attacker of case 1 can pay one of
+your trusted addresses, send a coin back to the address that paid it within the `return` caps,
+or use a voucher that you signed. They can pay an address of their own only if the coin came from it.
 
 1. **Logged in as your BTCPay admin, or running a plugin they planted** (the November 2026 attack, as the press reported it). They make the enclave pay to their own addresses: 0.01 BTC per transaction, 0.05 BTC
    per window, then nothing until the next window — whether or not you are awake. They cannot take the rest
@@ -429,7 +446,18 @@ transaction and 0.05 BTC per window of 144 blocks.
    same window again — a restart takes seconds. Assume root drains the hot wallet's balance, a
    window at a time — *that was the gap R7 closes.* Restoring an old state file needs a restart,
    and a restarted enclave judges and signs nothing until you approve that start with your key
-   (`arm`): root gets a silent enclave, not a drain, while you are away. Without a TPM this has a limit. Your approval belongs to one running copy and does not end the approval of an earlier one, so every start you approve can leave one more copy signing, each with its own budget in every window, until the mandate expires, the machine is reset or you move the coins; a copy root keeps idle and feeds the blocks later can spend one budget for every window since the two parted, within minutes, before the first alarm; a freeze or a tightening reaches only the copy root passes it to (#141; a wallet born with the TPM's chain index does not have this). What remains, per start you approve after a rollback you did not notice: one
+   (`arm`): root gets a silent enclave, not a drain, while you are away. **Without a TPM this does not hold today**
+   ([#166](https://github.com/postcryptum-research/tee-signer/issues/166)): root can create an empty wallet of their
+   own in the restarted enclave, and that counts as your
+   approval too. Until this is fixed, root can spend the window's budget of such a wallet again after every
+   restart, without you. A start you do approve can cost the whole balance as well, because the approved copy
+   also accepts states that another start has sealed ([#171](https://github.com/postcryptum-research/tee-signer/issues/171)).
+   After both fixes a limit stays. Your approval belongs to one running copy and does not end the
+   approval of an earlier one, so every start you approve can leave one more copy signing, each with its own budget
+   in every window, until the mandate expires, the machine is reset or you move the coins; a copy root keeps idle
+   and feeds the blocks later can spend one budget for every window since the two parted, within minutes, before the
+   first alarm; a freeze or a tightening reaches only the copy root passes it to (#141; a wallet born with the TPM's
+   chain index does not have this). What remains, per start you approve after a rollback you did not notice: one
    window's budget for every window begun since the copy was made, and at least one (root can feed
    the blocks that already exist one window at a time, #138) — `arm` refuses when
    the enclave remembers fewer operations than you last saw, unless you override it in writing.
@@ -476,7 +504,8 @@ longer than your longest absence), and the recovery key cancels. The timelock is
 a version 2 mandate with vouchers on. There the owner key signs payments, and a thief who has it
 and the server pays up to the voucher cap per window without waiting.) Against root on the server: a
 rollback needs a restart, and a restarted enclave signs nothing until you approve that start with
-your key — at 3 a.m. it simply waits (scenario 3; pause build only, `AUTO_ARM` forfeits it).
+your key — at 3 a.m. it simply waits (scenario 3; pause build only, `AUTO_ARM` forfeits it; not yet
+without a TPM, #166).
 
 ### How do I watch for a change I did not sign? (`owner-cli monitor`)
 
@@ -556,8 +585,8 @@ every one of them has a refusal vector in the test suite. The classes:
 | outputs | `OUTPUT_SCRIPT_TYPE`, `CHANGE_INDEX_BEYOND_GAP`, `OPRETURN_FORBIDDEN` | change, or a payment to an address of this wallet, at an index far beyond the sealed bound (the bound follows the coins you spend by at most `ownIndexGap` per payout, so a wallet with many new receive addresses can be behind: pay to a change address or try again after a few payouts); an `OP_RETURN` the mandate does not allow |
 | caps | `CAP_TX`, `CAP_WINDOW`, `CAP_UNLISTED_TX`, `CAP_UNLISTED_WINDOW`, `CAP_TRUSTED_TX(label)`, `CAP_TRUSTED_WINDOW(label)` | the payout, or the window's running total, is above the mandate |
 | caps | `TRUSTED_USAGE_FULL` | the payout goes to a trusted destination with no spending in the window yet, while 64 trusted labels already hold spending there (labels an earlier update removed keep theirs until it leaves the window). Nothing is lost: retry after the oldest of them has left the window, at most a window and a sixth later |
-| fees | `FEE_ABS`, `FEE_RATE` | BTCPay's fee estimate is above the bounds (the rate is checked against a lower-bound size, so a fair fee on a large transaction can be over-refused — `maxFeeAbs` is the hard backstop) |
-| state | `NOT_ARMED`, `FROZEN`, `MANDATE_EXPIRED`, `CHAIN_STALE`, `CHAIN_REORG`, `STATE_UNSEALABLE` | the signer was restarted and you have not approved the start yet (`owner-cli arm`); someone froze the signer; `validity.notAfterHeight` passed; the header feed stopped or a reorg deeper than `maxReorg` happened; the sealed state does not open |
+| fees | `FEE_ABS`, `FEE_RATE`, `FEE_WINDOW` | BTCPay's fee estimate is above the bounds (the rate is checked against a lower-bound size, so a fair fee on a large transaction can be over-refused — `maxFeeAbs` is the hard backstop), or this fee would take the fees of the window above `maxFeePerWindow` |
+| state | `NOT_ARMED`, `FROZEN`, `MANDATE_EXPIRED`, `CHAIN_STALE`, `CHAIN_REORG`, `STATE_UNSEALABLE` | the signer was restarted and you have not approved the start yet (`owner-cli arm`); someone froze the signer; `validity.notAfterHeight` passed; the enclave has no block header at all (not on an installed wallet); a reorg deeper than `maxReorg` happened; the sealed state does not open |
 | freshness | `FRESHNESS_MISSING`, `FRESHNESS_SIG`, `FRESHNESS_TIP`, `FRESHNESS_SEQ_BEHIND` | only if `freshness.required` is set in the mandate — a developer option, off and not part of the product (`DESIGN.md` §3) |
 | owner messages | `POLICY_SIG`, `POLICY_NONCE`, `POLICY_NETWORK`, `POLICY_WALLET`, `POLICY_PENDING`, `ARM_CHALLENGE`, `ARM_SEQ_BEHIND` | signed by a key that is not the owner (a retired key, a pending one), a wrong nonce, a mandate for another wallet, a second change while one is pending; an `arm` for another start (a replay), or an `arm` that says you saw more operations than the enclave remembers (a rollback) |
 
@@ -573,8 +602,10 @@ window (the budget a payment used comes back 145 to 156 blocks after it for a wi
 `status` shows what is counted now), or raise the budget (timelocked). `FEE_RATE`: lower
 the fee target in BTCPay, or the plugin's fallback fee rate. `FROZEN`: find out who froze and why
 (the monitor's journal says) before you `unfreeze`. `MANDATE_EXPIRED`: install a new mandate with
-a later `notAfterHeight`. `CHAIN_STALE`: the sidecar's header feed from `bitcoind` is down — the
-enclave will not roll a window it cannot see. `CHAIN_REORG`: the chain is frozen after a reorg deeper
+a later `notAfterHeight`. `CHAIN_STALE`: the enclave has no block header at all, which does
+not happen on an installed wallet. A header feed that stands still has no refusal of its own: the window stops
+rolling, so a spent budget does not come back, and `monitor` reports `FEED_STALL`. `CHAIN_REORG`: the chain is
+frozen after a reorg deeper
 than `maxReorg` — the only policy update the enclave accepts now is a checkpoint re-pin (the checkpoint
 fields only, to a header of the live chain; it applies at once and ends the freeze); if a pending update
 was queued before the freeze, `cancel` it first (`POLICY_PENDING` tells you), then re-pin. `INPUT_NO_PREVTX`: the PSBT lacks full previous
@@ -737,7 +768,8 @@ entry afterwards if you wish; that update waits the timelock like any other chan
 
 The point: a thief with your owner key can only submit a loosening, and during the timelock you
 (or the recovery key) **cancel** it. That time is counted in blocks the signer has seen: a thief who is also root on the server, or a signer that stood still for a timelock, leaves you none. (With vouchers on in a version 2 mandate the owner key also signs
-payments, which do not wait: see "How do I pay an address that is not on my list" above.) One change in flight at a time: while one is pending, every
+payments, which do not wait: see "How do I pay an address that is not on my list" above.) One mandate change in
+flight at a time (a new owner key can wait beside it): while one is pending, every
 further update is refused (`POLICY_PENDING`), tightening included — your answer to a change you
 did not make is `freeze` + `cancel`, never a tightening over it. `status` shows the pending hash
 and height; so does every receipt.
@@ -1105,7 +1137,8 @@ the fixes are one round, R13 (`audit/REQ-r13-reaudit-*.md`). What you see:
   and is re-created at the migration.
 - **One thing stays, stated.** A fresh server process has no memory of a lineage: root can restart and install the kept
   keys-only blob into a new, unanchored wallet state. On the production (PAUSE) build that state signs nothing until you
-  `arm` it, and the tool refuses that `arm` on three distinct regressions — operations, the TPM binding, the policy —
+  `arm` it (today root can get past this too, #166), and the tool refuses that `arm` on three distinct regressions —
+  operations, the TPM binding, the policy —
   unless you override explicitly (and logs that you did). The counter proof at install time that closes this
   mechanically is the next round (R14).
 

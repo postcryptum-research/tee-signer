@@ -80,7 +80,7 @@ operation, and a *valid but older* blob is exactly what the freshness witness ex
 `STATE_INVALID` at the same door — before any gate reads a bound and before a counter proof is
 consumed: every bound was validated at its write site and the seal preserved it, so the re-check
 names that invariant where a reader looks for it, and in the MAC-less test build it is the guard.
-Contents:
+Contents (the first version; what is sealed today is in `ENCLAVE.md` §2 and `SPENDING-RULES.md` §2):
 
 ```
 SealedState v1 {
@@ -144,7 +144,9 @@ relies on, the first two are developer and audit tooling:
   the last link (the status itself is signed by the identity key; the owner's tool refuses one that is not). The
   nonce is consumed; a successful `Arm` ratchets the session mark to the armed blob's sequence, so
   an armed process can never be handed a blob older than the one it was armed on. Nobody has to be
-  awake: a rollback at night yields an enclave that is up and silent. Owner messages other than
+  awake: a rollback at night yields an enclave that is up and silent. (Not yet without a TPM: the arm is bound to the
+  operation count and the TPM, not to the wallet, so an `INIT` of any other wallet arms the load too, #166.)
+  Owner messages other than
   `Arm` are accepted while unarmed (a cancel or a tightening must not need an extra signature in
   an emergency; a loosening still waits its timelock, a freeze persists into the armed state).
   `owner-cli arm` keeps the highest sequence the owner has seen in the wallet record **on the
@@ -184,8 +186,8 @@ relies on, the first two are developer and audit tooling:
    destination in list order wins — under a derivation bound of 128 000 (`MAX_TRUSTED × MAX_BRANCHES ×
    MAX_GAP`, the validated worst case; 3.9 s measured in release on the dev laptop) that refuses
    `POLICY_TOO_EXPENSIVE` during the scan — unreachable for a mandate that passed `validate`.
-4. **Judge.** Invariants I5–I8 (`THREAT-MODEL.md §4`): per-tx caps, window budgets (window = 144
-   blocks from `window.start_height`; rolled forward from the verified best height), fee bounds
+4. **Judge.** Invariants I5–I8 (`THREAT-MODEL.md §4`): per-tx caps, window budgets (a sliding
+   window of `window.blocks`, `POLICY.md` §3, rolled forward with the verified best height), fee bounds
    (the fee-rate check uses a **lower-bound** vsize: own P2WPKH exact, foreign inputs at P2TR
    key-path size, shortest DER — a smaller vsize means a higher computed rate, so the estimate can
    only refuse more, never less), sighash, version, script types, payjoin rule. All arithmetic is
@@ -253,20 +255,24 @@ secp256k1). Both are later rounds; v1 is P-256 through `hw-signer`.
    documented limit; the recommended wallet is one born with the TPM's chain index (a later `anchor` gives the
    counter alone and cannot add it), and a wallet without a TPM binding is run at its owner's own risk.
 2. It then signs with the owner device (PIN + touch on a YubiKey), nonce = installed + 1.
-3. `signerd` submits; the enclave verifies: signature, `enclave_id` match, nonce, network match,
-   checkpoint not older than the current one.
+3. `signerd` submits; the enclave verifies: signature, `enclave_id` match, nonce, network and wallet match,
+   a changed checkpoint only to a header it has verified itself (`POLICY.md` §3, `chain`).
 4. **Tightening** (every field moves in the restrictive direction — defined field by field in
    `POLICY.md §5`; the classifier fails toward loosening on any field it cannot prove, auditor R6)
    applies at once. **Loosening** becomes `pending` with `activation_height =
    best_height + timelock` (timelock from the *installed* mandate). While pending, the installed
    mandate stays in force; `GET /v1/policy` and every receipt carry the pending hash.
 5. **Cancel**: a signed `Cancel { enclave_id, nonce }` by the owner **or** the recovery key clears
-   `pending`. **Freeze**: `POST /v1/freeze` needs no signature (anyone, fail-closed); **unfreeze**
+   the pending mandate and the pending owner key, unless their height has come (a due mandate that a frozen chain
+   holds back is still cleared). **Freeze**: `POST /v1/freeze` needs the server program's token but no signature
+   (fail-closed); **unfreeze**
    needs the owner's signature with a nonce. While a mandate is pending, **every** further update
-   refuses (`POLICY_PENDING`, tightening included) — one change in flight keeps the timelock
-   linear; the owner's answer to a malicious pending is therefore **freeze + cancel**, never a
+   refuses (`POLICY_PENDING`, tightening included) — one mandate change in flight keeps the timelock
+   linear (a new owner key can wait beside it); the owner's answer to a malicious pending is therefore
+   **freeze + cancel**, never a
    tightening over it (auditor, RESP-r1 D-7).
-6. When `best_height ≥ activation_height`, the pending mandate becomes installed on the next ecall.
+6. When `best_height ≥ activation_height`, the pending mandate is in force from the next payment, signature or
+   owner message on. Headers alone do not install it, and while the chain is frozen nothing does.
 
 The same family carries `Arm { boot_challenge, seq_seen, ops_seen, expected_policy }` (owner; §3, R7 and R12:
 approves one enclave load, verified against the challenge the enclave shell hands the pure core as data, the two
@@ -450,7 +456,7 @@ Facts that fix the shape:
 **Not in v1:** the PayJoin receiver (BIP78 signs synchronously inside the sender's request and
 needs the fork path), the Greenfield `signWithSeed` path (returns 503 on a cold wallet; callers
 use the plugin's processor or the PSBT round trip). `rules.payjoin` in the mandate is therefore
-`none` in v1 and the parser refuses foreign inputs regardless of the plugin.
+`none` in v1, and under `none` the enclave refuses every foreign input, whatever the plugin sends.
 
 **Fallbacks and the upstream path:** seam option A (`signerd --greenfield`: the sidecar drives a
 stock BTCPay through its Greenfield API for payouts and the PSBT round trip for sends) needs no
