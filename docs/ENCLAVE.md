@@ -140,7 +140,7 @@ no-monotonic-counter limit of Q3 in its sharpest form.
   signature and adds one to a blob's operation count, in any load. In a load nobody has approved the marks are 0, so
   an older blob can be frozen there until its count is past the current one's, and the operation mark of the next,
   approved load does not refuse it. The shell therefore keeps the highest **`nonce`** it has sealed as well, raised
-  and checked together with the operation mark (`check_ops(ops, nonce)`, `raise_ops(ops, nonce)`): `APPLY_MESSAGE`,
+  and checked together with the operation mark (`check_ops(ops, nonce, blob)` — the blob is B3's argument, below — and `raise_ops(ops, nonce)`): `APPLY_MESSAGE`,
   `FREEZE`, `HEADERS`, `JUDGE` and `SIGN` refuse a blob below it with `STATE_ROLLBACK`, and `INSTALL` presents 0.
   A state's `nonce` moves only with a verified signature of the owner's key or the recovery key, and an `Arm` uses
   one up, so a load the owner approved is one past every state from before that approval, whatever was done to
@@ -163,16 +163,17 @@ no-monotonic-counter limit of Q3 in its sharpest form.
   blob the last header update was made on stays good beside the update's result, until the next seal of any kind.
   That blob had to pass the same check itself, so the exception cannot bring in a foreign one. `INIT` is a seal too:
   in a running load it makes that load's wallet `STATE_ROLLBACK` until a restart (fail-closed; root can stop the signer
-  in many ways). The two hashes live in the session and are cleared by a reload; nothing sealed changes. After the
-  first seal this rule implies the three marks; they stay as a second line (the auditor's answer B3-2), and since no
-  answer shows them any more, a test build reads them directly (`test_support::marks`). What the rule leaves: a load
+  in many ways). The two hashes live in the session and are cleared by a reload; nothing sealed changes. The three
+  marks stay as a second line (the auditor's answer B3-2). For the states of one wallet this rule implies them after
+  the load's first seal, so a test build reads the two that refuse with the same code directly
+  (`test_support::marks`). For a second wallet in the load it does not (the next point). What the rule leaves: a load
   before its first seal takes any blob — a rollback across a restart the owner does not notice (#138), and each
   approved copy on its own lineage (#141). Only a TPM binding ends those, the chain index fully.
 - **One load serves one wallet, and the marks are the load's, not a wallet's (stated with REQ-r23, the auditor's
-  ruling of 2026-12-30).** The two marks are the highest sequence and operation count of whatever this load has
-  sealed or opened. If a host puts a second wallet through the same load, a state of the first with a lower count is
-  refused by the marks (`SEQ_BEHIND_SESSION`, `STATE_ROLLBACK`), possibly before the approval is asked for
-  (`NOT_ARMED`). Both are refusals: a mark shared by two wallets can only add one. The approval itself names the
+  ruling of 2026-12-30).** The three marks are the highest sequence, operation count and owner-message number of the
+  states this load has sealed. If a host creates a second wallet in such a load, every state of the first is refused
+  from then on, whatever its counts (B3, before the approval is asked for). The `INSTALL` of the second is refused as
+  well, by the marks, which B3 does not imply here. So the load serves neither until a restart. The approval names the
   wallet — the arm identity is `SHA-256("tee-signer/arm-id/v1" ‖ enclave id ‖ the TPM's identity, or 32 zero bytes)`
   (REQ-r23 A, issue #166) — so it refuses another wallet's state whatever the marks say. Nothing may come to rely on
   a load that serves several wallets.

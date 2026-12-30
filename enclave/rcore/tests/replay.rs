@@ -3418,8 +3418,9 @@ fn finding_issue_163_freeze_refuses_a_blob_below_the_mark() {
 }
 
 /// REQ-r23 B, B2 and B3 (issues #163, #171). The operation mark and the owner-message mark stay beside B3 as a second
-/// line (the auditor's answer B3-2). After a load's first seal B3 refuses every blob the marks would refuse, so no
-/// answer shows whether they still rise; this reads them.
+/// line (the auditor's answer B3-2). After a load's first seal B3 refuses, with the same code, every blob of that
+/// wallet the marks would refuse, so those answers do not show whether the marks still rise; this reads them. (The
+/// operation mark alone still refuses the `INSTALL` of a second wallet after an `INIT` in a running load.)
 #[test]
 fn finding_issue_163_the_marks_rise_at_every_seal() {
     let _guard = SESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());

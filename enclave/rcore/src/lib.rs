@@ -46,7 +46,7 @@ pub mod test_support {
     pub fn unseal_state(sealed: &[u8]) -> Option<signer_core::state::State> {
         crate::envelope::Envelope::unseal(sealed)?.state.clone()
     }
-    /// This load's operation mark and owner-message mark (REQ-r23 B3: no answer shows them any more).
+    /// This load's operation mark and owner-message mark (REQ-r23 B3 refuses first with the same code for the states of one wallet, so a test reads them).
     pub fn marks() -> (u64, u64) {
         crate::session::marks()
     }

@@ -63,8 +63,8 @@ case_r23() { GATE=gate_r23 case_ "$@"; }
 # SHARD=i/n runs every n-th case starting at the i-th (0-based), counted over ALL cases in file order — for the CI
 # workflow, which runs the shards side by side; every case is in exactly one shard whatever its name.
 idx=0; ran_cases=0
-case_() { # <name> <file> <sed-expr> <text that must be present after the edit>
-  local name=$1 file=$2 expr=$3 must=$4 out
+case_() { # <name> <file> <sed-expr> <text that must be present after the edit> [<text the gate's output must contain>]
+  local name=$1 file=$2 expr=$3 must=$4 sign=${5:-} out
   local mine=$idx; idx=$((idx + 1))
   if [ -n "${SHARD:-}" ] && [ $((mine % ${SHARD#*/})) != "${SHARD%/*}" ]; then return; fi
   if [ -n "${ONLY:-}" ] && ! [[ $name =~ $ONLY ]]; then return; fi
@@ -78,7 +78,9 @@ case_() { # <name> <file> <sed-expr> <text that must be present after the edit>
   out=$(${GATE:-gate})
   if ran "$out"; then head -6 <<<"$out" | sed 's/^/   /'; else sed 's/^/   /' <<<"$out"; fi
   if ! ran "$out"; then echo "   → the gate did not run after the edit (it does not build?) — a broken case"; [ "$rc" = 1 ] || rc=3
-  elif red "$out"; then echo "   → CAUGHT by $by"
+  elif red "$out" && [ -n "$sign" ] && ! grep -qF -- "$sign" <<<"$out"; then
+    echo "   → NOT CAUGHT as asked — the gate is red, but its output does not contain: $sign"; rc=1
+  elif red "$out"; then echo "   → CAUGHT by $by${sign:+ (the output contains: $sign)}"
   else echo "   → NOT CAUGHT — a hollow oracle"; rc=1; fi
   git checkout -- core/ enclave/rcore/src/
 }
@@ -193,9 +195,12 @@ case_ "R12 C-R12-4: the status attestation signs the wrong bytes (the digest dom
 # rules 2 and 4 and by every verified proof re-arming, so its vectors are the session.rs unit tests, not a gate case;
 # the F-03 ordering (activation before classification) has its vector in the rcore replay test (a due pending mandate
 # is not reachable from the dispatch seeds). The dispatch seeds S19/S20 reach every refusal below. ---
-# Since REQ-r23 B3 a load takes only its own last blob after its first seal, so no answer of the dispatcher shows the
-# two marks any more; they stay as a second line (the auditor's answer B3-2) and are held by the named tests: the
-# session's own unit test, and `finding_issue_163_the_marks_rise_at_every_seal`, which reads them.
+# Since REQ-r23 B3 a load takes only its own last blob after its first seal, and for the states of one wallet B3
+# refuses first with the code of the operation mark and the owner-message mark; those two stay as a second line (the
+# auditor's answer B3-2) and are held by the named tests: the session's own unit test, and
+# `finding_issue_163_the_marks_rise_at_every_seal`, which reads them. The sequence mark has a code of its own
+# (`SEQ_BEHIND_SESSION`), and the operation mark alone still refuses the `INSTALL` of a second wallet after an `INIT`
+# in a running load (dispatch seed-36).
 case_r23 "R13 rule 2 (F-2026-12-02-02 (d), L-01): the operation mark no longer refuses an older blob" \
   enclave/rcore/src/session.rs 's/ops >= HWM_OPS\.load\(Ordering::Acquire\)/ops.saturating_add(1) > 0/' 'ops.saturating_add(1) > 0'
 case_r23 "R13 rule 2: the operation mark no longer rises at the seal (a FREEZE or a tightening leaves the mark behind)" \
@@ -334,9 +339,11 @@ case_r23 "R23 B2 (#163): the owner-message half of the mark no longer refuses (a
 case_r23 "R23 B2 (#163): the owner-message mark no longer rises at the seal" \
   enclave/rcore/src/ops.rs 's/^(\s+)session::raise_ops\(s\.ops, s\.nonce\);$/\1session::raise_ops(s.ops, 0);/' 'session::raise_ops(s.ops, 0);'
 # B3 (issue #171; RESP-r23, fourth message). The first case is the auditor's condition on B3-4: with B3 alone taken
-# out, the two #166 tests answer NOT_ARMED where they expect STATE_ROLLBACK — part A is still there underneath.
+# out, the two #166 tests answer NOT_ARMED where they expect STATE_ROLLBACK — part A is still there underneath. A red
+# gate does not show that by itself (`foreign_state` is red without B3 whatever part A does: the co-author's review of
+# #169), so the case names the line the output must contain.
 case_r23 "R23 B3 (#171): a load works on a blob another load sealed again (part A must show underneath: NOT_ARMED)" \
-  enclave/rcore/src/session.rs 's/ \&\& own\(blob\)$/ \&\& (own(blob) || true)/' '&& (own(blob) || true)'
+  enclave/rcore/src/session.rs 's/ \&\& own\(blob\)$/ \&\& (own(blob) || true)/' '&& (own(blob) || true)' 'left: ["NOT_ARMED"]'
 case_r23 "R23 B3 (#171): the seal no longer notes the blob it sealed" \
   enclave/rcore/src/ops.rs 's/^(\s+)session::note_sealed\(&sealed, None\);$/\1let _ = \&sealed;/' 'let _ = &sealed;'
 case_r23 "R23 B3 (#171): the blob a header update was made on is no longer taken (a host that could not write the update stops)" \

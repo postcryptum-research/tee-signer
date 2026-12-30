@@ -192,8 +192,9 @@ pub fn note_sealed(blob: &[u8], fed: Option<&[u8]>) {
     OWN_SET.store(true, Ordering::Release);
 }
 /// Test builds only: the operation mark and the owner-message mark as they stand. Since REQ-r23 B3 a load takes
-/// only its own last blob after its first seal, so the two marks no longer show in any answer; a test reads them
-/// here, or a mark that stopped rising would go unseen.
+/// only its own last blob after its first seal, so for the states of one wallet B3 refuses first, with the same code
+/// (`STATE_ROLLBACK`); a test reads the two marks here, or one that stopped rising would go unseen. The operation
+/// mark still decides one answer by itself: the `INSTALL` of a second wallet after an `INIT` in a running load.
 #[cfg(feature = "test-init")]
 pub fn marks() -> (u64, u64) {
     ensure();
