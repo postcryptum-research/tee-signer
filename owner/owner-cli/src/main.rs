@@ -2318,24 +2318,28 @@ fn print_mandate_diff(installed: &Mandate, new: &Mandate) -> Result<Change, Immu
 /// REQ-r22 (issue #159): the lines above compare the trusted entries by label, so two mandates that differ only in
 /// the ORDER of their entries read "ok" on every line. The order is part of the policy — the first entry that covers
 /// an address decides its caps — and the enclave treats any change of it as a loosening. This is the line that says
-/// so; `None` when the labels stand in the same order, or when entries were added or removed (those show above).
+/// so; `None` when the labels that both lists hold stand in the same order (an entry added or removed shows above,
+/// and a swap next to it is still named here).
 fn order_line(installed: &Mandate, new: &Mandate) -> Option<String> {
     let labels = |m: &Mandate| m.destinations.trusted.iter().map(|t| t.label.clone()).collect::<Vec<_>>();
     let (a, b) = (labels(installed), labels(new));
-    let (mut sa, mut sb) = (a.clone(), b.clone());
-    sa.sort();
-    sb.sort();
-    if a == b || sa != sb {
+    let common = |x: &[String], y: &[String]| x.iter().filter(|l| y.contains(l)).cloned().collect::<Vec<_>>();
+    if common(&a, &b) == common(&b, &a) {
         return None;
     }
     Some(format!(
-        "  DIFF {:<28} installed: {}\n       {:<28} file:      {}\n       the ORDER of the trusted entries changed. The first entry that covers an address decides its caps, so the signer treats this as a LOOSENING and it waits the timelock, even if nothing else changed.",
+        "  DIFF {:<28} installed: {}\n       {:<28} file:      {}\n       the ORDER of the trusted entries changed. The first entry that covers an address decides its caps, so the signer treats this as a LOOSENING and it waits the timelock, even if nothing else changed. {OLD_BUILDS_ORDER}",
         "trusted (order)",
         a.join(", "),
         "",
         b.join(", ")
     ))
 }
+
+/// What the tool cannot see from the mandate: whether the signer it is sent to has the rule of REQ-r22. The builds
+/// before it compare the trusted entries by label, so the order line and the overlap warning say this beside the
+/// rule (the co-author's review of #169).
+const OLD_BUILDS_ORDER: &str = "A signer built before REQ-r22 (v0.1.0, the build of 2026-12-27) applies a changed order AT ONCE if nothing else in the update is looser.";
 
 /// REQ-r22 (the auditor's answer 1 in RESP-r22): the pairs of trusted entries that cover one address. The enclave
 /// accepts such a mandate; the first of the two in the list decides the caps of the shared addresses, and the second
@@ -2356,7 +2360,9 @@ fn trusted_overlaps(m: &Mandate) -> Vec<(String, String)> {
                 (
                     Matcher::Descriptor { xpub: x, branches: bx, gap: gx },
                     Matcher::Descriptor { xpub: y, branches: by, gap: gy },
-                ) => x == y && *gx > 0 && *gy > 0 && bx.iter().any(|b| by.contains(b)),
+                    // bytes 13.. are the chain code and the key; version, depth, parent and child number (0..13)
+                    // decide no address, so one key written with another header is the same key
+                ) => x[13..] == y[13..] && *gx > 0 && *gy > 0 && bx.iter().any(|b| by.contains(b)),
             };
             if hit {
                 out.push((a.label.clone(), b.label.clone()));
@@ -2370,7 +2376,7 @@ fn overlap_lines(m: &Mandate) -> Vec<String> {
     trusted_overlaps(m)
         .into_iter()
         .map(|(first, second)| {
-            format!("!! TWO TRUSTED ENTRIES COVER THE SAME ADDRESS: `{first}` and `{second}`. For every address both cover, the caps and the window of `{first}` apply, because it comes first in the list; those of `{second}` never do. If that is not what you mean, remove the address from one of them. The order of the list is part of the policy: changing it later is a loosening and waits the timelock.")
+            format!("!! TWO TRUSTED ENTRIES COVER THE SAME ADDRESS: `{first}` and `{second}`. For every address both cover, the caps and the window of `{first}` apply, because it comes first in the list; those of `{second}` never do. If that is not what you mean, remove the address from one of them. The order of the list is part of the policy: changing it later is a loosening and waits the timelock. {OLD_BUILDS_ORDER}")
         })
         .collect()
 }
@@ -3796,6 +3802,8 @@ fn main() -> Result<()> {
                     for (k, v) in &describe(&installed) {
                         println!("  {k:<28} {v}");
                     }
+                    // an overlap already in force shows here (docs/POLICY.md, "One entry for every address")
+                    print_overlaps(&installed);
                     print_payout_lines(&installed);
                 }
                 Some(path) => {
@@ -5166,6 +5174,18 @@ mod scan_cost_tests {
         }
         wide.destinations.trusted.push(d);
         assert_eq!(trusted_overlaps(&wide), [("cold".to_string(), "cold-wide".to_string())]);
+        // the same key written with another header (depth, parent, child number): the same addresses, so named
+        let mut header = plain.clone();
+        let mut h = header.destinations.trusted[0].clone();
+        h.label = "cold-header".into();
+        if let Matcher::Descriptor { xpub, .. } = &mut h.matcher {
+            xpub[4..13].copy_from_slice(&[0u8; 9]);
+        }
+        assert_ne!(h.matcher, plain.destinations.trusted[0].matcher, "another encoding");
+        header.destinations.trusted.push(h);
+        assert_eq!(header.validate(), Ok(()), "the enclave accepts it");
+        assert_eq!(trusted_overlaps(&header), [("cold".to_string(), "cold-header".to_string())]);
+        assert!(overlap_lines(&header)[0].contains("A signer built before REQ-r22"), "the old builds are named");
 
         // the order line: only when the same labels stand in another order
         assert_eq!(order_line(&plain, &plain), None);
@@ -5174,7 +5194,13 @@ mod scan_cost_tests {
         swapped.destinations.trusted.swap(0, 1);
         let line = order_line(&plain, &swapped).expect("a changed order");
         assert!(line.contains("installed: cold, exchange") && line.contains("file:      exchange, cold"), "{line}");
-        assert!(line.contains("LOOSENING"), "{line}");
+        assert!(line.contains("LOOSENING") && line.contains("applies a changed order AT ONCE"), "{line}");
+        // a swap next to an added entry, and next to a removed one, is still named
+        let mut swapped_and_more = swapped.clone();
+        swapped_and_more.destinations.trusted.push(tight.clone());
+        assert!(order_line(&plain, &swapped_and_more).is_some(), "an entry added beside the swap");
+        assert!(order_line(&swapped_and_more, &plain).is_some(), "an entry removed beside the swap");
+        assert_eq!(order_line(&behind, &plain), None, "an entry removed and no swap");
         assert_eq!(compare(&plain, &swapped), Ok(Change::Loosening), "and the enclave's rule agrees");
         assert_eq!(compare(&swapped, &plain), Ok(Change::Loosening));
     }

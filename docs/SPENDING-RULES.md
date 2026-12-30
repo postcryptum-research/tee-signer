@@ -4,7 +4,7 @@
 
 This page says when the enclave, the protected program that holds the wallet's key, signs a payment, and who may change that. It puts in one place what is spread over several documents. It is for auditors and for anyone who changes these rules in the code.
 
-Sections 2 to 7 were first written from the documents alone, without opening the code, and then held against the code at `e7f14c2faaf8f7e37cd66405b12b9d9a36bc455b`. They now state what the code does. The places changed by REQ-r23 (the findings of 2026-12-30, [D2] to [D4], [D6], [D7]) state the code of that round, which is in no build yet. A mark such as [Q3] points to a question the documents had left open, [D1] to a place where the code does something else than intended. Both are in section 9. If this page and the code differ, the code decides and the page has to be corrected.
+Sections 2 to 7 were first written from the documents alone, without opening the code, and then held against the code at `e7f14c2faaf8f7e37cd66405b12b9d9a36bc455b`. They now state what the code does. The places changed by REQ-r22 and REQ-r23 (the findings of 2026-12-30, [D1] to [D4], [D6], [D7]) state the code of that round, which is in no build yet. A mark such as [Q3] points to a question the documents had left open, [D1] to a place where the code does something else than intended. Both are in section 9. If this page and the code differ, the code decides and the page has to be corrected.
 
 Not covered: key formats, attestation, sealing, the checks on block headers, the parsing of a PSBT (the unsigned transaction), the BTCPay plugin, the owner's monitor.
 
@@ -182,7 +182,7 @@ An update is tighter only if every field is provably tighter or equal. Otherwise
 | `limits.maxPerTx`, `window.maxOutflow`, `maxFeeAbs`, `maxFeeRate`, `maxInputs`, `maxOutputs`, `ownIndexGap`, `maxReorg`, `maxTipLag`, `notAfterHeight`, `unlisted.*`, `return.*`, `voucher.maxPerWindow` | not higher |
 | `maxFeePerWindow` | not higher, or set for the first time |
 | `window.blocks`, `timelockBlocks` | not lower |
-| trusted entries | the same labels, each with the identical address, or descriptor and `gap`, and no limit higher. A changed order of the list is not noticed [D1] |
+| trusted entries | the same entries at the same positions: each with the same label and the identical address, or descriptor and `gap`, and no limit higher. Any change of the order is looser [D1] |
 | `payjoin`, `opReturn`, `rbf` | unchanged or moved toward `none`, `none`, `false` |
 | `freshness.required` | unchanged or newly `true` |
 | `witnessPubKey` | unchanged, or set for the first time [Q16] |
@@ -213,7 +213,7 @@ The properties:
 - **P6.** A return pays only the one script that funded the paying transaction, at most the value of the coin. A second one would spend the same coin, so it does not need (A).
 - **P7.** No signature exists before the host was given the charged state.
 - **P8 (A).** A looser mandate, or a new owner key by `RotateOwner`, is not in force before the best height has risen by the `timelockBlocks` installed at its acceptance. These are blocks the enclave has seen, not time. At most one of each waits. The exception is a re-pin: it is in force at once, and it can end the wait of a new owner key by moving the best height [Q5].
-- **P9.** What JUDGE accepts after a tighter update, it would have accepted in the same state without it. There are two exceptions. Today an update can also change the order of the trusted list [D1]. And a longer window has new buckets, in which the budget of a later payment can be back up to one bucket earlier than in the old ones. The limit within any W heights holds all the same.
+- **P9.** What JUDGE accepts after a tighter update, it would have accepted in the same state without it. There is one exception. A longer window has new buckets, in which the budget of a later payment can be back up to one bucket earlier than in the old ones. The limit within any W heights holds all the same. On the builds so far a tighter update can also change the order of the trusted list [D1].
 - **P10 (A).** Without new headers or a re-pin no budget comes back and no waiting change takes effect.
 - **P11.** After a restart nothing is judged or signed before an `Arm`, an `Anchor` or a TPM proof with the expected values, except in a build compiled with `AUTO_ARM`. On the builds so far this holds only for a state that is bound to a TPM [D6].
 - **P12 (A).** An owner's message is accepted at most once, by one enclave.
@@ -229,8 +229,6 @@ The properties:
 - On such a wallet a looser mandate or a new owner key will also wait 600 seconds of TPM time per block.
 - On every wallet `Arm` and `Anchor` will name the height the owner sees, and nothing will be signed below it (`CHAIN_BEHIND_OWNER`).
 - The server program will hold back a looser mandate or a new owner key while its newest block is older than 90 minutes or the enclave is behind it.
-
-**REQ-r22** ([#161](https://github.com/postcryptum-research/tee-signer/pull/161)), not built yet, is to make a changed order of the trusted list count as looser [D1].
 
 ## 9. Held against the code
 
@@ -263,7 +261,7 @@ Read at `e7f14c2faaf8f7e37cd66405b12b9d9a36bc455b`. The last column names the fu
 
 ### 9.2 Where the code does something else than intended
 
-The most serious ones were D6 and D7. D2, D3, D4, D6 and D7 are fixed in the source by REQ-r23 ([request](audit/REQ-r23-findings-2026-12-30-design.md), [answers](audit/RESP-r23-findings-2026-12-30-design.md)) and the fixes are in no build yet: `v0.1.0` and the build of 2026-12-27 behave as each entry says under "before the fix".
+The most serious ones were D6 and D7. D1 is fixed in the source by REQ-r22 ([request](audit/REQ-r22-trusted-order-design-2026-12-30.md), [answer](audit/RESP-r22-trusted-order-design-2026-12-30.md)), D2, D3, D4, D6 and D7 by REQ-r23 ([request](audit/REQ-r23-findings-2026-12-30-design.md), [answers](audit/RESP-r23-findings-2026-12-30-design.md)). The fixes are in no build yet: `v0.1.0` and the build of 2026-12-27 behave as each entry says under "before the fix".
 
 - **D1. The order of the trusted list ([#159](https://github.com/postcryptum-research/tee-signer/issues/159)).** Two entries can cover the same address, and the first one decides its limits. Before the fix an update that only swaps them counts as tighter and applies at once, and it can raise the limit of that address. **Fixed in the source (REQ-r22):** a tighter update keeps the same entries at the same positions, so any change of order waits the timelock. `v0.1.0` and the build of 2026-12-27 do not have the fix.
 - **D2. A new window length ([#164](https://github.com/postcryptum-research/tee-signer/issues/164)).** The past payments should count for one full window from the update. Before the fix they started to count anew at every payment that was refused, so if they left no room, every payout was refused from then on. **Fixed in the source (REQ-r23 C):** the move is made once, where the mandate changes (section 4).

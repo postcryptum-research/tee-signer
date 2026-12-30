@@ -33,7 +33,7 @@ with_raw_tail() { # <raw output> <filtered output>
 gate() {
   local raw
   raw=$(cd fuzz && cargo test -q --no-default-features --test replay -- --skip the_committed_seeds 2>&1)
-  with_raw_tail "$raw" "$(grep -E 'test result|fails its oracle|C-R10|C-R9|F10|Dec::|not reflexive|STATE_INVALID|POLICY_TOO_EXPENSIVE|R11|R12|R17|R20|ops|ARM_|P[1-6]: ' <<<"$raw" | sed 's/^thread.*panicked at //' | sort -u)"
+  with_raw_tail "$raw" "$(grep -E 'test result|fails its oracle|C-R10|C-R9|F10|Dec::|not reflexive|STATE_INVALID|POLICY_TOO_EXPENSIVE|R11|R12|R17|R20|R22 \(|ops|ARM_|P[1-6]: ' <<<"$raw" | sed 's/^thread.*panicked at //' | sort -u)"
 }
 # RED means the gate FAILED: cargo's own failure line, or the replay test naming an input that fails its oracle.
 # A green summary also contains the word "failed" ("8 passed; 0 failed"), so the word alone proves nothing.
@@ -360,7 +360,7 @@ case_r23 "R23 D2 (#165): an own input lifts the index bound to its own index aga
 case_r23 "R22 (#159): compare looks trusted entries up by label again (a swap is a tightening) — the named tests, and the harness's property on the deciding entry must say it" \
   core/src/mandate.rs 's/^    for \(o, n\) in ot\.iter\(\)\.zip\(nt\.iter\(\)\) \{$/    for (o, n) in ot.iter().filter_map(|o| nt.iter().find(|n| n.label == o.label).map(|n| (o, n))) {/' 'nt.iter().find(|n| n.label == o.label).map(|n| (o, n))) {' 'R22 (a→b): a Tightening moves the script'
 case_ "R22 (#159): compare looks trusted entries up by label again — the replay gate (the class property on the deciding entry)" \
-  core/src/mandate.rs 's/^    for \(o, n\) in ot\.iter\(\)\.zip\(nt\.iter\(\)\) \{$/    for (o, n) in ot.iter().filter_map(|o| nt.iter().find(|n| n.label == o.label).map(|n| (o, n))) {/' 'nt.iter().find(|n| n.label == o.label).map(|n| (o, n))) {'
+  core/src/mandate.rs 's/^    for \(o, n\) in ot\.iter\(\)\.zip\(nt\.iter\(\)\) \{$/    for (o, n) in ot.iter().filter_map(|o| nt.iter().find(|n| n.label == o.label).map(|n| (o, n))) {/' 'nt.iter().find(|n| n.label == o.label).map(|n| (o, n))) {' 'R22 (a→b): a Tightening moves the script'
 case_r23 "R22 (#159): a tightening no longer needs the two lists to be equally long" \
   core/src/mandate.rs 's/^    clear\(ot\.len\(\) == nt\.len\(\)\);$/    let _ = (ot.len(), nt.len());/' 'let _ = (ot.len(), nt.len());'
 echo "== $ran_cases of $idx cases run${SHARD:+ (shard $SHARD)}${ONLY:+ (ONLY=$ONLY)}"
