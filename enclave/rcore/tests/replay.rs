@@ -3403,3 +3403,61 @@ fn finding_issue_163_freeze_refuses_a_blob_below_the_mark() {
     let back = sealed(bare_apply(&stop, &unfreeze(2)));
     assert!(!status_of(&back).frozen);
 }
+
+/// REQ-r23 A, vector 5 (issue #166): a wallet created without a TPM and bound by a later `Anchor`. Its state from
+/// before the `Anchor`, and a new `INSTALL` of its first blob, are states without a TPM. After a restart the `INIT`
+/// of another wallet must not arm them. The threat model's row on the keys-only install (C-R13-1) rests on that.
+#[test]
+fn finding_issue_166_the_lineage_before_an_anchor_is_not_armed_by_another_wallet() {
+    let _guard = SESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let secp = Secp256k1::new();
+    let (owner, recovery, entropy) = (p256_key(0xa3), p256_key(0xb4), [0x35u8; 32]);
+    call(op::TEST_RESET_SESSION, &[]);
+    let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: recovery.pk, genesis: None };
+    let treq = proto::TestInitRequest { init, seed: entropy, identity_sk: [0x57; 32], state: vec![] };
+    let ir = proto::InitResponse::decode(&call(op::TEST_INIT, &treq.encode()).payload).unwrap();
+    let first_blob = ir.sealed.clone();
+    let (before, enclave_id) = install_first(&owner, ir);
+    // the owner binds the wallet to the TPM
+    let tpm = SoftTpm::new(0xe7, 0x5D, 500);
+    let st = status_of(&before);
+    let mut anchor = Message::Anchor {
+        enclave_id,
+        nonce: 1,
+        boot_challenge: st.boot_challenge,
+        ak_pk: tpm.ak.pk,
+        nv_name: tpm.name,
+        counter: tpm.counter,
+        chain: None,
+        seq_seen: 0,
+        ops_seen: 0,
+        expected_policy: st.policy_digest,
+        sig: [0; 64],
+    };
+    owner.sign(&mut anchor);
+    let r = anchor_call(&tpm, &before, &anchor);
+    assert!(r.ok, "{:?}", r.reasons);
+    assert!(status_of(&proto::SealedResponse::decode(&r.payload).unwrap().sealed).tpm_bound);
+
+    // a restart, and the host creates another wallet
+    call(op::TEST_RESET_SESSION, &[]);
+    let (a, b) = (p256_key(0xe2), p256_key(0xf2));
+    let other = proto::InitRequest { network: 3, owner_pk: a.pk, recovery_pk: b.pk, genesis: None };
+    assert!(call(op::INIT, &other.encode()).ok);
+    let w = wallet(&entropy, bitcoin::Network::Regtest, 1);
+    let data = payout_psbt(&secp, &w, 1, 5, 2_000_000, 900_000, 2_000).serialize();
+    // the state from before the Anchor
+    let pay = proto::SealedWith { sealed: before.clone(), data: data.clone(), extra: None }.encode();
+    assert_eq!(call(op::JUDGE, &pay).reasons, vec!["NOT_ARMED"], "the state from before the Anchor");
+    assert!(!status_of(&before).boot_armed);
+    // the first blob: its status says unarmed, and what a new INSTALL makes of it is unarmed too
+    assert!(!status_of(&first_blob).boot_armed, "the keys-only blob");
+    let mut again = proto::InitResponse::decode(&call(op::TEST_INIT, &treq.encode()).payload).unwrap();
+    again.sealed = first_blob;
+    call(op::TEST_RESET_SESSION, &[]); // the TEST_INIT above armed its own load: start over, then the foreign INIT
+    assert!(call(op::INIT, &other.encode()).ok);
+    let (reinstalled, _) = install_first(&owner, again);
+    assert!(!status_of(&reinstalled).boot_armed, "a new INSTALL of the first blob");
+    let pay = proto::SealedWith { sealed: reinstalled, data, extra: None }.encode();
+    assert_eq!(call(op::JUDGE, &pay).reasons, vec!["NOT_ARMED"], "the re-installed lineage");
+}
