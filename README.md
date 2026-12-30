@@ -131,7 +131,7 @@ on a cheap SGX1 box or on Azure DCsv3 with a YubiKey: the two worked setups in [
 |---|---|---|
 | The attacker logs in as BTCPay admin (the November 2026 attack, as reported) | the whole wallet is swept | at most the current window's budget; the merchant freezes |
 | A malicious plugin, or code execution inside the BTCPay container | same | same: the plugin can only *ask* the enclave |
-| Root on the server | same | **T2:** the seed stays out of reach. A rollback needs a restart, and a restarted enclave signs nothing until the owner arms it or the TPM proves the state is the latest; with the TPM's chain index (R18) only one copy of a state can sign, while a wallet on the counter alone keeps [issue #63](https://github.com/postcryptum-research/tee-signer/issues/63). **T1:** no better than today |
+| Root on the server | same | **T2:** the seed stays out of reach. A rollback needs a restart, and a restarted enclave signs nothing until the owner arms it or the TPM proves the state is the latest; with the TPM's chain index (R18) only one copy of a state can sign, while a wallet on the counter alone keeps [issue #63](https://github.com/postcryptum-research/tee-signer/issues/63), and without a TPM every start the owner approves can leave an earlier approved copy signing beside the new one ([issue #141](https://github.com/postcryptum-research/tee-signer/issues/141)). **T1:** no better than today |
 | The owner's device is stolen | — | a loosening waits the timelock; the recovery key cancels it |
 | The server dies, the disk is lost | the seed is in a backup, or gone | the recovery blob restores into any BIP84 wallet |
 
@@ -141,7 +141,7 @@ What an attacker can still steal, scenario by scenario: [`docs/HOW_IT_WORKS.md`]
 
 | Tier | Hardware | What it is |
 |---|---|---|
-| **T2** | SGX with FLC + DCAP (Azure DCsv3, Xeon E-2200+, Ice Lake+); `DisableDebug=1`, attested | **The product.** Everything T1 closes, plus the seed out of root's reach (up to the SGX threat model; side channels and microcode TCB excluded) |
+| **T2** | SGX with FLC + DCAP (Azure DCsv3, Xeon E-2200+, Ice Lake+); `DisableDebug=1`, attested | **The product.** Recommended with a wallet born bound to the server's TPM with its chain index (a physical TPM or a Trusted-Launch VM's virtual one); a wallet without a TPM binding is run at its owner's own risk ([FAQ](docs/FAQ.md)). Everything T1 closes, plus the seed out of root's reach (up to the SGX threat model; side channels and microcode TCB excluded) |
 | **T1** | SGX1 without Flexible Launch Control (cheap bare metal, e.g. Xeon E3 v5/v6) | **Build and test, not for money.** Closes every non-root compromise of the host (with `ptrace_scope ≥ 2`), but launches only in debug mode, which root can read; no remote attestation |
 | **T0** | software signer, no TEE | dev and CI only |
 

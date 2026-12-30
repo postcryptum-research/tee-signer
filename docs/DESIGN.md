@@ -149,7 +149,9 @@ relies on, the first two are developer and audit tooling:
   an emergency; a loosening still waits its timelock, a freeze persists into the armed state).
   `owner-cli arm` keeps the highest sequence the owner has seen in the wallet record **on the
   owner's machine** and refuses to arm an enclave that remembers less, with a loud, logged,
-  explicit override. Residual, per start the owner approves over a rollback they did not notice: one window's
+  explicit override. The approval belongs to one running enclave and has no end of its own: on a wallet without a
+  TPM, an earlier approved enclave that root left running keeps signing beside the newly approved one, each with
+  its own window and budget (#141); the chain index of R18 is what leaves one of them. Residual, per start the owner approves over a rollback they did not notice: one window's
   budget for every window begun since the copy was made, and at least one (#138: the approval compares
   counts, not the block height, and the existing headers can then be fed one window at a time). Opt-out only at build time (`AUTO_ARM=1`: the pause compiled out, its own
   MRENCLAVE, `auto_arm` in the card and status, never ceremony-signed); never a runtime switch.
@@ -247,7 +249,8 @@ secp256k1). Both are later rounds; v1 is P-256 through `hw-signer`.
    (C-R14's open residual, the C-R13-1 family). What narrows it there is on the owner's side: a copy of the record
    made after the install carries the history, and at nonce 0 the tool prints that the signer claims a first install,
    which the owner can contradict. The project's position (the owner's decision of 2026-12-30): this stays a
-   documented limit; a wallet without a TPM binding is not recommended and is run at its owner's own risk.
+   documented limit; the recommended wallet is one born with the TPM's chain index (a later `anchor` gives the
+   counter alone and cannot add it), and a wallet without a TPM binding is run at its owner's own risk.
 2. It then signs with the owner device (PIN + touch on a YubiKey), nonce = installed + 1.
 3. `signerd` submits; the enclave verifies: signature, `enclave_id` match, nonce, network match,
    checkpoint not older than the current one.

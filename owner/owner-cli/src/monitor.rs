@@ -1046,7 +1046,7 @@ pub fn pass(sd: &Signerd, cfg: &Cfg) -> Result<i32> {
             None => {
                 alarm = true;
                 codes.push("SPEND_WITHOUT_RECEIPT".into());
-                notes.push(format!("{txid} spends {net} sat of the wallet ({}) and no verified receipt names it — someone signed for this wallet outside the enclave: either the host replayed a forked blob (the freeze stops that) or the seed is out (then nothing stops it)", if *confirmed { format!("confirmed at {}", height.unwrap_or(0)) } else { "in the mempool".into() }));
+                notes.push(format!("{txid} spends {net} sat of the wallet ({}) and no verified receipt names it. Either the server kept the receipt back or ran more than one copy of the signer, or the seed is out. With the TPM's chain index a freeze stops the signer. Without a TPM, also reset the machine from outside and approve only one start after it (#141). On the TPM counter alone neither is enough (#63), and nothing stops a thief who has the seed. If in doubt, move the coins with the recovery key to a wallet with a new seed", if *confirmed { format!("confirmed at {}", height.unwrap_or(0)) } else { "in the mempool".into() }));
             }
             Some(r) if r.net_outflow != *net => {
                 warn = true;
@@ -1255,11 +1255,16 @@ pub fn pass(sd: &Signerd, cfg: &Cfg) -> Result<i32> {
                 codes.push("WITNESS_WITHHELD".into());
                 notes.push("this pass is an ALARM: no witness token issued — with freshness required the enclave stops signing once the last token is more than maxTipLag blocks behind its tip".into());
             }
-            Some(_) if tip_height == 0 => {
-                // no chain view this pass: a token over no tip would be the monitor lying to the enclave
+            Some(_) if tip_height == 0 || !chain.complete => {
+                // no chain view this pass, or a tip without the scan of our addresses (an explorer that failed in
+                // the middle): a token would say "nothing wrong up to this tip" about spends this pass never read
                 warn = true;
                 codes.push("WITNESS_SKIPPED".into());
-                notes.push("no chain view this pass: no witness token issued".into());
+                notes.push(if tip_height == 0 {
+                    "no chain view this pass: no witness token issued".to_string()
+                } else {
+                    "the chain scan did not complete this pass: no witness token issued (the next complete pass issues one)".to_string()
+                });
             }
             Some(k) => {
                 let built = (|| -> Result<Message> {
@@ -1678,6 +1683,17 @@ mod tests {
         tip: Option<u32>,
         on_receipts: Box<dyn Fn() + Send>,
     ) -> (String, Arc<Mutex<Vec<String>>>) {
+        fake_signerd_chain(receipts, status, tip, false, on_receipts)
+    }
+
+    /// The same, with an explorer that gives its tip and then fails on every address when `scan_fails` is set.
+    fn fake_signerd_chain(
+        receipts: serde_json::Value,
+        status: serde_json::Value,
+        tip: Option<u32>,
+        scan_fails: bool,
+        on_receipts: Box<dyn Fn() + Send>,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -1719,6 +1735,9 @@ mod tests {
                     ("POST", "/v1/message") => ("200 OK", "{}".to_string()),
                     ("GET", "/blocks/tip/height") if tip.is_some() => ("200 OK", tip.unwrap_or(0).to_string()),
                     ("GET", "/blocks/tip/hash") if tip.is_some() => ("200 OK", "11".repeat(32)),
+                    ("GET", p) if tip.is_some() && scan_fails && p.starts_with("/address/") => {
+                        ("502 Bad Gateway", "bad gateway".to_string())
+                    }
                     ("GET", p) if tip.is_some() && p.starts_with("/address/") => ("200 OK", "[]".to_string()),
                     _ => ("404 Not Found", "{\"error\":\"no such path\"}".to_string()),
                 };
@@ -1937,6 +1956,30 @@ mod tests {
             j.contains("WITNESS_REFUSED") && !j.contains("WITNESS_WITHHELD") && !j.contains("WITNESS_SKIPPED"),
             "{j}"
         );
+    }
+
+    /// Review of #142: an explorer that gives its tip and then fails on the addresses leaves a pass with a tip and
+    /// no spends to judge. That pass is only a WARN, and it must not issue a token: the token would vouch for a tip
+    /// whose spends were never read. The twin with a working explorer reaches the key.
+    #[test]
+    fn a_pass_whose_chain_scan_failed_issues_no_witness_token() {
+        let run = |name: &str, scan_fails: bool| {
+            let (url, calls) =
+                fake_signerd_chain(serde_json::json!([]), status_json(None), Some(120), scan_fails, Box::new(|| {}));
+            let (dir, mut cfg) = monitored(name, &url, &[], true);
+            cfg.witness_key = Some(dir.join("no-such-key").display().to_string());
+            let sd = Signerd { url, token: "t".into(), record: None, offline: None, out: None };
+            let code = pass(&sd, &cfg).unwrap();
+            let j = std::fs::read_to_string(dir.join("monitor.jsonl")).unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+            (code, j, count(&calls, "POST /v1/message"))
+        };
+        let (code, j, sent) = run("witness-scan-failed", true);
+        assert_eq!(code, 1, "{j}");
+        assert!(j.contains("CHAIN_SOURCE") && j.contains("WITNESS_SKIPPED") && !j.contains("WITNESS_REFUSED"), "{j}");
+        assert_eq!(sent, 0);
+        let (_, j, _) = run("witness-scan-ok", false);
+        assert!(j.contains("WITNESS_REFUSED") && !j.contains("WITNESS_SKIPPED") && !j.contains("CHAIN_SOURCE"), "{j}");
     }
 
     /// Review of #143, point 1: the owner signs a loosening WHILE a pass runs — after the pass read the record, and
