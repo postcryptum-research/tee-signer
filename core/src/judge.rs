@@ -276,9 +276,16 @@ fn judge_checks(
             OutputClass::OpReturn => {}
         }
     }
-    // own inputs raise the receive/change bound too (the enclave learns used indices from spends)
+    // own inputs raise the receive/change bound too (the enclave learns used indices from spends) — but only an
+    // input within the range an own output may use today, `ownIndexGap` above the bound this state holds (REQ-r23 D,
+    // issue #165). An input farther out is still spent; it no longer lifts the bound to its own index, which let a
+    // coin of dust at a far address open that region to own outputs.
     for i in &c.inputs {
         if let InputClass::Own { path, .. } = i {
+            let held = s.own_index_bound[path.branch as usize];
+            if path.index >= held.saturating_add(m.limits.own_index_gap) {
+                continue;
+            }
             let b = &mut new_bound[path.branch as usize];
             let next = path.index.saturating_add(1);
             if next > *b {
