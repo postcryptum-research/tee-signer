@@ -728,7 +728,7 @@ docker exec tee-btcpay-tee-signer-1 signerd status --state-dir /var/lib/signerd 
 scp you@your-server:tee-signer-exchange/policy.json you@your-server:tee-signer-exchange/status.json ~/tee-owner/exchange/
 cd owner/owner-cli/target/debug
 ./owner-cli policy-show --installed-file ~/tee-owner/exchange/policy.json --json ~/tee-owner/mandate-v2.json
-./owner-cli --status-file ~/tee-owner/exchange/status.json --wallet-record ~/tee-owner/wallet.json --out ~/tee-owner/exchange/policy-v2.msg policy-sign --json ~/tee-owner/mandate-v2.json --key tpm:0x81000100
+./owner-cli --status-file ~/tee-owner/exchange/status.json --wallet-record ~/tee-owner/wallet.json --out ~/tee-owner/exchange/policy-v2.msg policy-sign --json ~/tee-owner/mandate-v2.json --installed-file ~/tee-owner/exchange/policy.json --key tpm:0x81000100
 scp ~/tee-owner/exchange/policy-v2.msg you@your-server:tee-signer-exchange/
 ```
 
@@ -737,6 +737,25 @@ scp ~/tee-owner/exchange/policy-v2.msg you@your-server:tee-signer-exchange/
 ```sh
 docker exec tee-btcpay-tee-signer-1 signerd submit --state-dir /var/lib/signerd --file /exchange/policy-v2.msg --out /exchange/policy-v2.result.json
 ```
+
+Перед подписью `policy-sign` ещё раз показывает ту же разницу — с установленным мандатом **таким, каким его
+подтверждает анклав**: мандат из `policy.json` берётся, только если его хеш совпадает с `mandate_hash`
+подписанного статуса, поэтому берите оба файла одновременно (старый `policy.json` отвергается,
+`POLICY_SHOWN_MISMATCH`). Без `--wallet-record` ничего не подписывается (`POLICY_UPDATE_UNVERIFIED`; для установки — `POLICY_INSTALL_UNVERIFIED`), как и пока в анклаве ожидает изменение
+(`POLICY_PENDING`: отмените его или дождитесь). Если статус говорит, что ничего не установлено, а в вашей записи
+есть политика, инструмент останавливается (`POLICY_INSTALL_OVER_HISTORY`): отвечает состояние до вашей установки —
+посмотрите на сервер; `--nonce 0` повторяет потерянное сообщение установки.
+
+Одно ограничение этой последней проверки, прямо. Она держится на том, что в вашей записи есть история. Запись без
+истории — копия `wallet.json`, сделанная сразу после `init` и восстановленная позже, — выглядит для инструмента
+точно как кошелёк до первой установки. На кошельке, **рождённом с привязкой к TPM**, установку поверх
+установленного состояния отвергает сам анклав (доказательство счётчика и индекс цепочки говорят, что состояние
+старое). На кошельке **без TPM** этого не делает никто: сервер, перезапустивший подписанта на состоянии до вашей
+установки, получит ваш следующий мандат как первую установку — без показанной разницы и без задержки. Это
+отсутствие счётчика, который сервер не может отмотать назад, а не то, что может дать инструмент на стороне
+владельца; граница здесь — привязка к TPM при `init`. Если
+изменение ослабляет мандат, инструмент так и говорит и ждёт, пока вы наберёте `LOOSEN`; в скрипте, где терминала
+нет, то же самое говорится флагом `--confirm-loosening`. `policy-show` остаётся способом посмотреть без ключа.
 
 В файле результата — «применено» (ужесточение) или «ожидает» с высотой активации (ослабление).
 Файл — это намерение; запечатанное состояние — закон: правка JSON ничего не меняет, пока она не

@@ -1242,9 +1242,10 @@ fn describe(m: &Mandate) -> Vec<(String, String)> {
             let mut h = m.checkpoint.hash;
             h.reverse();
             format!(
-                "{} @ {} (bits {:08x}, period start {} bits {:08x})",
+                "{} @ {} (time {}, bits {:08x}, period start {} bits {:08x})",
                 hex::encode(h),
                 m.checkpoint.height,
+                m.checkpoint.time,
                 m.checkpoint.bits,
                 m.checkpoint.period_start_time,
                 m.checkpoint.period_bits
@@ -2222,6 +2223,79 @@ fn policy_findings(w: &WalletRecord, before: &WalletRecord, st: &serde_json::Val
     Ok(out)
 }
 
+/// The difference between the installed mandate and a new one, field by field (`policy-show`, `policy-sign`), and
+/// the enclave's own classification of the change (`signer_core::mandate::compare`).
+fn print_mandate_diff(installed: &Mandate, new: &Mandate) -> Result<Change, Immutable> {
+    let inst = describe(installed);
+    let nw = describe(new);
+    for (k, v) in &nw {
+        let old = inst.iter().find(|(ik, _)| ik == k).map(|(_, iv)| iv.clone());
+        match old {
+            Some(ref o) if o == v => println!("  ok   {k:<28} {v}"),
+            Some(o) => println!("  DIFF {k:<28} installed: {o}\n       {:<28} file:      {v}", ""),
+            None => println!("  NEW  {k:<28} {v}"),
+        }
+    }
+    for (k, v) in &inst {
+        if !nw.iter().any(|(nk, _)| nk == k) {
+            println!("  GONE {k:<28} {v}");
+        }
+    }
+    compare(installed, new)
+}
+
+/// Issue #125: the mandate an update is compared with. It is the installed one only if the ENCLAVE says so: the
+/// status must be attested (a wallet record given — without one nothing is signed), must show an installed
+/// mandate, and the mandate the owner was shown (`/v1/policy`, or the file carried from the server) must hash to
+/// the attested `mandate_hash`. A server that shows an older mandate, so that a loosening reads as a tightening
+/// or as no change, is refused here.
+fn installed_for_update(have_record: bool, st: &serde_json::Value, shown_mandate_hex: &str) -> Result<Mandate> {
+    if !have_record {
+        bail!("POLICY_UPDATE_UNVERIFIED: an update is signed only against the installed mandate as the enclave attests it — give --wallet-record <wallet.json>, so that the status is verified under the enclave's identity key; nothing was signed");
+    }
+    if st["installed"].as_bool() != Some(true) {
+        bail!("POLICY_UPDATE_UNVERIFIED: the attested status shows no installed mandate, so there is nothing to update (an install carries nonce 0); nothing was signed");
+    }
+    let attested = st["mandate_hash"].as_str().unwrap_or("").to_lowercase();
+    let shown = hex::decode(shown_mandate_hex).ok().and_then(|b| Mandate::decode(&b).ok()).ok_or_else(|| {
+        anyhow!("POLICY_SHOWN_MISMATCH: the installed mandate the server gave does not decode; nothing was signed")
+    })?;
+    let shown_hash = hex::encode(shown.hash());
+    if attested.is_empty() || shown_hash != attested {
+        bail!("POLICY_SHOWN_MISMATCH: the mandate shown as installed has hash {}…, the enclave attests {}… — an old or substituted mandate; the difference would be against the wrong one, so nothing was signed (take a fresh `signerd policy --out` file together with the status)",
+            &shown_hash[..16], &attested[..attested.len().min(16)]);
+    }
+    Ok(shown)
+}
+
+/// Review of #144, point 1: the nonce comes from the status, so the server chooses whether the update's checks
+/// run — a status that says "nothing installed" makes this an install, which shows no difference and asks nothing.
+/// An install is therefore signed only with the record (the status is then attested), and, when the record already
+/// holds a policy or counts — a state from before the owner's install is answering, or the wallet was initialised
+/// again — only if the owner typed `--nonce 0` (the way to repeat an install message that got lost).
+fn install_allowed(have_record: bool, record_has_history: bool, nonce_typed: Option<u64>) -> Result<()> {
+    if !have_record {
+        bail!("POLICY_INSTALL_UNVERIFIED: an install is signed only with --wallet-record <wallet.json> — without the record the status that says \"nothing installed\" is not verified; nothing was signed");
+    }
+    if record_has_history && nonce_typed != Some(0) {
+        bail!("POLICY_INSTALL_OVER_HISTORY: the enclave attests NO installed mandate, but your record holds a policy or counts — a state from before your install is answering (a rollback), or the wallet was initialised again. Signed now, this mandate would be a FIRST INSTALL for that state: no difference shown, no timelock. Nothing was signed. Look at the server first; to repeat an install message that was lost, say so with --nonce 0");
+    }
+    Ok(())
+}
+
+/// Issue #125: a loosening is signed only on a confirmation of its own — the flag, or the word typed at a
+/// terminal (`typed`: what was typed, `None` when there is no terminal to ask at).
+fn loosening_confirmed(flag: bool, typed: Option<&str>) -> Result<()> {
+    if flag {
+        return Ok(());
+    }
+    match typed {
+        Some(t) if t.trim() == "LOOSEN" => Ok(()),
+        Some(_) => bail!("LOOSENING_UNCONFIRMED: the confirmation was not typed; nothing was signed"),
+        None => bail!("LOOSENING_UNCONFIRMED: this update LOOSENS the mandate and there is no terminal to confirm it at — read the difference above and pass --confirm-loosening; nothing was signed"),
+    }
+}
+
 /// What an unarmed signer waits for (review of #143): on a wallet bound to a TPM nothing waits for the owner — the
 /// signer's next block or payout carries a counter proof, and that proof approves the start. Asking for an `arm`
 /// there would teach the owner to approve without looking.
@@ -2680,6 +2754,13 @@ enum Cmd {
         json: PathBuf,
         #[arg(long)]
         key: String,
+        /// For an update (no tunnel): the file `signerd policy --out …` wrote on the server, carried here. The
+        /// mandate in it is taken as the installed one only if its hash is the one the attested status names.
+        #[arg(long)]
+        installed_file: Option<PathBuf>,
+        /// For an update that LOOSENS, where no terminal is there to type the confirmation at (scripts).
+        #[arg(long)]
+        confirm_loosening: bool,
         /// override the nonce (default: installed + 1, or 0 when not installed)
         #[arg(long)]
         nonce: Option<u64>,
@@ -3549,10 +3630,9 @@ fn main() -> Result<()> {
             let installed = Mandate::decode(&hex::decode(p["mandate_hex"].as_str().unwrap_or(""))?)
                 .map_err(|_| anyhow!("installed mandate undecodable"))?;
             println!("installed (nonce {}):", p["nonce"]);
-            let inst = describe(&installed);
             match json {
                 None => {
-                    for (k, v) in &inst {
+                    for (k, v) in &describe(&installed) {
                         println!("  {k:<28} {v}");
                     }
                     print_payout_lines(&installed);
@@ -3560,23 +3640,11 @@ fn main() -> Result<()> {
                 Some(path) => {
                     let j: MandateJson = serde_json::from_str(&std::fs::read_to_string(path)?)?;
                     let new = to_mandate(&j)?;
-                    let nw = describe(&new);
-                    for (k, v) in &nw {
-                        let old = inst.iter().find(|(ik, _)| ik == k).map(|(_, iv)| iv.clone());
-                        match old {
-                            Some(ref o) if o == v => println!("  ok   {k:<28} {v}"),
-                            Some(o) => println!("  DIFF {k:<28} installed: {o}\n       {:<28} file:      {v}", ""),
-                            None => println!("  NEW  {k:<28} {v}"),
-                        }
-                    }
-                    for (k, v) in &inst {
-                        if !nw.iter().any(|(nk, _)| nk == k) {
-                            println!("  GONE {k:<28} {v}");
-                        }
-                    }
+                    let change = print_mandate_diff(&installed, &new);
+                    println!("UNVERIFIED preview: the installed side is as the server gave it, not attested — the authoritative difference is the one `policy-sign` prints before it signs");
                     print_scan_cost(&new);
                     print_payout_lines(&new);
-                    match compare(&installed, &new) {
+                    match change {
                         Ok(Change::Tightening) => println!("classification: TIGHTENING (applies at once)"),
                         Ok(Change::Loosening) => println!(
                             "classification: LOOSENING (waits {} blocks after acceptance)",
@@ -3590,12 +3658,13 @@ fn main() -> Result<()> {
                 println!("pending: {}", p["pending"]);
             }
         }
-        Cmd::PolicySign { json, key, nonce, dry_run } => {
+        Cmd::PolicySign { json, key, nonce, dry_run, installed_file, confirm_loosening } => {
             let j: MandateJson = serde_json::from_str(&std::fs::read_to_string(json)?)?;
             let m = to_mandate(&j)?;
             let sd = client(&cli)?;
             let enclave_id = sd.enclave_id()?;
             let st = sd.get("/v1/status")?;
+            let nonce_typed = *nonce;
             let nonce = match nonce {
                 Some(n) => *n,
                 None => {
@@ -3606,6 +3675,16 @@ fn main() -> Result<()> {
                     }
                 }
             };
+            if nonce == 0 {
+                let history = match &cli.wallet_record {
+                    Some(p) => {
+                        let w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(p)?)?;
+                        w.policy.is_some() || w.last_seen_ops.unwrap_or(0) > 0 || w.last_seen_seq.unwrap_or(0) > 0
+                    }
+                    None => false,
+                };
+                install_allowed(cli.wallet_record.is_some(), history, nonce_typed)?;
+            }
             println!(
                 "signing mandate {} for enclave {} at nonce {nonce}",
                 hex::encode(m.hash()),
@@ -3616,6 +3695,52 @@ fn main() -> Result<()> {
             }
             print_scan_cost(&m);
             print_payout_lines(&m);
+            // issue #125 (DESIGN "policy diff is mandatory before policy sign"): an update is shown against the
+            // installed mandate the enclave attests, and a loosening is signed only on a confirmation of its own
+            if nonce != 0 {
+                let shown = match installed_file {
+                    Some(f) => unwrap_server_file(serde_json::from_str(
+                        &std::fs::read_to_string(f).with_context(|| format!("reading {}", f.display()))?,
+                    )?)?,
+                    None => sd.get("/v1/policy").context("the installed mandate is needed for the difference: with no tunnel, write it on the server with `signerd policy --out <file>`, carry the file here and pass --installed-file <file>")?,
+                };
+                let installed = installed_for_update(
+                    cli.wallet_record.is_some(),
+                    &st,
+                    shown["mandate_hex"].as_str().unwrap_or(""),
+                )?;
+                println!(
+                    "the difference from the installed mandate {} (attested by the enclave):",
+                    hex::encode(installed.hash())
+                );
+                match print_mandate_diff(&installed, &m) {
+                    Ok(Change::Tightening) => println!("classification: TIGHTENING (applies at once)"),
+                    Ok(Change::Loosening) => {
+                        println!(
+                            "classification: LOOSENING (waits {} blocks after acceptance)",
+                            installed.timelock_blocks
+                        );
+                        if st["chain_frozen"].as_bool() == Some(true) && installed.checkpoint != m.checkpoint {
+                            println!("  BUT the signer is frozen by a deep reorg: a changed checkpoint is a re-pin and applies AT ONCE, at the same height too — it does not wait");
+                        }
+                        let typed = if !*confirm_loosening && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                            eprint!("This update LOOSENS the mandate. Type LOOSEN to sign it, anything else to stop: ");
+                            let mut line = String::new();
+                            std::io::stdin().read_line(&mut line)?;
+                            Some(line)
+                        } else {
+                            None
+                        };
+                        loosening_confirmed(*confirm_loosening, typed.as_deref())?;
+                    }
+                    Err(e) => bail!("POLICY_IMMUTABLE: this update changes a field no update may change ({e:?}); the enclave would refuse it; nothing was signed"),
+                }
+                // the enclave refuses every update while one is pending, and the refusal does not use up the nonce:
+                // a message signed now would stay valid, to be handed in after the pending change is in force
+                if !st["pending"].is_null() {
+                    bail!("POLICY_PENDING: a change is pending in the enclave ({}); it refuses every update until that one is in force or cancelled, and a message signed now would stay valid for later — nothing was signed. Cancel the pending change first, or wait for it and sign against the mandate then in force", st["pending"]);
+                }
+            }
             // WYSIWYS: what is hashed is exactly the canonical bytes shown above (hash line)
             let okey = open_locator(key)?;
             println!("signer (owner key): {}", hex::encode(okey.pk));
@@ -5520,6 +5645,76 @@ mod payouts_r20_tests {
         )
     }
 
+    /// Issue #125: an update is compared only with the mandate the enclave attests as installed.
+    #[test]
+    fn an_update_is_compared_only_with_the_attested_installed_mandate() {
+        let dests = |per_tx: u64| {
+            format!(r#"{{ "trusted": [], "unlisted": {{ "maxPerTx": {per_tx}, "maxPerWindow": 500000 }} }}"#)
+        };
+        let installed = mandate(1, &dests(100_000)).unwrap();
+        let older = mandate(1, &dests(900_000)).unwrap();
+        let st = |hash: &str, installed: bool| serde_json::json!({ "installed": installed, "mandate_hash": hash });
+        let hash = hex::encode(installed.hash());
+        let shown = hex::encode(installed.encode());
+        // the attested hash and the shown mandate agree: it is the basis of the difference
+        assert_eq!(installed_for_update(true, &st(&hash, true), &shown).unwrap().hash(), installed.hash());
+        // no record: the status is root's prose — refused before anything is compared or signed
+        let e = installed_for_update(false, &st(&hash, true), &shown).unwrap_err().to_string();
+        assert!(e.starts_with("POLICY_UPDATE_UNVERIFIED"), "{e}");
+        // the server shows an OLDER, looser mandate, against which the owner's loosening would read as a tightening
+        let e = installed_for_update(true, &st(&hash, true), &hex::encode(older.encode())).unwrap_err().to_string();
+        assert!(e.starts_with("POLICY_SHOWN_MISMATCH"), "{e}");
+        assert_eq!(
+            compare(&older, &mandate(1, &dests(500_000)).unwrap()),
+            Ok(Change::Tightening),
+            "what it would have hidden"
+        );
+        assert_eq!(compare(&installed, &mandate(1, &dests(500_000)).unwrap()), Ok(Change::Loosening));
+        // garbage, an empty attested hash, a keys-only state
+        assert!(installed_for_update(true, &st(&hash, true), "zz")
+            .unwrap_err()
+            .to_string()
+            .starts_with("POLICY_SHOWN_MISMATCH"));
+        assert!(installed_for_update(true, &st("", true), &shown)
+            .unwrap_err()
+            .to_string()
+            .starts_with("POLICY_SHOWN_MISMATCH"));
+        assert!(installed_for_update(true, &st(&hash, false), &shown)
+            .unwrap_err()
+            .to_string()
+            .starts_with("POLICY_UPDATE_UNVERIFIED"));
+    }
+
+    /// Review of #144, point 1: a status that says "nothing installed" turns an update into an install, which
+    /// shows no difference and asks nothing. With a record that has history, nothing is signed unless the owner
+    /// typed `--nonce 0`; without a record, nothing at all.
+    #[test]
+    fn an_install_over_a_record_with_history_is_not_signed() {
+        assert!(install_allowed(true, false, None).is_ok(), "the first install");
+        let e = install_allowed(true, true, None).unwrap_err().to_string();
+        assert!(e.starts_with("POLICY_INSTALL_OVER_HISTORY") && e.contains("--nonce 0"), "{e}");
+        assert!(install_allowed(true, true, Some(0)).is_ok(), "a lost install message, repeated on purpose");
+        for typed in [None, Some(0)] {
+            for history in [false, true] {
+                let e = install_allowed(false, history, typed).unwrap_err().to_string();
+                assert!(e.starts_with("POLICY_INSTALL_UNVERIFIED"), "{e}");
+            }
+        }
+    }
+
+    /// Issue #125: a loosening needs a confirmation of its own.
+    #[test]
+    fn a_loosening_is_signed_only_when_confirmed() {
+        assert!(loosening_confirmed(true, None).is_ok(), "the flag, for a script");
+        assert!(loosening_confirmed(false, Some("LOOSEN\n")).is_ok(), "the word, typed");
+        for typed in ["", "\n", "loosen", "y", "yes", "LOOSEN it"] {
+            let e = loosening_confirmed(false, Some(typed)).unwrap_err().to_string();
+            assert!(e.starts_with("LOOSENING_UNCONFIRMED"), "{typed:?}: {e}");
+        }
+        let e = loosening_confirmed(false, None).unwrap_err().to_string();
+        assert!(e.starts_with("LOOSENING_UNCONFIRMED") && e.contains("--confirm-loosening"), "{e}");
+    }
+
     fn mandate(version: u16, destinations: &str) -> Result<Mandate> {
         let j: MandateJson = serde_json::from_str(&json(version, destinations))?;
         to_mandate(&j)
@@ -5833,6 +6028,25 @@ mod payouts_r20_tests {
     /// The exact forms the owner types.
     #[test]
     fn the_commands_parse_in_the_form_the_documents_give() {
+        // the FAQ's update ("How do I change the mandate, day to day?")
+        let cli = Cli::try_parse_from([
+            "owner-cli",
+            "--status-file",
+            "status.json",
+            "--wallet-record",
+            "wallet.json",
+            "--out",
+            "policy-v2.msg",
+            "policy-sign",
+            "--json",
+            "mandate-v2.json",
+            "--installed-file",
+            "policy.json",
+            "--key",
+            "tpm:0x81000100",
+        ])
+        .unwrap();
+        assert!(matches!(cli.cmd, Cmd::PolicySign { installed_file: Some(_), confirm_loosening: false, .. }));
         // the FAQ's monitor command ("How do I watch for a change I did not sign?")
         let cli = Cli::try_parse_from([
             "owner-cli",
