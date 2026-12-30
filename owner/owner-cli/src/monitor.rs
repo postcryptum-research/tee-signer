@@ -212,6 +212,15 @@ impl Esplora {
     fn json(&self, path: &str) -> Result<serde_json::Value> {
         Ok(serde_json::from_str(&self.text(path)?)?)
     }
+    /// An answer that must be a JSON list. Anything else — an error sent as an object with status 200 by the
+    /// explorer or a proxy — is a failed read, never "no history": an empty default would look like a finished
+    /// scan without spends.
+    fn list(&self, path: &str) -> Result<Vec<serde_json::Value>> {
+        match self.json(path)? {
+            serde_json::Value::Array(a) => Ok(a),
+            _ => Err(anyhow!("{}{path}: the answer is not a list", self.base)),
+        }
+    }
     fn tip(&self) -> Result<(u32, String)> {
         let h: u32 = self.text("/blocks/tip/height")?.trim().parse()?;
         let hash = self.text("/blocks/tip/hash")?.trim().to_string();
@@ -220,8 +229,7 @@ impl Esplora {
     /// Every transaction touching `addr`: one call returns the mempool ones plus the first 25
     /// confirmed; the chain part is paged by 25 until a short page — complete for the address.
     fn address_txs(&self, addr: &str) -> Result<Vec<serde_json::Value>> {
-        let mut out: Vec<serde_json::Value> =
-            self.json(&format!("/address/{addr}/txs"))?.as_array().cloned().unwrap_or_default();
+        let mut out: Vec<serde_json::Value> = self.list(&format!("/address/{addr}/txs"))?;
         let mut confirmed_in_page = out.iter().filter(|t| t["status"]["confirmed"].as_bool() == Some(true)).count();
         let mut last = out
             .iter()
@@ -231,8 +239,7 @@ impl Esplora {
             .map(String::from);
         while confirmed_in_page >= 25 {
             let Some(l) = last.clone() else { break };
-            let page: Vec<serde_json::Value> =
-                self.json(&format!("/address/{addr}/txs/chain/{l}"))?.as_array().cloned().unwrap_or_default();
+            let page: Vec<serde_json::Value> = self.list(&format!("/address/{addr}/txs/chain/{l}"))?;
             confirmed_in_page = page.len();
             last = page.last().and_then(|t| t["txid"].as_str()).map(String::from);
             out.extend(page);
@@ -250,6 +257,14 @@ fn verified_receipts(
 ) -> Result<Vec<Verified>> {
     let lines = sd.get("/v1/receipts")?;
     verify_receipt_lines(&lines, &w.identity_pk, &w.enclave_id, codes, notes)
+}
+
+/// #146, for `arm` and `anchor`: the highest `seq` among the receipts the daemon gives that verify under the
+/// record's identity. `Ok(None)`: the daemon gave none that verify. The server can keep receipts back, so a low
+/// answer proves nothing; a high one does — the enclave signed it.
+pub fn max_receipt_seq(sd: &Signerd, w: &WalletRecord) -> Result<Option<u64>> {
+    let (mut codes, mut notes) = (Vec::new(), Vec::new());
+    Ok(verified_receipts(sd, w, &mut codes, &mut notes)?.iter().map(|r| r.seq).max())
 }
 
 /// The pure part: host-supplied receipt lines → the verified subset, with a code per rejected line.
@@ -1675,15 +1690,16 @@ mod tests {
         tip: Option<u32>,
         on_receipts: Box<dyn Fn() + Send>,
     ) -> (String, Arc<Mutex<Vec<String>>>) {
-        fake_signerd_chain(receipts, status, tip, false, on_receipts)
+        fake_signerd_chain(receipts, status, tip, None, on_receipts)
     }
 
-    /// The same, with an explorer that gives its tip and then fails on every address when `scan_fails` is set.
+    /// The same, with an explorer that gives its tip and then answers every address with the given status line and
+    /// body when `address_answer` is set (a failure, or an error dressed as a success).
     fn fake_signerd_chain(
         receipts: serde_json::Value,
         status: serde_json::Value,
         tip: Option<u32>,
-        scan_fails: bool,
+        address_answer: Option<(&'static str, &'static str)>,
         on_receipts: Box<dyn Fn() + Send>,
     ) -> (String, Arc<Mutex<Vec<String>>>) {
         use std::io::{BufRead, BufReader, Read, Write};
@@ -1727,8 +1743,9 @@ mod tests {
                     ("POST", "/v1/message") => ("200 OK", "{}".to_string()),
                     ("GET", "/blocks/tip/height") if tip.is_some() => ("200 OK", tip.unwrap_or(0).to_string()),
                     ("GET", "/blocks/tip/hash") if tip.is_some() => ("200 OK", "11".repeat(32)),
-                    ("GET", p) if tip.is_some() && scan_fails && p.starts_with("/address/") => {
-                        ("502 Bad Gateway", "bad gateway".to_string())
+                    ("GET", p) if tip.is_some() && address_answer.is_some() && p.starts_with("/address/") => {
+                        let (s, b) = address_answer.unwrap_or(("502 Bad Gateway", ""));
+                        (s, b.to_string())
                     }
                     ("GET", p) if tip.is_some() && p.starts_with("/address/") => ("200 OK", "[]".to_string()),
                     _ => ("404 Not Found", "{\"error\":\"no such path\"}".to_string()),
@@ -1952,12 +1969,13 @@ mod tests {
 
     /// Review of #142: an explorer that gives its tip and then fails on the addresses leaves a pass with a tip and
     /// no spends to judge. That pass is only a WARN, and it must not issue a token: the token would vouch for a tip
-    /// whose spends were never read. The twin with a working explorer reaches the key.
+    /// whose spends were never read. The twin with a working explorer reaches the key. The same for an explorer or
+    /// a proxy that sends its error as a JSON object with status 200 (review of #148): not a list, so not a history.
     #[test]
     fn a_pass_whose_chain_scan_failed_issues_no_witness_token() {
-        let run = |name: &str, scan_fails: bool| {
+        let run = |name: &str, answer: Option<(&'static str, &'static str)>| {
             let (url, calls) =
-                fake_signerd_chain(serde_json::json!([]), status_json(None), Some(120), scan_fails, Box::new(|| {}));
+                fake_signerd_chain(serde_json::json!([]), status_json(None), Some(120), answer, Box::new(|| {}));
             let (dir, mut cfg) = monitored(name, &url, &[], true);
             cfg.witness_key = Some(dir.join("no-such-key").display().to_string());
             let sd = Signerd { url, token: "t".into(), record: None, offline: None, out: None };
@@ -1966,11 +1984,19 @@ mod tests {
             let _ = std::fs::remove_dir_all(&dir);
             (code, j, count(&calls, "POST /v1/message"))
         };
-        let (code, j, sent) = run("witness-scan-failed", true);
-        assert_eq!(code, 1, "{j}");
-        assert!(j.contains("CHAIN_SOURCE") && j.contains("WITNESS_SKIPPED") && !j.contains("WITNESS_REFUSED"), "{j}");
-        assert_eq!(sent, 0);
-        let (_, j, _) = run("witness-scan-ok", false);
+        for (name, answer) in [
+            ("witness-scan-failed", ("502 Bad Gateway", "bad gateway")),
+            ("witness-scan-error-as-200", ("200 OK", "{\"error\":\"rate limited\"}")),
+        ] {
+            let (code, j, sent) = run(name, Some(answer));
+            assert_eq!(code, 1, "{j}");
+            assert!(
+                j.contains("CHAIN_SOURCE") && j.contains("WITNESS_SKIPPED") && !j.contains("WITNESS_REFUSED"),
+                "{name}: {j}"
+            );
+            assert_eq!(sent, 0);
+        }
+        let (_, j, _) = run("witness-scan-ok", None);
         assert!(j.contains("WITNESS_REFUSED") && !j.contains("WITNESS_SKIPPED") && !j.contains("CHAIN_SOURCE"), "{j}");
     }
 

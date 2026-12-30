@@ -42,7 +42,8 @@ The words used below:
 
 The product runs on tier **T2**: SGX with Flexible Launch Control and DCAP attestation — Azure
 DCsv3 (what the project runs), or Xeon E-2200+/Ice Lake+ bare metal with FLC enabled in the
-firmware. (Cheap SGX1 servers without FLC are the project's **build-and-test tier T1**: the
+firmware. Choose one with a TPM 2.0 as well, a physical one or the virtual one of a Trusted Launch VM: a
+wallet gets the TPM's chain index only when it is created (the setup below says where). (Cheap SGX1 servers without FLC are the project's **build-and-test tier T1**: the
 enclave runs there, but not for money — root reads a debug enclave.)
 
 Three things, kept apart, and nothing passes between them but files:
@@ -1044,7 +1045,10 @@ noticing — operations, signings and owner messages — and the policy you inst
 signer, anything pending, the keys, the TPM binding. A status it reads is believed only under the enclave's own
 signature (the identity key you attested at `init`); a status without it is `STATUS_UNATTESTED` and shows nothing.
 Before an `arm` or an `anchor` the tool compares: a count that went down is a rolled-back state (refused unless you
-repeat with `--i-have-investigated`, which is logged); a policy that differs from your record is printed in capitals
+repeat with `--i-have-investigated`, which is logged); with a live connection it also reads the signer's receipts,
+and a status whose `seq` is below a receipt the enclave signed is refused the same way — this needs nothing from your
+record, so a restored old `wallet.json` sees it too (without a tunnel the tool prints that the receipts were not
+compared; the server can also keep receipts back, so their silence proves nothing); a policy that differs from your record is printed in capitals
 with its direction ("you froze the signer, the enclave is NOT frozen"; "you installed X, the enclave holds Y") and
 the tool refuses to build the message over it. Your own operations are expected: a tightening you signed, a loosening
 going pending and activating, a cancel, an unfreeze, a rotation — the tool recorded them when you signed them, so
