@@ -417,7 +417,7 @@ nonce), unfreeze, rotate the owner, or get the seed out of a T2 enclave. What yo
 **freeze** — `docker exec tee-btcpay-tee-signer-1 signerd freeze --state-dir /var/lib/signerd
 --out /exchange/freeze.result.json`, no signature needed — look at the chain, clean the server,
 then hand it a signed `unfreeze` file from the laptop (status file over, `--wallet-record wallet.json --out unfreeze.msg
-unfreeze --key …` back; with the record the tool notes the unfreeze as yours — without it a monitor reads a reverted freeze and freezes again) — or a tightening first, which applies at once.
+unfreeze --key …` back; with the record the tool notes the unfreeze as yours — without it a monitor reads a reverted freeze and freezes again; with the record it also compares the frozen state with what you last saw and with the receipts, and refuses when the enclave remembers less: that state is an older one, and unfreezing it would put its older mandate back to work, issue #163. After you have found out why, `--i-have-investigated` signs anyway and is logged in the record) — or a tightening first, which applies at once.
 
 ### What can an attacker still steal?
 
