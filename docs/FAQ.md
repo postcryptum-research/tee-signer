@@ -111,6 +111,8 @@ scp ~/tee-owner/exchange/owner.pub ~/tee-owner/exchange/recovery.pub you@your-se
 
 **Before step 3, on a server that has a TPM:** do [the section on the TPM](#how-do-i-put-a-tpm-in-front-of-the-signer-r9) first and create the wallet bound to it. A wallet gets the TPM's chain index only at birth, never later, and without it the limit of issue #141 applies: every start you approve can leave an earlier approved copy signing beside the new one. There, skip the anchor steps, which are for a wallet that exists already, and follow "From the R14 build on". Its two `init` commands take the place of the `init` commands in steps 3 and 4 here (a second `init` on the server is refused: "already initialised"). Make the quote of step 3 between the two, and go on with `recovery-verify` in step 4.
 
+**On a server that has no TPM** steps 3 and 4 create a wallet without a TPM binding. We recommend a wallet that is born with the TPM's chain index; a later `anchor` cannot add it. Whoever runs a wallet without a TPM binding does so at their own risk, and `init` says so when it creates one.
+
 **3. The server: `init`.** What happens physically: the two public keys go into the enclave.
 Inside it, 256 bits of hardware randomness become a 24-word BIP39 mnemonic and a BIP32 master
 key; the account `m/84'/1'/0'` is derived; a second, small key is created — the enclave's
