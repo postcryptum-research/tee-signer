@@ -127,6 +127,19 @@ Considered and not proposed:
 5. Three entries rotated (no two adjacent swapped): `Loosening`.
 6. Fuzz: a swap of two entries as one more step of `mutate_mandate`, and the pair of vector 1 as a seed of
    `mandate_compare`; the target must stay green with the fix and fail without it.
+7. Two entries that do **not** overlap, swapped: `Loosening`. This is the owner who only sorts the file. The
+   tool's line for it: only the order changed, and this waits for the timelock.
+
+**The harness's class property, restated (the co-author's review of this request, PR #161).** He ran two pairs
+through `mandate_compare` at `e7f14c2`: the plain swap fails with C-R10-5, but the swap with one cap lowered by
+1 sat is a tightening in one direction only and stays green, because C-R10-5 needs both directions and the class
+property looks entries up by label as `compare` does (`fuzz/src/targets.rs:290-291`). The property is therefore
+stated on the entry that decides: **for every script that an installed entry covers, the first entry that covers
+it carries the same label in both lists whenever `compare` says `Tightening`.** With it the harness catches both
+pairs, and a later slip in `compare`. He also looked for a second way in which a tightening moves a script to
+another class and found none (`ownIndexGap` lowered: refused as `CHANGE_INDEX_BEYOND_GAP`, no fall into another
+class; `return` and `voucher` cannot appear or disappear in a tightening; the wallet cannot change; a move between
+versions always waits).
 
 Host side, same pull request as the code: `owner-cli`'s difference prints a line of its own when the order of the
 trusted entries changed, and `docs/POLICY.md` §5 names the order in its table.
