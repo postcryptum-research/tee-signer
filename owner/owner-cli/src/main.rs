@@ -1595,6 +1595,49 @@ fn authorize(cli: &Cli, f: impl FnOnce(&mut PolicyRecord)) -> Result<()> {
     Ok(())
 }
 
+/// The counts of an attested status against the record as it was read BEFORE that status, and against the receipts
+/// read before it: what `arm`, `anchor` and `unfreeze` refuse over. Returns the three counts and one line for every
+/// way in which the enclave remembers less than the owner has seen.
+fn count_regressions(
+    w: &WalletRecord,
+    st: &serde_json::Value,
+    receipt_seq: Option<u64>,
+) -> Result<(u64, u64, u64, Vec<String>)> {
+    let seq = json_u64(&st["seq"], "status seq")?;
+    let ops = json_u64(&st["ops"], "status ops")?;
+    let nonce = json_u64(&st["nonce"], "status nonce")?;
+    let (last_seq, last_ops, last_nonce) =
+        (w.last_seen_seq.unwrap_or(0), w.last_seen_ops.unwrap_or(0), w.last_seen_nonce.unwrap_or(0));
+    println!("enclave remembers seq {seq}, ops {ops}, nonce {nonce}; you last saw seq {last_seq}, ops {last_ops}, nonce {last_nonce}");
+    let mut regressions = Vec::new();
+    if seq < last_seq {
+        regressions.push(format!("seq {seq} < {last_seq} ({} signings undone)", last_seq.saturating_sub(seq)));
+    }
+    if ops < last_ops {
+        regressions.push(format!(
+            "ops {ops} < {last_ops} ({} operations undone — a tightening, a freeze or a signing)",
+            last_ops.saturating_sub(ops)
+        ));
+    }
+    if nonce < last_nonce {
+        regressions
+            .push(format!("nonce {nonce} < {last_nonce} ({} owner messages undone)", last_nonce.saturating_sub(nonce)));
+    }
+    // #146: a receipt carries the state's seq after its signing, so a status read AFTER the receipts (the order of
+    // `arm` and `anchor`, and of the monitor) can never attest less than a receipt the enclave signed. This needs nothing from the record: a restored old `wallet.json` sees it too.
+    if let Some(r) = receipt_seq.filter(|r| seq < *r) {
+        regressions.push(format!(
+            "seq {seq} < {r}, the seq of a receipt this enclave signed ({} signings undone; STATUS_BEHIND_RECEIPT)",
+            r.saturating_sub(seq)
+        ));
+    }
+    // REQ-r18 (RESP-r18 c5): a second child of the same parent, or a state from before unseen writes
+    if let Some(f) = chain_seen(st).as_ref().and_then(|now| chain_finding(w.last_seen_chain.as_ref(), now)) {
+        regressions.push(f);
+    }
+    Ok((seq, ops, nonce, regressions))
+}
+
 /// REQ-r12 §2.4(a–c): the one check behind `arm` and `anchor`. `w` is the record as read BEFORE the status
 /// (so the counts compare against what the owner saw, not against what `get` just raised). Refuses a regression
 /// of any of the three counts unless `--i-have-investigated`; prints the policy differences the record did not
@@ -1641,39 +1684,8 @@ fn override_check(
     what: &str,
     receipt_seq: Option<u64>,
 ) -> Result<OverrideBindings> {
-    let seq = json_u64(&st["seq"], "status seq")?;
-    let ops = json_u64(&st["ops"], "status ops")?;
-    let nonce = json_u64(&st["nonce"], "status nonce")?;
-    let (last_seq, last_ops, last_nonce) =
-        (w.last_seen_seq.unwrap_or(0), w.last_seen_ops.unwrap_or(0), w.last_seen_nonce.unwrap_or(0));
-    println!("enclave remembers seq {seq}, ops {ops}, nonce {nonce}; you last saw seq {last_seq}, ops {last_ops}, nonce {last_nonce}");
-    let mut regressions = Vec::new();
-    if seq < last_seq {
-        regressions.push(format!("seq {seq} < {last_seq} ({} signings undone)", last_seq.saturating_sub(seq)));
-    }
-    if ops < last_ops {
-        regressions.push(format!(
-            "ops {ops} < {last_ops} ({} operations undone — a tightening, a freeze or a signing)",
-            last_ops.saturating_sub(ops)
-        ));
-    }
-    if nonce < last_nonce {
-        regressions
-            .push(format!("nonce {nonce} < {last_nonce} ({} owner messages undone)", last_nonce.saturating_sub(nonce)));
-    }
-    // #146: a receipt carries the state's seq after its signing, so a status read AFTER the receipts (the order of
-    // `arm` and `anchor`, and of the monitor) can never attest less than a receipt the enclave signed. This needs nothing from the record: a restored old `wallet.json` sees it too.
-    if let Some(r) = receipt_seq.filter(|r| seq < *r) {
-        regressions.push(format!(
-            "seq {seq} < {r}, the seq of a receipt this enclave signed ({} signings undone; STATUS_BEHIND_RECEIPT)",
-            r.saturating_sub(seq)
-        ));
-    }
-    // REQ-r18 (RESP-r18 c5): a second child of the same parent, or a state from before unseen writes
+    let (seq, ops, nonce, regressions) = count_regressions(w, st, receipt_seq)?;
     let chain_now = chain_seen(st);
-    if let Some(f) = chain_now.as_ref().and_then(|now| chain_finding(w.last_seen_chain.as_ref(), now)) {
-        regressions.push(f);
-    }
     // What the message binds: the attested counts the owner has just been shown. The enclave reads them as a floor —
     // it refuses a blob that remembers less (`check_override_bindings`) — so the floor is what the owner saw in THIS
     // session, never an older record: with the record's counts here, a blob rolled back to anywhere between the
@@ -2840,6 +2852,10 @@ enum Cmd {
     Unfreeze {
         #[arg(long)]
         key: String,
+        /// Sign although the enclave remembers less than your record or a receipt shows (issue #163): the state
+        /// you would unfreeze is then an older one, with the mandate it had. Logged in the record.
+        #[arg(long)]
+        i_have_investigated: bool,
     },
     Rearm {
         #[arg(long)]
@@ -3857,8 +3873,33 @@ fn main() -> Result<()> {
             authorize(&cli, |p| p.authorized_cancel = true)?;
             submit_message(&sd, &msg)?;
         }
-        Cmd::Unfreeze { key } => {
+        Cmd::Unfreeze { key, i_have_investigated } => {
             let sd = client(&cli)?;
+            // Issue #163: an `unfreeze` names the enclave and the next number, not a state. Signed for an older
+            // state that root has frozen, it puts that state's mandate back to work. So the state is compared with
+            // the record first, as `arm` does: the record and the receipts BEFORE the status.
+            match cli.wallet_record.as_ref() {
+                None => eprintln!("note: no --wallet-record given — the state you unfreeze is NOT compared with what you last saw; an older state, with its older mandate, would be unfrozen unnoticed"),
+                Some(rec_path) => {
+                    let w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(rec_path)?)?;
+                    let receipt_seq = receipt_seq_for_override(&sd, &w);
+                    let st = sd.get("/v1/status")?;
+                    let (_, _, _, regressions) = count_regressions(&w, &st, receipt_seq)?;
+                    if !regressions.is_empty() {
+                        eprintln!("ROLLBACK SIGNATURE: {}. The frozen state is an older one than you last saw: unfreezing it puts its mandate back to work.", regressions.join("; "));
+                        if !*i_have_investigated {
+                            bail!("REFUSED to unfreeze over a rollback signature; after investigating, repeat with --i-have-investigated (logged in the record)");
+                        }
+                        let line =
+                            format!("{} unfreeze with --i-have-investigated over: {}", now_utc(), regressions.join("; "));
+                        eprintln!("ACCEPTED BY THE OWNER and logged: {line}");
+                        let _lock = lock_record(rec_path)?;
+                        let mut now: WalletRecord = serde_json::from_str(&std::fs::read_to_string(rec_path)?)?;
+                        now.rollback_acceptances.get_or_insert_with(Vec::new).push(line);
+                        write_record(rec_path, &now)?;
+                    }
+                }
+            }
             let okey = open_locator(key)?;
             let mut msg = Message::Unfreeze { enclave_id: sd.enclave_id()?, nonce: sd.next_nonce()?, sig: [0; 64] };
             sign_message(&okey, &mut msg)?;
@@ -5307,6 +5348,25 @@ pub(crate) mod reaudit_r13 {
             .expect("refused")
             .to_string();
         assert!(e.contains("is not the digest the enclave attests"), "{e}");
+    }
+
+    /// #163: what `unfreeze` compares before it signs. The record has seen nonce 3, ops 7, seq 1. A frozen state the
+    /// owner knows passes. The state of the finding does not: root froze an older state again and again, so its
+    /// operation count is high, but it has seen fewer of the owner's messages, and no freeze can raise that number.
+    #[test]
+    fn unfreeze_sees_an_older_state_by_the_owners_message_number() {
+        let (_, _, pk_hex) = identity();
+        let w = read(&record_file(None, 7, 1));
+        let current = attested([0xaa; 32], true, 8, 1, 3, true);
+        let st = verify_status_attestation(&daemon_json(&current, "", false), &pk_hex).expect("verifies");
+        let (seq, ops, nonce, found) = count_regressions(&w, &st, Some(1)).expect("reads");
+        assert_eq!((seq, ops, nonce), (1, 8, 3));
+        assert!(found.is_empty(), "{found:?}");
+        let older = attested([0xaa; 32], true, 40, 1, 2, true);
+        let st = verify_status_attestation(&daemon_json(&older, "", false), &pk_hex).expect("verifies");
+        let (_, _, _, found) = count_regressions(&w, &st, Some(1)).expect("reads");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("nonce 2 < 3") && found[0].contains("1 owner messages undone"), "{found:?}");
     }
 
     /// #146: the status is at seq 2 and a receipt the enclave signed carries seq 5 — a state from before that
