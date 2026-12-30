@@ -109,7 +109,13 @@ consequence of a stub; none depends on the key beyond that one bit, and none on 
   kernel within minutes (`records/b4a68619/whole/diffie_hellman-whole-run-2026-12-19.txt`). Earlier text here and
   in `REQ-r19-impl` said "the solver did not finish in 900 s, 6000 s and then six hours": those runs printed
   `unknown` and I took that for a timeout without checking how they ended; the script prints `unknown` for a killed
-  run too. A longer time limit cannot give this verdict on a machine we have.
+  run too. **Measured again on 2026-12-28, on `c5329419` on the build box under a 16 GiB limit**
+  (`records/c5329419/diffie_hellman-memory-2026-12-28/`, the container's memory sampled every 30 s): the pass with
+  no assumption was killed after about five minutes and the pass under the overflow assumption after about nineteen,
+  both at the limit. In the record run of `c5329419` the script was started with no memory limit on a machine with
+  62 GiB and swap, and there the time limits (900 s and 6000 s) ended the two passes instead, which is why that log
+  says "the time limit"; how much memory they took was not measured. So: no verdict in 100 minutes without a limit,
+  and none within 16 GiB. Whether more of both would give one is not known. On a shared machine set `MEMORY`.
 - These are hand-written scripts tied to this binary's addresses, not a mode of `ct-check.sh`. Rerun one with:
   `binsec -sse -sse-depth 50000000 -smt-timeout 20 -checkct -checkct-features control-flow,memory-access
   -checkct-leak-info instr -sse-script <name>.cfg enclave.so` in the pinned image. The `.log` beside each script
@@ -153,7 +159,7 @@ the record run above is the one to read for control flow and memory access.
 
 - **Whole operations as one piece.** `ct-check.sh` checks functions one at a time. `ChainKey::sign`,
   `ChainKey::derive` and `recovery::encrypt` are followed from entry to return only in the stubbed form of the
-  section above, with its assumptions; for the deployed binary `7aab5535` no such scripts exist.
+  section above, with its assumptions; for the binary `7aab5535` (retired 2026-12-27) no such scripts exist.
 - **Instructions whose time depends on their operands.** A jump-free, table-free function can still use `div`, or
   `mul` on a processor outside Intel's list of data-operand-independent timing. The tool does not list such
   instructions yet.
@@ -171,17 +177,19 @@ the record run above is the one to read for control flow and memory access.
 
 `records/<first 8 hex digits of MRENCLAVE>/` holds, per measured binary: `ct-check.log` (the run), `overflow-sites.txt`,
 `raw.txt` (the tool's output and the script per function), and `BUILD` (the full MRENCLAVE, the commit and the
-runner's run with the same measurement). Both records are one complete run each of the script as committed
+runner's run with the same measurement). The node runs `c5329419` (R19 and R20) since 2026-12-27; its record is one complete run of the same script
+(2026-12-27 19:48Z to 2026-12-28 05:04Z), function by function only: the whole-operation scripts and the multiplication
+pass below are tied to `b4a68619`'s addresses and were not repeated on it. What ties the two builds instead is `compare-builds.py` (this directory): it compares the instructions of the checked crates' functions, and of any function named after them, between two `enclave.so`, with addresses normalised; its output for the two builds is `records/c5329419/compare-builds.txt`, the command in `BUILD`. The two earlier records are one complete run each of the script as committed
 (2026-12-17 21:26Z to 2026-12-18 06:54Z, limits 900 s and 6000 s); the earlier logs, made while the script was
 still changing and patched by partial reruns, are in the branch's history only.
 
-| | `7aab5535` (deployed, R18) | `b4a68619` (R19) |
-|---|---|---|
-| addresses checked | 43 | 63 |
-| `secure` | 43 | 50 |
-| `secure*` | 0 | 9 |
-| `outcome` | 0 | 2 |
-| public-input by reach | 0 | 1 |
-| `unknown` | 0 | 1 (`diffie_hellman`; its two-part check is `whole/diffie_hellman.*`) |
-| public-input by name (not run) | 4 | 6 |
-| result line | every checked function is secure | NOT CLEAN, for the one `unknown` |
+| | `7aab5535` (R18, on the node until 2026-12-27) | `b4a68619` (R19, never on the node) | `c5329419` (R19 and R20, on the node since 2026-12-27) |
+|---|---|---|---|
+| addresses checked | 43 | 63 | 63 |
+| `secure` | 43 | 50 | 50 |
+| `secure*` | 0 | 9 | 9 |
+| `outcome` | 0 | 2 | 2 |
+| public-input by reach | 0 | 1 | 1 |
+| `unknown` | 0 | 1 (`diffie_hellman`; its two-part check is `whole/diffie_hellman.*`) | 1 (`diffie_hellman`; no two-part check on this binary) |
+| public-input by name (not run) | 4 | 6 | 6 |
+| result line | every checked function is secure | NOT CLEAN, for the one `unknown` | NOT CLEAN, for the one `unknown` |

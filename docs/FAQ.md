@@ -42,7 +42,8 @@ The words used below:
 
 The product runs on tier **T2**: SGX with Flexible Launch Control and DCAP attestation — Azure
 DCsv3 (what the project runs), or Xeon E-2200+/Ice Lake+ bare metal with FLC enabled in the
-firmware. (Cheap SGX1 servers without FLC are the project's **build-and-test tier T1**: the
+firmware. Choose one with a TPM 2.0 as well, a physical one or the virtual one of a Trusted Launch VM: a
+wallet gets the TPM's chain index only when it is created (the setup below says where). (Cheap SGX1 servers without FLC are the project's **build-and-test tier T1**: the
 enclave runs there, but not for money — root reads a debug enclave.)
 
 Three things, kept apart, and nothing passes between them but files:
@@ -52,7 +53,7 @@ Three things, kept apart, and nothing passes between them but files:
 - **a directory on each side** holds what is carried: `~/tee-owner/exchange/` on the laptop,
   `~/tee-signer-exchange/` on the server (the sidecar sees it as `/exchange`).
 
-Every block below says where it runs. There is no tunnel: `owner-cli` never talks to the server,
+Every block below says where it runs. There is no tunnel (the optional monitor, further down, is the one exception): `owner-cli` never talks to the server,
 the server never talks to the laptop, and a file moves with `scp` in either direction. Each
 side finishes its step and hands over a file; that is where one party's work ends and the
 other's begins.
@@ -92,14 +93,26 @@ cd owner/owner-cli/target/debug
 The recovery key asks a passphrase and goes on two USB drives in two places; the owner key lives
 inside the laptop's TPM (a YubiKey is setup 2; an encrypted keyfile on a third drive is the
 permitted floor). Write the passphrases down somewhere safe: nothing can recover them. A passphrase is at least 4
-characters — pick one you will still know in a year; the keyfile is scrypt-hardened and must never
-leave your machine, which is what a short passphrase relies on.
+characters — pick one you will still know in a year.
+
+**The recovery key's passphrase must be long.** That key is the one file here that is made to leave the machine: it
+lives on removable media. Whoever holds such a medium can try passphrases for as long as they like, and scrypt only
+makes each try slower: four digits are ten thousand tries, less than half an hour on an ordinary eight-core computer (one try takes about 0.6 s on one core). If the recovery
+blob is within the same person's reach (a copy of `wallet.json`), the passphrase is then all that stands between them
+and the seed. Use five or more random words, or fifteen or more random characters; the tool's floor of 4 is a floor, not
+advice. A passphrase this long gets written down: keep the note apart from the drives (a password manager will do);
+beside the drive it protects nothing. The same holds for an owner key kept as a file on a drive.
+If the passphrase of a key you already have is short, see [Can I change a keyfile's passphrase?](#can-i-change-a-keyfiles-passphrase).
 
 Carry the two public keys to the server:
 
 ```sh
 scp ~/tee-owner/exchange/owner.pub ~/tee-owner/exchange/recovery.pub you@your-server:tee-signer-exchange/
 ```
+
+**Before step 3, on a server that has a TPM:** do [the section on the TPM](#how-do-i-put-a-tpm-in-front-of-the-signer-r9) first and create the wallet bound to it. A wallet gets the TPM's chain index only at birth, never later, and without it the limit of issue #141 applies: every start you approve can leave an earlier approved copy signing beside the new one. There, skip the anchor steps, which are for a wallet that exists already, and follow "From the R14 build on". Its two `init` commands take the place of the `init` commands in steps 3 and 4 here (a second `init` on the server is refused: "already initialised"). Make the quote of step 3 between the two, and go on with `recovery-verify` in step 4.
+
+**On a server that has no TPM** steps 3 and 4 create a wallet without a TPM binding. We recommend a wallet that is born with the TPM's chain index; a later `anchor` cannot add it. Whoever runs a wallet without a TPM binding does so at their own risk, and `init` says so when it creates one.
 
 **3. The server: `init`.** What happens physically: the two public keys go into the enclave.
 Inside it, 256 bits of hardware randomness become a 24-word BIP39 mnemonic and a BIP32 master
@@ -158,6 +171,34 @@ prints the tier (`T2-release`), the xpub, the fingerprint and the stamp's public
 command reads it. `recovery-verify` decrypts the blob with the recovery key, derives the xpub
 from the mnemonic, compares it with the xpub the enclave reported, and prints only whether they
 match — never the words. Do it before any money arrives.
+
+**Then copy `wallet.json` to a second place.** The recovery blob is made once, at `init`; the signer does not
+store it. After this step it is in `wallet.json` and in the answer file `init-response.json`, which still lies in
+the exchange folder on the server and on the laptop — the same two machines, so that is no backup. If the laptop
+is lost and the server fails afterwards — or a cloud VM comes back on another physical host — the recovery key
+has nothing left to open, and the coins are gone with both recovery drives intact.
+
+- *For the seed, one copy is enough:* the blob never changes. Once the copy exists, delete the answer file in
+  both places (`rm ~/tee-owner/exchange/init-response.json`, and `ssh you@your-server rm
+  tee-signer-exchange/init-response.json`): for someone who finds a drive with the recovery key, that file is the
+  other half.
+- *For the check against a rollback, copy again:* a copy made now holds no policy and no counts. Its first status
+  read takes both from whatever the signer shows at that moment — a rolled-back state or someone else's mandate
+  becomes its starting point without a word. So copy `wallet.json` and the signed mandate file again after the
+  install and after every change of the mandate; and after restoring an older copy, compare the mandate in the
+  first status with that file before you approve anything (`arm`, `anchor`). The status shows only the mandate's
+  hash, `mandate_hash`; `./owner-cli policy-show --json <the signed mandate file> --installed-file <policy.json from the server>` prints
+  the hash of your file in its `hash` row (after `file:` when it differs from `policy.json`), and that value must
+  equal `mandate_hash` (with the tunnel of the monitor open, one pass of `monitor --once` with that file does the
+  same comparison and says `MANDATE_FILE_DIFFERS`). A copy older than your last change
+  reports `POLICY DIFFERS` — that is the copy being old, not an attack, but check it the same way.
+
+Where the copy goes is your decision; know two things about it. The file shows a reader the wallet's addresses
+and balance, through the xpub, and the hint on where the PIN is kept if you set one. And on the same medium as
+the recovery key it is the seed behind that key's passphrase alone — the reason that passphrase must be long
+(above). If you later want the two apart, deleting the copy does not do it — a deleted file can often be read
+back from a flash drive; what does is a fresh medium for the key, checked with `recovery-verify`, and the old
+medium destroyed.
 
 **5. Import the wallet into BTCPay as cold.** In the store's wallet setup, import
 `[<fingerprint>/84'/1'/0']<xpub>` (signet; both values are in `wallet.json`) as a watch-only
@@ -263,7 +304,7 @@ below.
 container can at most spend the current window's unlisted budget, to destinations capped per
 transaction — that window cap is the ceiling on the damage. Root on the server cannot read the
 seed, and cannot replay a window's payouts while you are away: that needs a restart, and a
-restarted enclave waits for your key. You change the mandate, unfreeze or cancel by handing the
+restarted enclave waits for your key (without a TPM, an earlier copy you approved and root left running does not wait: see "What can an attacker still steal?", case 3). You change the mandate, unfreeze or cancel by handing the
 server a signed file; nobody has to be present for routine payouts.
 
 **What to know:** the project's own T2 node is a shared Azure VM; a production deployment wants
@@ -352,8 +393,9 @@ the BTCPay container) and talking to `signerd` with the token. Then they can:
   server, they can read the enclave's memory — exactly as root can read today's BTCPay seed; see
   "What does root see?");
 - **break things** — stop the feed, delete files, restart `signerd` with an older sealed state.
-  None of that loosens the mandate. A withheld feed stops the windows from rolling (the current
-  window's remaining budget is all there is); an older state is a **rollback** — but restoring the
+  None of that loosens the mandate. A withheld feed stops the windows from rolling (while it is withheld, the current
+  window's remaining budget is all there is; when the held headers arrive, every window they begin brings its
+  budget, within minutes and never more than the windows that have passed — `monitor` reports the standing feed as `FEED_STALL`); an older state is a **rollback** — but restoring the
   sidecar's state file needs root on the server, not a BTCPay login, and the restart it needs
   leaves the enclave unarmed until your key says otherwise (scenario 3 of "What can an attacker
   still steal?").
@@ -362,8 +404,8 @@ What they cannot do: change the mandate (it needs your owner key's signature wit
 nonce), unfreeze, rotate the owner, or get the seed out of a T2 enclave. What you do: on the server,
 **freeze** — `docker exec tee-btcpay-tee-signer-1 signerd freeze --state-dir /var/lib/signerd
 --out /exchange/freeze.result.json`, no signature needed — look at the chain, clean the server,
-then hand it a signed `unfreeze` file from the laptop (status file over, `--out unfreeze.msg
-unfreeze --key …` back) — or a tightening first, which applies at once.
+then hand it a signed `unfreeze` file from the laptop (status file over, `--wallet-record wallet.json --out unfreeze.msg
+unfreeze --key …` back; with the record the tool notes the unfreeze as yours — without it a monitor reads a reverted freeze and freezes again) — or a tightening first, which applies at once.
 
 ### What can an attacker still steal?
 
@@ -387,25 +429,36 @@ transaction and 0.05 BTC per window of 144 blocks.
    same window again — a restart takes seconds. Assume root drains the hot wallet's balance, a
    window at a time — *that was the gap R7 closes.* Restoring an old state file needs a restart,
    and a restarted enclave judges and signs nothing until you approve that start with your key
-   (`arm`): root gets a silent enclave, not a drain, while you are away. What remains: one
-   window's budget per start you approve after a rollback you did not notice — `arm` refuses when
+   (`arm`): root gets a silent enclave, not a drain, while you are away. Without a TPM this has a limit. Your approval belongs to one running copy and does not end the approval of an earlier one, so every start you approve can leave one more copy signing, each with its own budget in every window, until the mandate expires, the machine is reset or you move the coins; a copy root keeps idle and feeds the blocks later can spend one budget for every window since the two parted, within minutes, before the first alarm; a freeze or a tightening reaches only the copy root passes it to (#141; a wallet born with the TPM's chain index does not have this). What remains, per start you approve after a rollback you did not notice: one
+   window's budget for every window begun since the copy was made, and at least one (root can feed
+   the blocks that already exist one window at a time, #138) — `arm` refuses when
    the enclave remembers fewer operations than you last saw, unless you override it in writing.
    *Pause build only: an `AUTO_ARM` build forfeits this, and the loss bound against root reverts
    to the hot-wallet float.* Keep the float small anyway: move what you do not need to cold storage
    (a trusted destination; the sweep is a payout you or a script create in BTCPay).
 4. **Your laptop stolen or controlled.** Routine payouts need no laptop, so nothing changes
-   there. With your owner key in hand — the keyfile and its passphrase, or the YubiKey and its PIN
+   there — unless you run `owner-cli monitor` on it: then it also holds the signer's token and a way to its port, and
+   the thief can ask for payouts inside the mandate, as root on the server can (case 3). Take that machine's SSH key off the server. With your owner key in hand — the keyfile and its passphrase, or the YubiKey and its PIN
    while you are not there — they can submit a *loosening* (a bigger budget, their address as
    trusted), which waits the timelock and which you cancel with the recovery key. **If your mandate
    has vouchers on (version 2), the owner key also signs payments:** with the key *and* access to
    the server they pay any address up to `voucher.maxPerWindow` per window at once — no timelock, no
-   cancel. Your answer is `owner-cli recover` with the recovery key: it replaces the owner key at once
-   and voids whatever is pending. A `freeze` does not hold (the stolen owner key unfreezes), and the
+   cancel. **If they are also root on the server, that cap does not hold them:** root restarts the signer
+   on an old copy of its state, the owner key signs the `anchor` that a rolled-back signer asks for, and the
+   window is empty again — at least one cap per restart, up to the whole balance (the same for the `unlisted`
+   budget of a version 1 mandate). Against a thief who is not root, your answer is `owner-cli recover` with the recovery key: it replaces the owner key at once
+   and voids whatever is pending. Against one who is also root it does not hold: root restores a copy of the state from before the
+   `recover`, in which the stolen key is still the owner key, and the thief signs that copy's `anchor`. If they may be
+   root, move the coins: restore the seed from the recovery blob on another machine and send everything to a
+   wallet with a new seed (["The server died…"](#the-server-died--the-disk-is-gone--the-provider-deleted-the-vm-are-the-coins-lost)). If the laptop may be controlled, do not open the recovery key on it: the recovery
+   blob is there too, and the two together are the seed. Use another computer, with a copy of `wallet.json`. A `freeze` does not hold (the stolen owner key unfreezes), and the
    zero cap is refused while the thief has a change pending. A controlled
    laptop can also show you one mandate and have the device sign another; a device with its own
    display is a later round.
 5. **The recovery key and the recovery blob, stolen together.** That is the seed: the whole hot
-   wallet. Keep them on different media in different places.
+   wallet. Keep them on different media in different places. The setup above opens the recovery key on your laptop, next to
+   `wallet.json`, which holds the blob: a laptop that is controlled at that moment has both. A separate machine for the
+   recovery key would remove that; the project does not require one.
 6. **Physical access to the CPU, Intel-level attacks** (side channels, microcode). Out of scope on
    every tier.
 
@@ -419,11 +472,77 @@ BTCPay — the attack that happened — the mandate is the hard bound: the encla
 beyond it, at 3 a.m. or at noon, and by the time you look in the morning the loss is one
 window's budget, not the wallet. A thief with your *owner* key can change nothing before the
 mandate's timelock runs out; the timelock is yours to set (`timelockBlocks`: a day, a week —
-longer than your longest absence), and the recovery key cancels. (One exception, yours to choose:
+longer than your longest absence), and the recovery key cancels. The timelock is counted in blocks the signer has seen, so it lasts its full length only while the signer keeps up with the chain. A thief who has the owner key and root can start an old copy of the state, or hold blocks back from the signer, and the change is then in force at once. When the signer has seen no new block for the length of the timelock (the node down or cut off), root is not needed for that. (One exception, yours to choose:
 a version 2 mandate with vouchers on. There the owner key signs payments, and a thief who has it
 and the server pays up to the voucher cap per window without waiting.) Against root on the server: a
 rollback needs a restart, and a restarted enclave signs nothing until you approve that start with
 your key — at 3 a.m. it simply waits (scenario 3; pause build only, `AUTO_ARM` forfeits it).
+
+### How do I watch for a change I did not sign? (`owner-cli monitor`)
+
+A timelock gives you time only if you look within it. `owner-cli monitor` is the tool that looks; whether
+to run it, and how often, is your choice — the signer works the same without it.
+
+It is the one command here that needs a live connection to the signer, so it needs two things the steps
+above did not: a **tunnel** and the signer's **token**. Both on your own machine, never on the BTCPay server:
+
+```bash
+# on YOUR machine. 1) the tunnel: your port 7390 becomes the server's loopback port 7390, where signerd listens
+ssh -N -L 7390:127.0.0.1:7390 <user>@<server> &
+# 2) the token signerd minted (the one the plugin uses), copied once into a file only you can read
+ssh <user>@<server> docker exec tee-btcpay-tee-signer-1 cat /var/lib/signerd/token > ~/tee-owner/token && chmod 600 ~/tee-owner/token
+# 3) the monitor: one pass every 5 minutes, one journal line per pass
+./owner-cli --signerd http://127.0.0.1:7390 --token-file ~/tee-owner/token --wallet-record ~/tee-owner/wallet.json monitor --wallet ~/tee-owner/wallet.json --mandate ~/tee-owner/mandate.json --journal ~/tee-owner/monitor.jsonl
+```
+
+The token lets its holder ask the signer for a signature inside the mandate and send a freeze — what
+BTCPay itself can do, nothing more; it signs no mandate change. `--once` makes a single pass and exits
+0 (OK), 1 (WARN) or 2 (ALARM), for a timer of your own. By default the chain is read from a public
+signet explorer; `--node-rpc` and `--node-cookie` point it at your own node instead.
+
+What the tunnel adds to your machine: the token and a way to the signer's port, so whoever takes the machine
+can ask for payouts inside the mandate ("What can an attacker still steal?", case 4). Two things keep that
+small. The monitor needs only the port, not a shell — and an account that may run `docker exec` is as good as
+root — so give the tunnel an SSH key of its own that the server limits to forwarding that one port (OpenSSH's
+`authorized_keys` options `restrict,port-forwarding,permitopen="127.0.0.1:7390",command="/bin/false"`; the last one matters: `restrict` alone still lets the key run commands; `ssh -N` asks for none. We have not tried this line
+ourselves). And `ssh -N -L` in the background does not come back after the laptop slept: three passes later
+that is `STATUS_SILENT`, an alarm every morning, soon ignored — run the tunnel under something that restarts
+it (`autossh`, or a user service with a restart rule). The tool keeps a small `wallet.json.lock` beside the
+record, so that the monitor and a command you run at the same time do not overwrite each other's change. Three
+commands write the record without that lock — `arm`, `anchor` and `attest --pin`: do not run one of them while you
+sign something in another window, or the other change can drop out of the record (the monitor would then report it
+as `POLICY_DIFFERS`).
+
+Each pass it reads the signer's status **only as signed by the enclave's stamp key** and compares it with
+your wallet record, the way `status`, `arm` and `anchor` do: the three counts first, then the policy. On an ALARM it sends a freeze (`--no-freeze`
+turns that off) — a freeze only stops signing, and lifting it takes your owner key.
+
+| code | verdict | what it means, what to do |
+|---|---|---|
+| `POLICY_DIFFERS` | ALARM | the enclave holds a pending mandate change, a pending owner-key rotation, another owner or recovery key, another mandate than your record signed, or a freeze of yours lifted. If it is yours — signed on another machine or without `--wallet-record` — run `status` with the record you signed it with and give the monitor that record. If it is not, someone has your owner key, and what helps depends on what you see. A change still **pending**: `cancel --key <owner or recovery key>` before its height buys time only — the thief still has the key and can hand the change in again; `recover` with the recovery key voids what is pending and replaces the owner key in one step. A change **already in force**, or a lifted freeze: a cancel does nothing, and `recover` replaces the key but leaves the thief's mandate in force — keep the signer frozen (the monitor froze it), `recover`, sign your own mandate again with the new key, and `unfreeze` only when the status shows yours installed. An owner key **already replaced**: only the recovery key still works (`recover`). And whoever handed the change in had the signer's token or a shell on the server, so root cannot be ruled out — against root `recover` does not hold ("What can an attacker still steal?", case 4): restore the seed on another machine and move the coins to a wallet with a new seed. |
+| `STATUS_BEHIND_RECEIPT` | ALARM | the enclave attests a lower `seq` than a receipt it signed itself carries: it runs on a state from before that signing. Unlike `COUNTS_BEHIND` this needs nothing from your record, so a restored old `wallet.json` sees it too. Root who keeps the signed payments back, and so their receipts, is not seen by it. After a rollback you accepted, the alarms do not end on this wallet. This code stays until the signer's `seq` has passed that receipt's, and from the first new payment on `SEQ_FORK` stays for good, because two payments then carry one `seq`. The monitor freezes the signer again in every pass, so an `unfreeze` lasts only until the next one. Move the coins to a new wallet, and run the monitor with `--no-freeze` only until that is done. With `freshness.required` the signer gets no token from the monitor during an alarm: there, restore the seed on another machine and move the coins from it. |
+| `COUNTS_BEHIND` | ALARM | the enclave attests a lower `seq`, `ops` or `nonce` than your record has seen: a signer restarted on an older state. Do not approve a start (`arm`, `anchor`) before you know why ("Before I re-arm or re-anchor, the tool now shows counts and a policy…"). |
+| `NOT_ARMED` | WARN | the signer restarted. On a wallet bound to the TPM nothing waits for you: the signer approves the start itself, with the counter's proof, at its next block or payout; if the warning stays while new blocks arrive, the proof does not agree with the state, and that is `anchor` — after you know why. On a wallet without a TPM the signer waits for your `arm` and refuses every payout until then; a restart you did not make is worth a look at the server first. |
+| `MANDATE_FILE_DIFFERS` | WARN | the `--mandate` file is not the mandate the enclave has installed — for instance you edited it for the next mandate, which is not signed or still waits. The caps and the end of the mandate in the report are then the file's: give the monitor a copy of the mandate in force. |
+| `STATUS_UNATTESTED`, then `STATUS_SILENT` | WARN, ALARM after 3 passes in a row (`--stall-after`) | the server returned no status, or one the enclave did not sign. While the status is silent a pending change cannot be seen and its timelock runs: look at the server. |
+| `MANDATE_ENDING`, `MANDATE_EXPIRED` | WARN | the mandate's `notAfterHeight` is 1008 blocks away or fewer (`--mandate-end-warn`), or passed: after it the enclave refuses every payout. A mandate with a later end is a loosening and waits the timelock first, so install it in time. |
+| `SPEND_WITHOUT_RECEIPT`, `CAP_EXCEEDED` | ALARM | the chain shows a spend of the wallet that no receipt of the enclave names, or more outflow in a window than the mandate allows. |
+| `RECEIPT_SIG`, `SEQ_FORK`, `SEQ_REGRESSION`, `OPS_REGRESSION` | ALARM | the receipts do not verify or do not form one sequence: the signs of a state rolled back. |
+| `FEED_STALL`, `CHAIN_REORG` | WARN then ALARM, ALARM | the signer has stopped following the chain, or froze itself on a deep reorg (see "Why was my payout refused?"). |
+| `WITNESS_WITHHELD` | with an ALARM | a mandate with `freshness.required` signs only while the monitor keeps issuing tokens; a pass that ends in ALARM issues none, so signing stops `maxTipLag` blocks after the last token. |
+| `WITNESS_SKIPPED` | WARN | the pass had no complete view of the chain — no tip, or a tip without the scan of the wallet's addresses (a block explorer that failed in the middle) — so it issued no token; the next complete pass issues one. |
+| `CHAIN_SOURCE`, `SIGNERD_UNREACHABLE`, `STATE_WRITE` | WARN | the monitor could not read its chain source, reach the signer or write its own files; the checks that needed them were skipped this pass. |
+
+Three limits, said plainly. The monitor sees what the server shows it: a server that answers nothing is a
+warning and then an alarm, not a proof of anything. And it compares with the record you gave it: after
+you sign a change yourself, the monitor must read the same `wallet.json`, or it will raise
+`POLICY_DIFFERS` on your own change. Third: the signature on a status says which enclave wrote it, not that
+no other copy of it runs ([#141](https://github.com/postcryptum-research/tee-signer/issues/141)). On a wallet
+without a TPM chain index, a thief who has the owner key and is root can hand a change to one copy and show the
+monitor another, which follows the chain and knows nothing of the change; the first sign is then the payment
+on the chain. Without a tunnel you can make the same comparison by hand whenever
+you carry a status file: `./owner-cli --status-file ~/tee-owner/exchange/status.json --wallet-record
+~/tee-owner/wallet.json status` prints `POLICY DIFFERS` for every difference.
 
 ### What exactly does the enclave refuse?
 
@@ -471,13 +590,25 @@ per-transaction cap, a destination the mandate forbids) switches the processor o
 after ten attempts — the log says so; cancel it and create a correct one. If the store's balance is
 below what a block explorer shows for the wallet, rescan (step 5 above). Restarting BTCPay does not
 touch the enclave (the sidecar keeps running, no `arm` is needed); restarting the sidecar does.
-A payout is never signed twice: when the node refuses the broadcast, the signed transaction is
-kept and rebroadcast; the enclave is not asked again.
+A payout is never signed twice: when the node refuses the broadcast, the enclave is not asked again.
+The payout stays `InProgress` under the transaction's id, BTCPay tries the same transaction once more,
+and the coins it spends are left out of later payouts. **Your step if the node still does not have
+it:** the plugin's log line ("broadcast refused by the node" or "the broadcast … did not complete")
+ends with the raw transaction; send those bytes yourself — on the node `bitcoin-cli sendrawtransaction
+<hex>`, or the broadcast page of a block explorer of that network. Do not cancel the payout and create
+it again unless the transaction can no longer be valid. The coins of the unsent transaction are kept
+out of later payouts, so a second payout is built from other coins and the first transaction stays
+valid next to it: if it reaches the node later — its bytes are in the log — **the payee is paid
+twice**, each payment signed inside your mandate's limits. If the transaction can no longer be valid
+(an input was spent elsewhere, or the node's policy will never take it), restart BTCPay: that
+releases the coins it held, and until then a payout that needs them fails with "CreatePSBT failed"
+and a log line that names the held transactions. Then cancel the payout and create it again; that
+costs a second signature and a second charge of the window.
 
 ### How do I pay an address that is not on my list — a refund, a new supplier — without an "any address" budget?
 
-*Version 2 mandates (REQ-r20). In the source from the R20 change; the deployed build of 2026-12-15 knows version 1
-only, so nothing here applies to it yet.*
+*Version 2 mandates (REQ-r20). In the source from the R20 change, and on the project's node since the build of
+2026-12-27; a node on an earlier build knows version 1 only.*
 
 A version 2 mandate has no `unlisted` budget. An address you did not list is paid in one of two ways
 ([`POLICY.md`](POLICY.md), "`destinations`, version 2"):
@@ -492,12 +623,17 @@ Neither is on unless you write it; `owner-cli policy-build`, `policy-show` and `
 gives away before you sign the mandate.
 
 **What turning vouchers on costs you: your owner key becomes a key that pays.** Without vouchers a stolen owner key
-can only submit a change that waits the timelock, and you cancel it. With vouchers on, whoever holds the owner key
+can only submit a change that waits the timelock, and you cancel it (the timelock is counted in blocks the signer has seen: against a thief who is also root, or on a signer that stood still that long, it does not hold). With vouchers on, whoever holds the owner key
 *and* can reach the signer (the server) pays any address up to `voucher.maxPerWindow` per window, at once: a voucher
-does not wait and the recovery key cannot cancel it. So set that cap to what you can lose in one window, keep the
-owner key on a YubiKey (touch for every signature). If the key is gone, the one answer that holds is
+does not wait and the recovery key cannot cancel it. **The cap is the limit only while that thief is not root on
+the server.** Root can restart the signer on an old copy of its state; the signer then refuses to work until the
+owner's `anchor`, and the stolen owner key signs it. The window comes back empty, so each restart gives the cap at least once
+more, up to the whole balance. So set that cap to what you can lose in one window, keep on the hot wallet only what
+you can lose altogether, and keep the owner key on a YubiKey (touch for every signature). If the key is gone and the thief is not root, the answer is
 `owner-cli recover` with the recovery key: it replaces the owner key at once and voids whatever is pending, and
-vouchers of the old key are refused from then on. `freeze` does not hold against this thief (the owner key
+vouchers of the old key are refused from then on. A thief who is also root can undo it (root restores a copy of the
+state from before the `recover`, and the stolen key signs that copy's `anchor`): there, restore the seed from the
+recovery blob on another machine and send everything to a wallet with a new seed. `freeze` does not hold against this thief (the owner key
 unfreezes), and a zero cap is refused while a change of theirs is pending (`POLICY_PENDING`).
 
 **Signing a voucher** (on your machine; no connection to the server is made):
@@ -509,7 +645,10 @@ owner-cli voucher --wallet wallet.json --key piv:9a \
 
 `wallet.json` is your wallet record (it names the enclave the voucher is for). `--not-after` is a block height: the
 enclave refuses the voucher after it, and refuses one that reaches more than 2 016 blocks (about two weeks) above its
-chain tip. You enter the PIN and touch the key as for any owner signature. The command prints `voucher hex: …`; that
+chain tip. With `--status-file <status.json from the server>` before the word `voucher`, the command checks both
+against the height in that file — as the enclave signed it, verified under the identity key in `wallet.json` (a status
+that does not verify is refused, `STATUS_UNATTESTED`) — and signs nothing if the voucher could not pay (`VOUCHER_EXPIRED`,
+`VOUCHER_TOO_FAR`); without it, it says that the height was not checked. You enter the PIN and touch the key as for any owner signature. The command prints `voucher hex: …`; that
 line is what pays. It is not a secret — it pays only the address in it — and the enclave pays it once.
 
 **Paying with it, and returning a coin, from your machine:**
@@ -526,9 +665,38 @@ transactions that funded the customer's payment from the block explorer and atta
 itself and trusts none of it. The tool refuses here, in words, what the enclave would refuse: a payment that came
 from several addresses (that refund needs a voucher), a coin on the change branch, an amount above the voucher.
 
-**What the BTCPay plugin does today:** it does not yet attach return marks or vouchers to the payouts it builds.
-Under a version 2 mandate its automated payouts to an address off your list are refused with `DEST_UNKNOWN`; sweeps to
-trusted destinations work as before.
+**What the BTCPay plugin does with such a payout** (in the source; the test node still runs the build of 15 December).
+It asks the enclave plainly first, and only when the answer is `DEST_UNKNOWN` looks for what the payout can ride on:
+
+- *A voucher you gave it.* On the plugin's page (**tee-signer → Payouts to addresses that are not on the mandate's
+  list**) paste the `voucher hex` line and press **Add voucher**; from a script, `POST
+  /plugins/teesigner/api/{storeId}/vouchers` with `{"voucher": "<hex>"}`. The waiting payout to that address is paid on
+  the processor's next run (within a minute; in a store whose processor signs a batch of other payouts every run, in
+  the first run that signs none), and the voucher leaves the list. The plugin's **Send through the
+  enclave** page has a voucher field for a single payment.
+- *A refund to the payer, with nothing from you.* When the payout's address is the one a received payment came from,
+  the plugin spends that very coin in the payout and the enclave returns it there. For this the plugin keeps the
+  transactions that funded each payment **from the moment the payment is first seen unconfirmed**; that is the only
+  moment a stock BTCPay lets a plugin ask the node for them.
+- *Neither:* the payout stays pending, nothing is signed, and the BTCPay log names it once, with the cause: `payout …
+  goes to an address that is not on the mandate's list and …: it waits for the owner's voucher`. After that one line a
+  minute counts them (`N payout(s) wait for the owner's voucher`) until the voucher is there. A waiting payout is
+  never switched off and does not hold up the payouts behind it. A fee above the mandate's bounds at that moment
+  (`FEE_RATE`, `FEE_ABS`) does not change this: the fee is the node's estimate, and the payout is asked again. The
+  one exception is a payout the enclave would refuse with a voucher too, such as an amount above `limits.maxPerTx`
+  (`CAP_TX`): asked alone it is counted, and the tenth count switches the processor off for it.
+
+A refund to the payer falls back to a voucher in these cases, each named in the log: the customer paid from several
+addresses or asks for the refund to another address; the refund is larger than any one coin that address paid; the
+payment arrived while BTCPay Server or NBXplorer was not running and the node can no longer find what funded it; the node is pruned
+and no longer has the block of a transaction that funded the payment; the mandate has no `return` class, or the refund
+is above its `maxPerTx` (the enclave refuses the return, the log gives its reasons, and the payout waits for a voucher
+like any other — it is not switched off). **On a pruned node the pruned-block case is the usual one, not a rare
+one:** the plugin returns a coin only to a payer whose own coin is younger than the blocks the node keeps, and older
+payers take the voucher path. How far back that is depends on the storage option you chose for BTCPay Server; on
+mainnet its own figures are about 2 weeks of blocks at 5 GB, 3 months at 25 GB, 6 months at 50 GB and a year at 100 GB
+(signet blocks are far smaller, so our 5 GB test node keeps much more). You can still return such a
+coin yourself with `owner-cli psbt-build --return-to-payer`, which asks a block explorer. Sweeps to trusted destinations work as before.
 
 **Three things to know.**
 
@@ -567,7 +735,7 @@ immediately, and every payout to the destination is refused `CAP_TRUSTED_TX(labe
 entry afterwards if you wish; that update waits the timelock like any other change of the list.
 
 The point: a thief with your owner key can only submit a loosening, and during the timelock you
-(or the recovery key) **cancel** it. (With vouchers on in a version 2 mandate the owner key also signs
+(or the recovery key) **cancel** it. That time is counted in blocks the signer has seen: a thief who is also root on the server, or a signer that stood still for a timelock, leaves you none. (With vouchers on in a version 2 mandate the owner key also signs
 payments, which do not wait: see "How do I pay an address that is not on my list" above.) One change in flight at a time: while one is pending, every
 further update is refused (`POLICY_PENDING`), tightening included — your answer to a change you
 did not make is `freeze` + `cancel`, never a tightening over it. `status` shows the pending hash
@@ -588,7 +756,7 @@ On the laptop: see the difference field by field, sign, carry the message back:
 scp you@your-server:tee-signer-exchange/policy.json you@your-server:tee-signer-exchange/status.json ~/tee-owner/exchange/
 cd owner/owner-cli/target/debug
 ./owner-cli policy-show --installed-file ~/tee-owner/exchange/policy.json --json ~/tee-owner/mandate-v2.json
-./owner-cli --status-file ~/tee-owner/exchange/status.json --wallet-record ~/tee-owner/wallet.json --out ~/tee-owner/exchange/policy-v2.msg policy-sign --json ~/tee-owner/mandate-v2.json --key tpm:0x81000100
+./owner-cli --status-file ~/tee-owner/exchange/status.json --wallet-record ~/tee-owner/wallet.json --out ~/tee-owner/exchange/policy-v2.msg policy-sign --json ~/tee-owner/mandate-v2.json --installed-file ~/tee-owner/exchange/policy.json --key tpm:0x81000100
 scp ~/tee-owner/exchange/policy-v2.msg you@your-server:tee-signer-exchange/
 ```
 
@@ -597,6 +765,35 @@ On the server:
 ```sh
 docker exec tee-btcpay-tee-signer-1 signerd submit --state-dir /var/lib/signerd --file /exchange/policy-v2.msg --out /exchange/policy-v2.result.json
 ```
+
+`policy-sign` shows the same difference again before it signs, against the installed mandate **as the enclave
+attests it**: the mandate in `policy.json` is used only if its hash is the `mandate_hash` of the signed status, so
+take both files together (an older `policy.json` is refused, `POLICY_SHOWN_MISMATCH`). Nothing is signed
+without `--wallet-record` (`POLICY_UPDATE_UNVERIFIED`; for an install `POLICY_INSTALL_UNVERIFIED`), and nothing while a change is
+pending (`POLICY_PENDING`: cancel it or wait for it). If the status says that nothing is installed while your record
+holds a policy, the tool stops (`POLICY_INSTALL_OVER_HISTORY`): a state from before your install is answering —
+look at the server; `--nonce 0` repeats an install message that was lost. The other way round — `--nonce 0` typed
+while the status shows an installed mandate — is refused too (`POLICY_ALREADY_INSTALLED`): the signer takes no
+install over an installed mandate; leave `--nonce` out for a change. When the change loosens the mandate the
+tool says so and waits for you to type `LOOSEN`; in a script, where there is no terminal, the same is said with
+`--confirm-loosening`. `policy-show` stays as a look without a key.
+
+One limit of that last check, said plainly. It rests on your record holding history. A record with none — a copy
+of `wallet.json` made right after `init` and restored later — looks to the tool exactly like a wallet before its
+first install. On a wallet **born bound to a TPM** the enclave itself refuses an install over an installed state
+(the counter's proof and the chain index say the state is old). On a wallet **without a TPM** nothing does: a
+server that restarts the signer on the state from before your install gets your next mandate as a first install,
+with no difference shown and no timelock. What closes it is a counter the server cannot turn back — the TPM
+binding at `init`. **We recommend a wallet that is born with the TPM's chain index. A later `anchor` cannot add it: it gives the
+counter alone, and on the counter alone root can make several copies of one state sign without any approval of
+yours. Whoever runs a wallet without a TPM binding does so at their own risk**, and this limit is part of that risk. Without a TPM, two things narrow it, and both are yours to do:
+
+- **Copy `wallet.json` again after the install** (the setup's step 4 says the same). From then on the record holds
+  a policy, and a restored copy of it stops the tool with `POLICY_INSTALL_OVER_HISTORY`. Only a copy from before
+  the install is blind.
+- **Read the line the tool prints at an install.** At nonce 0 `policy-sign` says `FIRST INSTALL: the signer says
+  that no mandate was ever installed on this wallet` before it asks for the key. You know what the tool cannot
+  see: if this wallet ever had a mandate, or has ever paid out, do not sign.
 
 The result file says applied (a tightening) or pending with its activation height (a
 loosening). The file is intent; the sealed state is law: editing a JSON file changes nothing
@@ -620,12 +817,14 @@ by design. So an upgrade is a retire-and-reinit, and the coins of the old wallet
    TEE_FRAGMENT=opt-add-tee-signer-t2.custom TEE_EXTRA_FRAGMENTS=opt-save-storage-xxs btcpay/docker/stack.sh up --no-deps tee-signer
    ```
    The sidecar starts with an empty state and mints a new token; the old token stops working.
-3. **Init, verify, mandate, BTCPay:** setup 1 steps 3–7 again (`init`, `quote`, the laptop's
+3. **Laptop: set the old record aside first.** `mv ~/tee-owner/wallet.json ~/tee-owner/wallet-<old fingerprint>.json`,
+   and keep it next to the new one: it holds the recovery blob of the old seed, which you still need if any coin is
+   left on the old wallet. (`init` refuses to write over an existing file, for this reason.)
+4. **Init, verify, mandate, BTCPay:** setup 1 steps 3–7 again (`init`, `quote`, the laptop's
    verification against the new build's MRENCLAVE, `recovery-verify`, the mandate signed at nonce 0,
    the store wallet re-imported with the new xpub, the plugin given the new token). A rescan (step 5)
    if coins arrived before the import. Then the restart drill of step 8 once, so you have seen the
    pause and the `arm` on this build.
-4. Keep the old wallet record (it holds the recovery blob of the old seed) next to the new one.
 
 The project's own run of this on 2026-11-10 is `scripts/t2-r7-redeploy.sh` (the dev stack: the
 laptop carries the files through a relay box); it is a worked example, not a product tool — and not
@@ -686,15 +885,6 @@ that this handle is free: the signer creates the index itself at `init`, because
 makes for that wallet. A wallet has a chain only if it was born with one — on a server whose transport names
 `chain=` (the overlay below does). A wallet born without a TPM and anchored afterwards is bound to the counter
 alone: its first `anchor` refuses until you add `--counter-only`, once, and the record keeps that choice.
-
-To attest a wallet born with a chain on the build `7aab5535…`, use `owner-cli` built from `main` at `2e13343` or
-later. On that build the card that comes with a quote leaves out the chain's birth (the chain key and the first
-value), which the card of `init` carries (issue #78). An older `owner-cli` compares the two byte for byte and
-stops at `step 5 refused: the enclave's card differs from the wallet record's`; nothing is recorded, and nothing
-is wrong with the wallet. The current tool accepts exactly that one difference and checks the birth through the
-signature the enclave put on the full card at `init`, under the identity key the quote vouches for. If you meet
-that refusal after `init`, do not initialise again: rebuild the tool and repeat the laptop's step over the same
-files.
 
 Now start the stack with the TPM overlay, which maps `/dev/tpmrm0` into the sidecar and hands it the transport and the password:
 
@@ -781,8 +971,8 @@ file this tool has already accepted, never from a value copied by hand from the 
 Then `init` names the TPM — on the server with the identity, on your machine with your proof and verdict:
 
 ```sh
-docker exec tee-btcpay-tee-signer-1 signerd init --state-dir /var/lib/signerd --network signet --owner-pk-file /exchange/owner.pub --recovery-pk-file /exchange/recovery.pub --tpm-info-file /exchange/tpm-info.json --out /exchange/init.json
-./owner-cli init --network signet --owner piv:9a --recovery-pk-file ~/tee-owner/recovery.pub --out ~/tee-owner/wallet.json --response ~/tee-owner/exchange/init.json --expect-mrenclave <the release's MRENCLAVE> --quote ~/tee-owner/exchange/quote.json --nonce-file ~/tee-owner/exchange/nonce.txt --tpm-info-file ~/tee-owner/exchange/tpm-info.json --tpm-proof-file ~/tee-owner/exchange/anchor-proof.json --tpm-proof-nonce-file ~/tee-owner/exchange/tpm-nonce.txt --tpm-provenance ~/tee-owner/exchange/ak-verdict.json
+docker exec tee-btcpay-tee-signer-1 signerd init --state-dir /var/lib/signerd --network signet --owner-pk-file /exchange/owner.pub --recovery-pk-file /exchange/recovery.pub --tpm-info-file /exchange/tpm-info.json --out /exchange/init-response.json
+./owner-cli init --network signet --owner piv:9a --recovery-pk-file ~/tee-owner/exchange/recovery.pub --out ~/tee-owner/wallet.json --response ~/tee-owner/exchange/init-response.json --expect-mrenclave <the release's MRENCLAVE> --quote ~/tee-owner/exchange/quote.json --nonce-file ~/tee-owner/exchange/nonce.txt --tpm-info-file ~/tee-owner/exchange/tpm-info.json --tpm-proof-file ~/tee-owner/exchange/anchor-proof.json --tpm-proof-nonce-file ~/tee-owner/exchange/tpm-nonce.txt --tpm-provenance ~/tee-owner/exchange/ak-verdict.json
 ```
 
 `owner-cli init` refuses — and writes no record — when the attested identity card names another TPM than
@@ -864,7 +1054,10 @@ noticing — operations, signings and owner messages — and the policy you inst
 signer, anything pending, the keys, the TPM binding. A status it reads is believed only under the enclave's own
 signature (the identity key you attested at `init`); a status without it is `STATUS_UNATTESTED` and shows nothing.
 Before an `arm` or an `anchor` the tool compares: a count that went down is a rolled-back state (refused unless you
-repeat with `--i-have-investigated`, which is logged); a policy that differs from your record is printed in capitals
+repeat with `--i-have-investigated`, which is logged); with a live connection it also reads the signer's receipts,
+and a status whose `seq` is below a receipt the enclave signed is refused the same way — this needs nothing from your
+record, so a restored old `wallet.json` sees it too (without a tunnel the tool prints that the receipts were not
+compared; the server can also keep receipts back, so their silence proves nothing); a policy that differs from your record is printed in capitals
 with its direction ("you froze the signer, the enclave is NOT frozen"; "you installed X, the enclave holds Y") and
 the tool refuses to build the message over it. Your own operations are expected: a tightening you signed, a loosening
 going pending and activating, a cancel, an unfreeze, a rotation — the tool recorded them when you signed them, so
@@ -954,8 +1147,9 @@ and never leave it.
 
 ### The server died / the disk is gone / the provider deleted the VM. Are the coins lost?
 
-No. The seed exists in two places: inside the enclave, and in the **recovery blob** encrypted at
-init to your recovery key. (A cloud VM that comes back on a **different physical host** — after
+No — as long as you still have a copy of `wallet.json`. The seed exists in two places: inside the enclave, and
+in the **recovery blob** encrypted at init to your recovery key; after setup it is in `wallet.json` and nowhere else (setup 1,
+step 4). (A cloud VM that comes back on a **different physical host** — after
 `az vm deallocate`/`start`, a Trusted Launch conversion, provider maintenance — is the same case even
 though the disk is intact: SGX seals to the CPU, so the signer answers `STATE_UNSEALABLE` and the
 enclave's copy of the seed is gone.) Decrypt the blob on an offline machine (`recovery-verify` checks it
@@ -975,6 +1169,30 @@ lives:** the coins are safe but the backstop is gone — `rotate-owner` cannot c
 key, so initialise a new wallet with a new recovery key and sweep to it under the mandate. **Both
 lost:** the coins are gone. That is the two-of-two the design rests on; hence two media, two places.
 
+### Can I change a keyfile's passphrase?
+
+Yes, for a key kept as a file (the recovery key, or an owner key file); a TPM or YubiKey key has a PIN of its
+device instead. The command writes the **same key** into a **new file** under a new passphrase and leaves the old
+file as it is:
+
+```sh
+./owner-cli key-passphrase --key /media/USB1/recovery.key --out /media/USB3/recovery.key --hint "password manager, entry tee-recovery"
+./owner-cli recovery-verify --wallet ~/tee-owner/wallet.json --recovery-key /media/USB3/recovery.key   # the new file opens the blob
+```
+
+It asks the current passphrase, then the new one twice, opens the new file with the new passphrase and compares
+its public key with the old file's. Nothing changes for the wallet or the signer: the key is the same, so no new
+wallet is needed. What the command cannot do is take the old passphrase out of the world: **every old copy still
+opens with the old passphrase.** The order matters, because the last step leaves no way back: make every new
+copy you mean to keep (run the command once per copy, or copy the new file), unmount each drive, plug it in again
+and run `recovery-verify` on the copy there, and only then destroy the old media; deleting a file from a flash
+drive does not erase it. The command flushes the new file to the drive before it says it is done, but a check
+made while the drive is still mounted can be answered from the computer's memory, which is why the drive is
+plugged in again first. If the new passphrase you type is the old one, the command still writes the file and says
+that the passphrase is the same as before. The old hint is not carried over, because it described the
+old passphrase. If someone else may already hold an old copy, a new passphrase does not help: that needs a new
+wallet ([CONTINUITY.md](CONTINUITY.md)).
+
 ### I forget passphrases. Can a key carry a hint?
 
 Yes — a hint that says **where** the passphrase is kept, never **what** it is or what it looks like.
@@ -988,9 +1206,9 @@ real loss and writes hints accordingly. The hint is shown before every prompt. (
 tamper-protected: someone who can edit the file can only confuse you with it, not learn anything.)
 
 ```sh
-./owner-cli keygen --out ~/tee-owner/recovery.key --role recovery --hint "password manager, entry tee-recovery"   # at creation (without --hint, keygen asks for one; Enter = none)
-./owner-cli key-hint --key ~/tee-owner/recovery.key --set "envelope in the safe"   # later: asks the passphrase once, checks the hint against it
-./owner-cli key-hint --key ~/tee-owner/recovery.key                                # show;  --clear removes it
+./owner-cli keygen --out /media/USB1/recovery.key --role recovery --hint "password manager, entry tee-recovery"   # at creation (without --hint, keygen asks for one; Enter = none)
+./owner-cli key-hint --key /media/USB1/recovery.key --set "envelope in the safe"   # later: asks the passphrase once, checks the hint against it
+./owner-cli key-hint --key /media/USB1/recovery.key                                # show;  --clear removes it
 ./owner-cli --wallet-record ~/tee-owner/wallet.json key-hint --pin --set "the PIN is in the password manager, entry tee-yubikey"   # the YubiKey PIN hint lives in the wallet record
 ```
 

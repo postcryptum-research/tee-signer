@@ -27,6 +27,11 @@ public class Plugin : BaseBTCPayServerPlugin
         services.AddHttpClient(TeeSignerClientFactory.HttpClientName).ConfigurePrimaryHttpMessageHandler(SignerdChecks.NewHandler);
         services.AddSingleton<TeeSignerSettingsStore>();
         services.AddSingleton<TeeSignerClientFactory>();
+        services.AddSingleton<VoucherStore>();
+        // REQ-r20: the transactions that funded each received payment, kept for a refund to the payer
+        services.AddSingleton<FundingCapture>();
+        services.AddSingleton<Microsoft.Extensions.Hosting.IHostedService>(p => p.GetRequiredService<FundingCapture>());
+        services.AddSingleton<PayoutBuilder>();
         services.AddSingleton<TeePayoutProcessorFactory>();
         services.AddSingleton<IPayoutProcessorFactory>(p => p.GetRequiredService<TeePayoutProcessorFactory>());
         services.AddUIExtension("onchain-wallet-send", $"{ViewsDirectory}/SendAction.cshtml");

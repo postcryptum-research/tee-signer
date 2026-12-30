@@ -128,7 +128,7 @@ awk '/^[0-9a-f]+ <.*>:$/ {fn=$0; sub(/^[0-9a-f]+ </,"",fn); sub(/>:$/,"",fn); ne
      match($0, /call +[0-9a-f]+ </) {t=substr($0,RSTART,RLENGTH); gsub(/call +| <|</,"",t); print t "\t" fn; next}
      match($0, /lea .*# [0-9a-f]+ </) {t=substr($0,RSTART,RLENGTH); sub(/.*# /,"",t); sub(/ <.*/,"",t); print t "\t" fn}' "$W/dis" | sort -u > "$W/refs"
 [ -z "$KEEP" ] || { mkdir -p "$KEEP"; cp "$W/sites" "$KEEP/overflow-sites.txt"; }
-echo "binary: $(basename "$SO")"; echo "MRENCLAVE: ${MRENCLAVE:-not given}"; echo "commit: ${COMMIT:-not given}"; echo "sha256: $(sha256sum "$SO" | cut -d' ' -f1)"; echo "image:  $IMAGE"; echo "limit:  $T s per function, $T2 s for the pass under the overflow assumption"; echo "overflow checks in the binary: $(wc -l < "$W/sites") jumps"
+echo "binary: $(basename "$SO")"; echo "MRENCLAVE: ${MRENCLAVE:-not given}"; echo "commit: ${COMMIT:-not given}"; echo "sha256: $(sha256sum "$SO" | cut -d' ' -f1)"; echo "image:  $IMAGE"; echo "memory: ${MEMORY:-no limit}"; echo "limit:  $T s per function, $T2 s for the pass under the overflow assumption"; echo "overflow checks in the binary: $(wc -l < "$W/sites") jumps"
 
 # The binary's constants are loaded from the file. Without them a mask such as 0x0f0f… read from .rodata is an
 # unknown value to the tool, and an overflow check behind it (this project builds with overflow checks on, so the

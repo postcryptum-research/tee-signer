@@ -11,7 +11,8 @@ runs on the node. If it does not, something in the recipe or in this document is
 
 | `MRENCLAVE` | Source | Signer of the deployed enclave | Where it runs |
 |---|---|---|---|
-| `7aab5535e4b64ff74d03f2e88dd0119e9e575a1ac947aedc8070d364ad2363a9` | `main` at `fcdd5be` (2026-12-12; R18 — the chain index in the TPM beside the counter, the fix of issue #63: PRs #66 and #67, the enclave's sources as at the IMPL-PASS commit `08df0be`; on top of R17) | the ceremony key, `MRSIGNER 56b25ccb4c1e446df1be4b308cd305b2d43e3f44745c10118bd7bad7bb2c0d41` (the owner's signature of 2026-12-12, catsig with every gate, gate 7 the pin; `enclave.signed.so` sha256 `1620b07e3cf17bb9e7df15037bd0df819e02312db2b496dd7136653e0a2621b9`) | the project's signet T2 node since 2026-12-15 15:16Z (`deploy/README.md`; wallet `2fd0b4f4`, born bound to the vTPM with a chain index) |
+| `c5329419be872709e64a37f71b12134eec3170265b08fc5946733838f003dfe2` | `main` at `29113da` (2026-12-27; R19 — the P-256 stack without the dependency of RUSTSEC-2026-0387 and the report card with the chain's birth; R20 — the second version of the mandate, `return` and `voucher` in place of `unlisted`; the enclave's sources as at the IMPL-PASS commit `bc34dd3`, one comment changed since with the line count kept) | the ceremony key, `MRSIGNER 56b25ccb4c1e446df1be4b308cd305b2d43e3f44745c10118bd7bad7bb2c0d41` (the owner's signature of 2026-12-27, catsig with every gate, gate 7 the pin; `enclave.signed.so` sha256 `f0f1676c95b47780068e6fbf4d913b12c6687b4f4eda34ad5e8b10af11ff8e5d`) | the project's signet T2 node since 2026-12-27 16:17Z (`deploy/README.md`; wallet `465185ee`, born bound to the vTPM with a chain index, mandate version 2) |
+| `7aab5535e4b64ff74d03f2e88dd0119e9e575a1ac947aedc8070d364ad2363a9` | `main` at `fcdd5be` (2026-12-12; R18 — the chain index in the TPM beside the counter, the fix of issue #63: PRs #66 and #67, the enclave's sources as at the IMPL-PASS commit `08df0be`; on top of R17) | the ceremony key, `MRSIGNER 56b25ccb4c1e446df1be4b308cd305b2d43e3f44745c10118bd7bad7bb2c0d41` (the owner's signature of 2026-12-12, catsig with every gate, gate 7 the pin; `enclave.signed.so` sha256 `1620b07e3cf17bb9e7df15037bd0df819e02312db2b496dd7136653e0a2621b9`) | the project's signet T2 node 2026-12-15 15:16Z → 2026-12-27 16:16Z, retired (`deploy/README.md`; wallet `2fd0b4f4`, born bound to the vTPM with a chain index, never funded) |
 | `4f3722033b6dc934bfa966e5ebd3cf62be6bae3c212f9ed698f1bc3ef26e6aef` | `main` at `a9cd7f2` (2026-12-06; R17 — the fixes of the full audit of `daf2ba4`, tracked in #49: PRs #50 and #52; the enclave's sources are the same at `f2ef45a`, where PR #51 changed `host/` and `owner/` only). The build of release `v0.1.0` (`docs/RELEASES.md`) | not signed yet: the agreement below is on the dev-signed builds; the ceremony signature is the owner's step | nowhere: the T2 node went from `b6cf8d05…` (the row below) straight to the R18 build (the row above) |
 | `b6cf8d05997cb271ad1a5cc6b00444cbd21d02da735d840071863bea6f6c54df` | `main` at `ed8f584` (2026-12-06; R14 — the install-time genesis anchor and the TPM's provenance; R15 — the sliding window; R16 — the usage-list bound and one state version per build; the owner-side fix of issue #39; PRs #36, #42, #43) | the ceremony key, `MRSIGNER 56b25ccb4c1e446df1be4b308cd305b2d43e3f44745c10118bd7bad7bb2c0d41` (the owner's signature of 2026-12-05, catsig with every gate, gate 7 the pin; `enclave.signed.so` sha256 `86ff6848…`) | the project's signet T2 node 2026-12-05 23:42Z → 2026-12-15 15:15Z, retired (`deploy/README.md`; wallet `659d22a1`, bound to the counter alone, so issue #63 held for it; never funded) |
 | `cd19586d5203c59f0647eaba8cba0b033a3253f1a4721b62d4a59607a4cf3398` | `main` at `2a4a875` (2026-12-02; R13 — the fixes of the full re-audit of 2026-12-02: the v2 identity card naming both keys, the shell's four rules against a keys-only re-INSTALL and a superseded blob, activation before classification, the status attestation over the whole response, `OPS_REGRESSION` an alarm, the pinned build recipe; PR #34) | the ceremony key, `MRSIGNER 56b25ccb4c1e446df1be4b308cd305b2d43e3f44745c10118bd7bad7bb2c0d41` (`enclave/ceremony/`; the owner's signature of 2026-12-03, catsig with every gate, gate 7 the pin) | the project's signet T2 node 2026-12-03 11:58Z → 2026-12-05 23:42Z (`deploy/README.md`; wallet `b61cc144`, retired, never funded) |
@@ -26,6 +27,8 @@ Agreement on record for `cd19586d…`: the dev's three builds on the project's b
 Agreement on record for `b6cf8d05…`: the dev's three builds on the project's box, each with `NO_CACHE=1` (2026-12-05 22:35–23:00Z) — the synced (rsync) tree, a fresh `git clone` of `ed8f584` and the ceremony gendata (its 256-byte signing material carries the measurement) — `compare-builds.sh` REPRODUCIBLE, `enclave.so` byte-identical (sha256 `0b684991d3ba0a0fe3f2e3c7d79032c9ab3275d611403edef5c62be9942bf472`), every gate passed, lfence 39308; the auditor's build from a fresh clone of the public `ed8f584` with a signing key generated for it, its own image tag, `NO_CACHE=1` (2026-12-06; the `enclave_hash` read from its own `sigstruct.dump`, `enclave.so` byte-identical, gates 1–4, 6 and 8 passed, `DisableDebug = 1`) — **MATCH** 2026-12-06. **Where the two sets of builds ran (checked 2026-12-06, see the topology note below):** the dev's three on the project's build box, the auditor's on the owner's laptop — another machine and another Docker daemon. An earlier agreement of three builds on `d07a6e13…` (`main` at `a2efbef`, R14 + R15 without R16) was superseded before any signature and is not a build on record.
 
 Agreement on record for `4f372203…`: the dev's three builds on the project's box, each with `NO_CACHE=1` (2026-12-06 18:57–19:15Z) — the synced (rsync) tree, a fresh `git clone` of `a9cd7f2` and the ceremony gendata (its 256-byte signing material carries the measurement) — `compare-builds.sh` REPRODUCIBLE, `enclave.so` byte-identical (sha256 `eede865e1190b98cc78b982ef0d8ec9d18f6ca061a0b22add03e587f2dc3f800`), every gate passed, lfence 39359; the auditor's build from a fresh `git archive` of `a9cd7f2` in an empty directory, `NO_CACHE=1`, a dev key (2026-12-06; `MRENCLAVE` and the `enclave.so` sha256 both equal, gates 1–4, 6 and 8 passed, `DisableDebug = 1`, one TCS, lfence 39359, the same MANIFEST: base image digest, package snapshot `20261201T000000Z`, `rustc 1.92.0`, SGX 2.28.100.1 / DCAP 1.25.100.1) — **MATCH** 2026-12-06. This is the first agreement under the recipe that checks the Rust installer and Intel's repository key by sha256 (PR #52). Where the two sets of builds ran: as in the topology note below. Not yet done for this measurement: the ceremony signature and any deployment.
+
+Agreement on record for `c5329419…`: the dev's three builds on the project's box, each with `NO_CACHE=1` (2026-12-27 15:25–15:44Z) — the synced tree, a fresh `git clone` of `29113da` and the ceremony gendata — `compare-builds.sh` REPRODUCIBLE, `enclave.so` byte-identical (sha256 `91ec9d2f05c46b030a942c5b52c2005d848b3c29b60dda40768ad3f4b7fff1f5`), every gate passed, lfence 40509; and the `enclave-measure` workflow on a GitHub-hosted runner, which printed the same `MRENCLAVE` on `main` at `939fb56` (2026-12-26; `git diff 939fb56 29113da -- core enclave docker` is empty). The auditor did not build it himself (`docs/audit/RESP-r20-deploy-2026-12-27.md`).
 
 Agreement on record for `7aab5535…`: the dev's three builds on the project's box, each with `NO_CACHE=1` (2026-12-12) — the synced tree, a fresh `git clone` of `fcdd5be` and the ceremony gendata — `compare-builds.sh` REPRODUCIBLE, `enclave.so` byte-identical (sha256 `7b65cc0257f904fc4d82007eefc5bdbbf387147d22672d726800a6904aa41414`), every gate passed, lfence 39596; and **a build on a GitHub-hosted runner** by the `enclave-measure` workflow (`.github/workflows/enclave-measure.yml`; run `49525593399`, 2026-12-15 11:06Z): a fresh `git archive`, `NO_CACHE=1`, a signing key made in the job, the same `MRENCLAVE`, the same `enclave.so` sha256, every gate passed, lfence 39596. The run measured commit `5555873`, which differs from `fcdd5be` by the workflow file alone: the git trees of the four directories the build reads are the same (`core` `91559e23e75796382ee32d63818b8b44ea77394c`, `enclave` `586906473aa9fd356fbb388d7822f6ee0b6804ae`, `host` `4486cb9c03fba8c74a87b02fb157cf1fe5b9301e`, `docker` `8273dc8a65a692b0014ed4533052ed73d7aa80c4`); the auditor read the run's log and confirmed it — **MATCH** 2026-12-15 (`docs/audit/RESP-r18-deploy-2026-12-15.md` §1). This time the second machine is not the auditor's: he had no machine to build on in this cycle, and the runner is a machine neither he nor the dev controls. The workflow stays: it measures every change under `core/`, `enclave/`, `host/` and `docker/`, and any commit on demand.
 
@@ -57,9 +60,17 @@ The recipe below uses the current commit; substitute the commit of the row you a
 
 ```bash
 git clone https://github.com/postcryptum-research/tee-signer.git && cd tee-signer
-git checkout fcdd5be                      # the commit of the measurement you are verifying (7aab5535…)
+git checkout 29113da                      # the commit of the measurement you are verifying (c5329419…)
 SIGN=dev ENCLAVE_KEY=$PWD/out/dev-key.pem OUT=$PWD/out/build-1 docker/build-enclave.sh
 ```
+
+**A commit from before #98 (merged 2026-12-19) needs one more line** before the build, `git checkout c61f185 -- docker/Dockerfile.enclave-build`. Its recipe checks the file with Intel's repository key
+against a recorded sha256. On 2026-12-18 Intel added a second key to that file, the hash no longer matches, and the
+build stops at that check. The recipe on `main` since then pins the key itself, by its fingerprint, and under
+`docker/` the two commits differ in that step of that one file. Checked by a build, not by reading: a fresh clone at
+`fcdd5be` with the recipe file of `c61f185` gave `7aab5535e4b64ff74d03f2e88dd0119e9e575a1ac947aedc8070d364ad2363a9`
+on the project's build box on 2026-12-27 (one build; the layers before the key step came from the builder's cache,
+the key step and everything after it ran). For `29113da`, `main` and any later commit that line is not needed.
 
 What happens:
 
@@ -68,12 +79,14 @@ What happens:
    the `snapshot.ubuntu.com` instant `20261201T000000Z` (so `gcc`, `binutils` and `libc` are the same on every rebuild),
    the SGX SDK installer checked against its recorded sha256 — R13, L-02 of the 2026-12-02 re-audit; before it the base
    was `ubuntu:22.04` by tag — the Intel SGX SDK and PSW packages at `2.28.100.1` / DCAP `1.25.100.1` from Intel's repository, whose signing key is
-   checked against its recorded sha256 before apt trusts it, Rust `1.92.0` as the standalone installer of that release
+   pinned by its fingerprint (`1504 34D1 488B F803 08B6 9398 E5C7 F0FA 1C6C 6C3C`): only that key is exported into
+   apt's keyring, and a served file without it fails the build (before #98 the file was checked against a
+   recorded sha256), Rust `1.92.0` as the standalone installer of that release
    checked against its recorded sha256 (before the re-audit of 2026-12-06 it was installed by the `rustup` script fetched
    at build time, pinned by version only). **The repository key expires on 2027-03-20.** After that date apt refuses
-   the repository under this key, and when Intel extends or replaces the key the file served changes and the pinned
-   sha256 fails: either way the recipe then changes (the new key's sha256), and the build comparison shows that the
-   measurement does not move with it. Intel's repository is not a dated snapshot as the Ubuntu archive is, so a
+   the repository under this key, and if Intel signs the repository with another key before then, apt refuses it
+   under the pinned one: either way the recipe then changes (the new key's fingerprint), and the build comparison
+   shows that the measurement does not move with it. Intel's repository is not a dated snapshot as the Ubuntu archive is, so a
    rebuild of a published measurement after that date needs the recipe of that day, not this one. Then the crate
    closure fetched once with `--locked` so the build itself runs offline, `SOURCE_DATE_EPOCH` fixed.
    The image compiles the unsigned `enclave.so` and the daemon.
@@ -89,7 +102,7 @@ The last lines of the run are the verdict:
 
 ```
 build+gates: OK
-MRENCLAVE: 7aab5535e4b64ff74d03f2e88dd0119e9e575a1ac947aedc8070d364ad2363a9
+MRENCLAVE: c5329419be872709e64a37f71b12134eec3170265b08fc5946733838f003dfe2
 outputs: /…/out/build-1
 ```
 
@@ -163,8 +176,10 @@ what holds the daemon's bearer token and talks to the TPM, so its content is pin
   `c3232abc3a8ff7b254d9a10edb7b59a2667b76ba2b3be582fb0015ee7f8eb3ee` on both — the base OS, the daemon and the quote
   helper are the same bytes on both machines. The Docker image id is not a claim (layer metadata differs between builds
   and machines). The build script writes the list next to the tarball (`signerd-t2-image.files.sha256`).
-- **On the node since 2026-12-15:** the image loaded that day (`64f3721df0ad`, with `7aab5535…`; tarball sha256
-  `68a48b5b69516d52e864f426f08fb2b9b8ed0e1830fa6604cc14cd69e6ef7d9e`) is a pinned one, built by this recipe. Its
+- **On the node since 2026-12-27:** the image loaded that day (`71875e589293`, with `c5329419…`; tarball sha256
+  `f5baf4db4e420c2d7d8f2aae83a4e4f2f395442ce3c057bcbd7daf27d257c440`). Against the image before it, its per-file list differs in four files: `signerd`, `enclave.signed.so`, `MANIFEST` and apt's keyring for Intel's repository, which now holds the one pinned key (`docs/audit/REQ-r20-deploy-2026-12-27.md` §2).
+- **On the node 2026-12-15 → 2026-12-27:** the image `64f3721df0ad`, with `7aab5535…` (tarball sha256
+  `68a48b5b69516d52e864f426f08fb2b9b8ed0e1830fa6604cc14cd69e6ef7d9e`), a pinned one, built by this recipe. Its
   per-file list differs from the `v0.1.0` image's in four files, each explained to the auditor (`signerd`,
   `dcap-quote-helper`, `enclave.signed.so`, `MANIFEST`; `docs/audit/RESP-r18-deploy-2026-12-15.md` §2). The image
   before it (`fe0d81878b21`, 2026-12-05, with `b6cf8d05…`) was built before the pin.

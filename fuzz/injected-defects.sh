@@ -19,9 +19,21 @@ rc=0
 # the script would call that a catch. And no `echo … | grep -q` under pipefail anywhere below: grep leaves at its
 # first match, echo then fails on the closed pipe, and the pipe's status says "no match" (seen: FAILED printed and
 # NOT CAUGHT under it).
+# When cargo prints no result line (it stopped before any test ran: a build error after the edit, or the runner's own
+# trouble), the filter above would leave nothing and the log would show no reason (issue #111: shard 10 of 12 on
+# 27c7216 stopped within 15 seconds and said nothing). So the raw output is kept, and its last lines follow the
+# filtered ones whenever there is no result line. They carry no "test result", so `ran` still says the gate did not run.
+with_raw_tail() { # <raw output> <filtered output>
+  [ -z "$2" ] || printf '%s\n' "$2"
+  if ! grep -q 'test result' <<<"$1"; then
+    echo "-- no result line from cargo; its last lines:"
+    tail -n 20 <<<"$1" | sed 's/^/| /'
+  fi
+}
 gate() {
-  (cd fuzz && cargo test -q --no-default-features --test replay -- --skip the_committed_seeds 2>&1 \
-    | grep -E 'test result|fails its oracle|C-R10|C-R9|F10|Dec::|not reflexive|STATE_INVALID|POLICY_TOO_EXPENSIVE|R11|R12|R17|R20|ops|ARM_|P[1-6]: ' | sed 's/^thread.*panicked at //' | sort -u)
+  local raw
+  raw=$(cd fuzz && cargo test -q --no-default-features --test replay -- --skip the_committed_seeds 2>&1)
+  with_raw_tail "$raw" "$(grep -E 'test result|fails its oracle|C-R10|C-R9|F10|Dec::|not reflexive|STATE_INVALID|POLICY_TOO_EXPENSIVE|R11|R12|R17|R20|ops|ARM_|P[1-6]: ' <<<"$raw" | sed 's/^thread.*panicked at //' | sort -u)"
 }
 # RED means the gate FAILED: cargo's own failure line, or the replay test naming an input that fails its oracle.
 # A green summary also contains the word "failed" ("8 passed; 0 failed"), so the word alone proves nothing.
@@ -32,8 +44,9 @@ ran() { grep -q 'test result' <<<"$1"; }
 # The core's own tests of the two classes of a version 2 mandate: they assert each refusal BY NAME, so a guard whose
 # removal leaves another refusal in its place is still caught (REQ-r20; `case_core` below).
 gate_core() {
-  (cd core && cargo test -q --test return_r20 --test voucher_r20 --test payouts_r20 2>&1 \
-    | grep -E 'test result|panicked|left:|right:' | sed 's/^thread.*panicked at //' | sort -u)
+  local raw
+  raw=$(cd core && cargo test -q --test return_r20 --test voucher_r20 --test payouts_r20 2>&1)
+  with_raw_tail "$raw" "$(grep -E 'test result|panicked|left:|right:' <<<"$raw" | sed 's/^thread.*panicked at //' | sort -u)"
 }
 case_core() { GATE=gate_core case_ "$@"; }
 # SHARD=i/n runs every n-th case starting at the i-th (0-based), counted over ALL cases in file order — for the CI
@@ -52,7 +65,7 @@ case_() { # <name> <file> <sed-expr> <text that must be present after the edit>
   if [ -n "${DRY:-}" ]; then git checkout -- core/ enclave/rcore/src/; return; fi
   local by="the replay gate"; [ -z "${GATE:-}" ] || by="the tests of the core"
   out=$(${GATE:-gate})
-  echo "$out" | head -6 | sed 's/^/   /'
+  if ran "$out"; then head -6 <<<"$out" | sed 's/^/   /'; else sed 's/^/   /' <<<"$out"; fi
   if ! ran "$out"; then echo "   → the gate did not run after the edit (it does not build?) — a broken case"; [ "$rc" = 1 ] || rc=3
   elif red "$out"; then echo "   → CAUGHT by $by"
   else echo "   → NOT CAUGHT — a hollow oracle"; rc=1; fi
@@ -61,10 +74,10 @@ case_() { # <name> <file> <sed-expr> <text that must be present after the edit>
 
 if [ -z "${SKIP_BASELINE:-}" ]; then
   echo "== baseline: the replay gate on the untouched tree"
-  base=$(gate); echo "$base" | head -6 | sed 's/^/   /'
+  base=$(gate); if ran "$base"; then head -6 <<<"$base" | sed 's/^/   /'; else sed 's/^/   /' <<<"$base"; fi
   if red "$base" || ! grep -q 'test result: ok' <<<"$base"; then echo "   the gate is not green before any edit; no verdict would mean anything"; exit 4; fi
   echo "== baseline: the core's own tests of the version 2 classes on the untouched tree"
-  base=$(gate_core); echo "$base" | head -6 | sed 's/^/   /'
+  base=$(gate_core); if ran "$base"; then head -6 <<<"$base" | sed 's/^/   /'; else sed 's/^/   /' <<<"$base"; fi
   if red "$base" || ! grep -q 'test result: ok' <<<"$base"; then echo "   the core's tests are not green before any edit; no verdict would mean anything"; exit 4; fi
 fi
 
@@ -196,6 +209,14 @@ case_ "R15: the ring holds N buckets, not N + 1 (REQ-r14 part C's mistake: 2 x c
   core/src/state.rs 's/\.saturating_add\(1\)\.min\(MAX_BUCKETS\);/.min(MAX_BUCKETS);/' 'unwrap_or(MAX_BUCKETS.saturating_sub(1)).min(MAX_BUCKETS);'
 case_ "R15: the buckets the head passes over are not zeroed (a spend never leaves the window)" \
   core/src/state.rs 's/^            self\.outflow\[slot\] = 0;$/            let _ = slot;/' '            let _ = slot;'
+case_core "R20 (issue #118): the return buckets the head passes over are not zeroed (a return never leaves the window)" \
+  core/src/state.rs 's/^            self\.ret\[slot\] = 0;$/            let _ = slot;/' '            let _ = slot;'
+case_core "R20 (issue #118): the voucher buckets the head passes over are not zeroed (a voucher payment never leaves the window)" \
+  core/src/state.rs 's/^            self\.voucher\[slot\] = 0;$/            let _ = slot;/' '            let _ = slot;'
+case_core "R20 (issue #118): a longer window drops the return usage (a fresh return allowance on a message with no timelock)" \
+  core/src/state.rs 's/^        w\.ret\[0\] = all\(&self\.ret\);$/        w.ret[0] = 0;/' '        w.ret[0] = 0;'
+case_core "R20 (issue #118): a longer window drops the voucher usage (a fresh voucher allowance on a message with no timelock)" \
+  core/src/state.rs 's/^        w\.voucher\[0\] = all\(&self\.voucher\);$/        w.voucher[0] = 0;/' '        w.voucher[0] = 0;'
 case_ "R15: a window-length change does not collapse the ring (old buckets read with the new length)" \
   core/src/state.rs 's/^        if self\.window\.bucket != bucket \|\| self\.window\.ring_len\(\) != ring \{$/        if false \&\& (self.window.bucket != bucket || self.window.ring_len() != ring) {/' 'if false && (self.window.bucket'
 case_ "R15: the judge sums only the head bucket, not the ring (the tumbling burst back)" \

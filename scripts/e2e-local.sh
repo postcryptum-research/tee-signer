@@ -14,6 +14,9 @@ export SIGNERD_URL=http://127.0.0.1:7391 SIGNERD_TOKEN_FILE=$S/state/token OWNER
 "$OC" keygen --out "$S/owner.key" --role owner >/dev/null; "$OC" keygen --out "$S/recovery.key" --role recovery >/dev/null
 OPK=$("$OC" pubkey --key "$S/owner.key"); RPK=$("$OC" pubkey --key "$S/recovery.key")
 "$OC" init --network regtest --owner "$S/owner.key" --recovery-pk "$RPK" --out "$S/wallet.json" | grep -E "tier|xpub|fingerprint"
+# init never writes over a record: the file may hold the only copy of another wallet's recovery blob (#132)
+if "$OC" init --network regtest --owner "$S/owner.key" --recovery-pk "$RPK" --out "$S/wallet.json" > "$S/refused.txt" 2>&1; then echo "UNEXPECTED: init wrote over a record"; exit 1; fi
+grep -q "REFUSED: .*wallet.json exists" "$S/refused.txt" || { echo "UNEXPECTED refusal:"; cat "$S/refused.txt"; exit 1; }; echo "  refused: a second init over the record"
 "$OC" recovery-verify --wallet "$S/wallet.json" --recovery-key "$S/recovery.key"
 FP=$(python3 -c "import json;print(json.load(open('$S/wallet.json'))['fingerprint'])")
 cat > "$S/mandate.json" <<JSON
@@ -34,11 +37,16 @@ python3 - <<PY
 import json;d=json.load(open('$S/mandate.json'));d['destinations']['unlisted']['maxPerTx']=500000;json.dump(d,open('$S/mandate2.json','w'))
 d=json.load(open('$S/mandate.json'));d['destinations']['unlisted']['maxPerTx']=2000000;json.dump(d,open('$S/mandate3.json','w'))
 PY
+echo "--- #125: an update without the record, and a loosening without its confirmation, sign nothing ---"
+if "$OC" policy-sign --json "$S/mandate2.json" --key "$S/owner.key" > "$S/refused.txt" 2>&1; then echo "UNEXPECTED: an update signed without the record"; exit 1; fi
+grep -q POLICY_UPDATE_UNVERIFIED "$S/refused.txt" || { echo "UNEXPECTED refusal:"; cat "$S/refused.txt"; exit 1; }; echo "  refused: POLICY_UPDATE_UNVERIFIED"
+if "${OCW[@]}" policy-sign --json "$S/mandate3.json" --key "$S/owner.key" < /dev/null > "$S/refused.txt" 2>&1; then echo "UNEXPECTED: a loosening signed unconfirmed"; exit 1; fi
+grep -q LOOSENING_UNCONFIRMED "$S/refused.txt" || { echo "UNEXPECTED refusal:"; cat "$S/refused.txt"; exit 1; }; echo "  refused: LOOSENING_UNCONFIRMED"
 echo "--- tighten ---"; "$OC" policy-show --json "$S/mandate2.json" | grep -E "DIFF|classification"; "${OCW[@]}" policy-sign --json "$S/mandate2.json" --key "$S/owner.key" | tail -1; st
-echo "--- loosen (pending) then cancel with the RECOVERY key ---"; "${OCW[@]}" policy-sign --json "$S/mandate3.json" --key "$S/owner.key" | tail -1; st; "${OCW[@]}" cancel --key "$S/recovery.key"; st
+echo "--- loosen (pending) then cancel with the RECOVERY key ---"; "${OCW[@]}" policy-sign --json "$S/mandate3.json" --key "$S/owner.key" --confirm-loosening | tail -1; st; "${OCW[@]}" cancel --key "$S/recovery.key"; st
 echo "--- freeze (unauthenticated) / unfreeze (owner) ---"; "$OC" freeze; st; "${OCW[@]}" unfreeze --key "$S/owner.key"; st
 echo "--- REQ-r7: a loosening pending, the signer frozen, then a RESTART = a pause until the owner arms this load ---"
-"${OCW[@]}" policy-sign --json "$S/mandate3.json" --key "$S/owner.key" | tail -1; st
+"${OCW[@]}" policy-sign --json "$S/mandate3.json" --key "$S/owner.key" --confirm-loosening | tail -1; st
 PENDING_BEFORE=$("${OCW[@]}" status 2>/dev/null | python3 -c "import json,sys;print(json.dumps(json.load(sys.stdin)['pending']))")
 "$OC" freeze >/dev/null
 kill $SDPID; wait $SDPID 2>/dev/null || true

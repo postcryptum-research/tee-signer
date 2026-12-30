@@ -43,7 +43,7 @@ automatic, for a merchant with one BTCPay box, no operators and no security team
   class with a cap per transaction and a budget per window; fees are bounded. Anything else is refused, by name.
   The *unlisted* budget is an allowance, not a protection: a compromised server can take that much per window. A
   version 2 mandate has no such class — an address off the list is paid only as a return to the address that paid, or
-  by a voucher the owner signed (in the source, not in the deployed build; [`docs/POLICY.md`](docs/POLICY.md)).
+  by a voucher the owner signed (on the project's node since 2026-12-27; [`docs/POLICY.md`](docs/POLICY.md)).
 - **Rules that change only from the owner's device.** The owner key (a YubiKey 5, a TPM 2.0, or a keyfile
   kept off the server) signs the mandate. A loosening waits a timelock the owner can cancel. Routine
   payouts need nobody.
@@ -104,7 +104,7 @@ no SGX hardware is needed:
 
 ```sh
 git clone https://github.com/postcryptum-research/tee-signer.git && cd tee-signer
-git checkout fcdd5be            # the source of the build the T2 node runs
+git checkout 29113da            # the source of the build the T2 node runs
 SIGN=dev ENCLAVE_KEY=$PWD/out/dev-key.pem OUT=$PWD/out/build-1 docker/build-enclave.sh
 ```
 
@@ -112,7 +112,7 @@ The run ends with its verdict, and the `MRENCLAVE` line must equal the published
 
 ```
 build+gates: OK
-MRENCLAVE: 7aab5535e4b64ff74d03f2e88dd0119e9e575a1ac947aedc8070d364ad2363a9
+MRENCLAVE: c5329419be872709e64a37f71b12134eec3170265b08fc5946733838f003dfe2
 ```
 
 The policy engine and its refusal vectors test on any machine with Rust:
@@ -131,7 +131,7 @@ on a cheap SGX1 box or on Azure DCsv3 with a YubiKey: the two worked setups in [
 |---|---|---|
 | The attacker logs in as BTCPay admin (the November 2026 attack, as reported) | the whole wallet is swept | at most the current window's budget; the merchant freezes |
 | A malicious plugin, or code execution inside the BTCPay container | same | same: the plugin can only *ask* the enclave |
-| Root on the server | same | **T2:** the seed stays out of reach. A rollback needs a restart, and a restarted enclave signs nothing until the owner arms it or the TPM proves the state is the latest; with the TPM's chain index (R18) only one copy of a state can sign, while a wallet on the counter alone keeps [issue #63](https://github.com/postcryptum-research/tee-signer/issues/63). **T1:** no better than today |
+| Root on the server | same | **T2:** the seed stays out of reach. A rollback needs a restart, and a restarted enclave signs nothing until the owner arms it or the TPM proves the state is the latest; with the TPM's chain index (R18) only one copy of a state can sign, while a wallet on the counter alone keeps [issue #63](https://github.com/postcryptum-research/tee-signer/issues/63), and without a TPM every start the owner approves can leave an earlier approved copy signing beside the new one ([issue #141](https://github.com/postcryptum-research/tee-signer/issues/141)). **T1:** no better than today |
 | The owner's device is stolen | — | a loosening waits the timelock; the recovery key cancels it |
 | The server dies, the disk is lost | the seed is in a backup, or gone | the recovery blob restores into any BIP84 wallet |
 
@@ -141,7 +141,7 @@ What an attacker can still steal, scenario by scenario: [`docs/HOW_IT_WORKS.md`]
 
 | Tier | Hardware | What it is |
 |---|---|---|
-| **T2** | SGX with FLC + DCAP (Azure DCsv3, Xeon E-2200+, Ice Lake+); `DisableDebug=1`, attested | **The product.** Everything T1 closes, plus the seed out of root's reach (up to the SGX threat model; side channels and microcode TCB excluded) |
+| **T2** | SGX with FLC + DCAP (Azure DCsv3, Xeon E-2200+, Ice Lake+); `DisableDebug=1`, attested | **The product.** Recommended with a wallet born bound to the server's TPM with its chain index (a physical TPM or a Trusted-Launch VM's virtual one); a wallet without a TPM binding is run at its owner's own risk ([FAQ](docs/FAQ.md)). Everything T1 closes, plus the seed out of root's reach (up to the SGX threat model; side channels and microcode TCB excluded) |
 | **T1** | SGX1 without Flexible Launch Control (cheap bare metal, e.g. Xeon E3 v5/v6) | **Build and test, not for money.** Closes every non-root compromise of the host (with `ptrace_scope ≥ 2`), but launches only in debug mode, which root can read; no remote attestation |
 | **T0** | software signer, no TEE | dev and CI only |
 
@@ -152,7 +152,7 @@ adversaries, invariants and residual risks: [`docs/THREAT-MODEL.md`](docs/THREAT
 ## Status
 
 > [!WARNING]
-> **No external audit yet.** Every round so far, from the policy core (R1) to the TPM chain index (R18), merged
+> **No external audit yet.** Every round so far, from the policy core (R1) to the second version of the mandate (R20), merged
 > only after an IMPL-PASS from an internal AI auditor answering a written request
 > ([`docs/audit/`](docs/audit/PROTOCOL.md)). That is not a professional third-party audit; one comes before any
 > mainnet funds. tee-signer runs on signet; nothing here has touched mainnet.
@@ -164,18 +164,19 @@ what was found after one: [`docs/RELEASES.md`](docs/RELEASES.md). Found after it
 R18 fixes it on `main`; no release carries the fix yet. The trusted core of `v0.1.0` is on crates.io as
 [`tee-signer`](https://crates.io/crates/tee-signer); the library alone protects nothing.
 
-**The project's T2 node** runs, since 2026-12-15, the ceremony-signed build from `main` at `fcdd5be` (R18),
+**The project's T2 node** runs, since 2026-12-27, the ceremony-signed build from `main` at `29113da` (R19 and R20),
 DCAP-attested. Its wallet is bound from birth to a vTPM monotonic counter and to a chain index beside it, under an
-attestation key Microsoft's certificate chain vouches for, and is re-armed by them after an unattended restart:
+attestation key Microsoft's certificate chain vouches for, and is re-armed by them after an unattended restart. Its
+mandate is version 2: no `unlisted` budget; an address off the list is paid only as a return or by a voucher.
 
-`MRENCLAVE 7aab5535e4b64ff74d03f2e88dd0119e9e575a1ac947aedc8070d364ad2363a9`
+`MRENCLAVE c5329419be872709e64a37f71b12134eec3170265b08fc5946733838f003dfe2`
 
-That build is later than the release `v0.1.0`: it carries the fixes of the full audit (R17) and R18, so issue #63
-is closed for this wallet. The same measurement is built on a GitHub runner by the `enclave-measure` workflow, on
-a machine that is neither the project's nor a developer's. Two things are open on it and are current work: the
-enclave's quote covers the wallet's card without the chain's birth, which the owner's tool checks through the
-identity signature instead (issue #78), and a timing advisory in a dependency of the chain key's signature (issue
-#76: the build that replaces the dependency is reviewed and merged, and is not deployed yet). Deployments and their record: [`deploy/README.md`](deploy/README.md); the
+That build is later than the release `v0.1.0`: it carries the fixes of the full audit (R17), R18, the curve stack of
+R19 (which replaces the dependency of the timing advisory, issue #76) and the second version of the mandate (R20).
+The same measurement is built on a GitHub runner by the `enclave-measure` workflow, on a machine that is neither the
+project's nor a developer's. Open on it and current work: with the owner key and root on the server, or the owner key
+on a signer that stood still for a timelock, neither the window caps nor the timelock hold (issue #122; the text says
+so, the code does not fix it yet). Deployments and their record: [`deploy/README.md`](deploy/README.md); the
 open conditions of the audit rounds: [`docs/audit/CONDITIONS.md`](docs/audit/CONDITIONS.md).
 
 ## Docs

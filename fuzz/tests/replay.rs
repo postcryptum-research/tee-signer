@@ -75,6 +75,28 @@ fn every_target_replays_its_corpus_and_regressions() {
     eprintln!("replayed {total} inputs over {} targets", TARGETS.len());
 }
 
+/// Issue #111: a grown corpus goes stale when the sealed state's version moves — every file of the old version then
+/// stops at the version check, the replay still passes, and the corpus adds nothing for this decoder (it happened
+/// twice: the corpus of 21 November sat through three versions unseen). So the grown corpus of `state_decode` is
+/// counted: the files that carry the current version in their first two bytes must be the larger part. The fuzzer
+/// keeps a few inputs of other versions on purpose (they cover the refusal), which is why the bound is a half and
+/// not all. When this fails after a version change: `fuzz/run.sh state_decode`, minimise, commit (fuzz/README.md).
+#[test]
+fn the_grown_state_corpus_is_of_the_current_state_version() {
+    let all = files(&root().join("corpus").join("state_decode"));
+    assert!(!all.is_empty(), "state_decode: no grown corpus (issue #111)");
+    let current = signer_core::state::STATE_VERSION_WINDOW.to_le_bytes();
+    let of_current = all.iter().filter(|p| fs::read(p).unwrap().get(..2) == Some(&current[..])).count();
+    let stale = all.len().checked_sub(of_current).unwrap();
+    assert!(
+        of_current > stale,
+        "state_decode: {stale} of {} grown corpus files stop at the version check (current version {}): the corpus \
+         is stale — grow it again (issue #111)",
+        all.len(),
+        signer_core::state::STATE_VERSION_WINDOW
+    );
+}
+
 #[test]
 fn honest_messages_verify_and_are_bound_to_every_field() {
     let h = honest();

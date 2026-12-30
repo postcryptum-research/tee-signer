@@ -61,6 +61,24 @@
 </form>
 <p class="mt-3"><a asp-action="Send" asp-route-storeId="@Model.StoreId">Send through the enclave</a></p>
 
+<h3 class="mt-4">Payouts to addresses that are not on the mandate's list</h3>
+<p class="text-secondary">Under a version 2 mandate the enclave pays such an address in two cases only. <strong>A refund to the payer</strong> needs nothing from you: when the address is the one a received payment came from, the plugin spends that very coin and the enclave returns it there. <strong>Anything else needs your voucher</strong>, signed on your own machine for one address, one amount and a last block height (<code>owner-cli voucher</code>); paste it here and the waiting payout is paid on the processor's next run. A voucher is not a secret: it pays only the address in it, once.</p>
+<form method="post">
+  <input type="hidden" asp-for="StoreId" />
+  <div class="form-group"><label asp-for="NewVoucher" class="form-label">Voucher (hex)</label><input asp-for="NewVoucher" class="form-control" autocomplete="off" /></div>
+  <button type="submit" name="command" value="add-voucher" class="btn btn-outline-primary">Add voucher</button>
+  @if (Model.Vouchers.Count > 0) {
+  <table class="table mt-3">
+    <tr><th>pays</th><th>up to (sat)</th><th>until block</th><th></th></tr>
+    @foreach (var v in Model.Vouchers) {
+      <tr><td><code>@v.Address</code></td><td>@v.MaxAmount</td><td>@v.NotAfter @if (v.Expired) { <span class="badge bg-secondary">out of date</span> }</td>
+          <td><button type="submit" name="command" value="remove-voucher:@v.Hex" class="btn btn-sm btn-outline-secondary">Remove</button></td></tr>
+    }
+  </table>
+  }
+</form>
+<div class="alert alert-info mt-3"><strong>Topping the wallet up yourself?</strong> Do not use BTCPay's Receive page for it: it hands out the same kind of address as an invoice, and a coin on such an address can be returned to whoever paid it. If you fund the wallet from a wallet whose key is on this server, someone who takes the server could send that coin back to it. Send your own deposits to a change address instead (<code>owner-cli address</code> prints one): no return ever reaches a coin there.</div>
+
 <h3 class="mt-4">Receipts</h3>
 <pre style="max-height:300px;overflow:auto">@Model.ReceiptsRaw</pre>
 </div>

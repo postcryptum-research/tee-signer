@@ -87,8 +87,8 @@ fn passphrase(prompt: &str, confirm: bool) -> Result<String> {
 }
 
 /// Owner's rule (2026-11-10): a floor of 4 characters, not 8 — a passphrase the owner forgets or
-/// sticks to the monitor protects nothing; the keyfile relies on scrypt (N=2^18) and on never
-/// leaving the owner's machine. Checked when a passphrase is SET (`setting`), not when it is used —
+/// sticks to the monitor protects nothing. A floor, not advice: a keyfile on removable media faces offline
+/// guessing, and the FAQ asks for a long passphrase there (#134). Checked when a passphrase is SET (`setting`), not when it is used —
 /// from the prompt and from `OWNER_PASSPHRASE` alike (#20: an empty variable in a script is not a
 /// passphrase).
 fn passphrase_floor(a: String, setting: bool) -> Result<String> {
@@ -157,14 +157,10 @@ fn kdf(pass: &str, salt: &[u8], log_n: u8, r: u32, p: u32) -> Result<[u8; 32]> {
 }
 
 fn keygen(path: &Path, role: &str, hint: Option<&str>) -> Result<[u8; 65]> {
-    use aes_gcm::aead::{Aead, KeyInit};
-    use aes_gcm::{Aes256Gcm, Nonce};
-    use rand::RngCore;
     if path.exists() {
         bail!("{} exists; refusing to overwrite a key", path.display());
     }
     let sk = random_p256_key();
-    let pk = sk.verifying_key().to_sec1_point(false);
     let pass = passphrase(&format!("passphrase for the {role} key"), true)?;
     // The hint is written at creation, because the owner will not remember it either (owner, 2026-11-12):
     // without --hint, ask for it when a human is at the terminal (Enter = none). Non-interactive runs
@@ -186,12 +182,28 @@ fn keygen(path: &Path, role: &str, hint: Option<&str>) -> Result<[u8; 65]> {
         None => None,
     };
     let hint = hint.map(|h| check_hint(h, &pass)).transpose()?;
+    write_keyfile(path, &sk, role, &pass, hint)
+}
+
+/// Encrypt a P-256 key under `pass` and write it as a NEW keyfile (never over an existing one): a fresh salt and
+/// nonce, scrypt N = 2^18, AES-256-GCM. The body of `keygen`, and of `key-passphrase`.
+fn write_keyfile(
+    path: &Path,
+    sk: &p256::ecdsa::SigningKey,
+    role: &str,
+    pass: &str,
+    hint: Option<String>,
+) -> Result<[u8; 65]> {
+    use aes_gcm::aead::{Aead, KeyInit};
+    use aes_gcm::{Aes256Gcm, Nonce};
+    use rand::RngCore;
+    let pk = sk.verifying_key().to_sec1_point(false);
     let mut salt = [0u8; 16];
     rand::thread_rng().fill_bytes(&mut salt);
     let mut nonce = [0u8; 12];
     rand::thread_rng().fill_bytes(&mut nonce);
     let (log_n, r, p) = (18u8, 8u32, 1u32);
-    let mut key = kdf(&pass, &salt, log_n, r, p)?;
+    let mut key = kdf(pass, &salt, log_n, r, p)?;
     let cipher = Aes256Gcm::new((&key).into());
     let mut scalar = sk.to_bytes();
     let ct = cipher.encrypt(Nonce::from_slice(&nonce), scalar.as_slice()).map_err(|_| anyhow!("gcm"))?;
@@ -212,10 +224,94 @@ fn keygen(path: &Path, role: &str, hint: Option<&str>) -> Result<[u8; 65]> {
     };
     use std::os::unix::fs::OpenOptionsExt;
     let f = std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(path)?;
-    serde_json::to_writer_pretty(f, &kf)?;
+    // from here the file is ours: a write that stops half way (a full drive) must not leave an unusable file
+    // behind that the next run with the same path would refuse to overwrite
+    if let Err(e) =
+        serde_json::to_writer_pretty(&f, &kf).map_err(anyhow::Error::from).and_then(|()| sync_file_and_dir(&f, path))
+    {
+        drop(f);
+        let _ = std::fs::remove_file(path);
+        return Err(e.context(format!("writing {} failed; the partial file was removed", path.display())));
+    }
     let mut out = [0u8; 65];
     out.copy_from_slice(pk.as_bytes());
     Ok(out)
+}
+
+/// A keyfile lives on removable media that get pulled out: flush the file and its directory entry to the device
+/// before anything says "done" (as `signerd` does for its sealed state). A read-back straight after a write can be
+/// answered from memory, so it proves nothing about the drive without this.
+fn sync_file_and_dir(f: &std::fs::File, path: &Path) -> Result<()> {
+    f.sync_all()?;
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    std::fs::File::open(dir)?.sync_all()?;
+    Ok(())
+}
+
+/// The wallet record is read, changed and written whole, and since the monitor reads the status with it on every
+/// pass, by more than one process (review of #143, point 4). This lock — on `<record>.lock`, beside it — is held
+/// from the read to the write, so that one process does not write back what it read before the other's change.
+fn lock_record(path: &Path) -> Result<std::fs::File> {
+    let mut p = path.as_os_str().to_owned();
+    p.push(".lock");
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&p)?;
+    f.lock()?;
+    Ok(f)
+}
+
+/// The record is never rewritten in place: it holds the recovery blob, and a write cut short by a full disk or a
+/// stopped machine would leave it empty. A new file beside it, synced, then renamed over it.
+fn write_record(path: &Path, w: &WalletRecord) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    // a record reached through a symbolic link: the file behind the link is the one replaced, not the link
+    let path = &std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut t = path.as_os_str().to_owned();
+    t.push(format!(".tmp-{}", std::process::id()));
+    let tmp = PathBuf::from(t);
+    let done = (|| -> Result<()> {
+        // owner-only, whatever the mode of the file it replaces: the record shows the wallet's addresses
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+        f.write_all(serde_json::to_string_pretty(w)?.as_bytes())?;
+        sync_file_and_dir(&f, &tmp)?;
+        std::fs::rename(&tmp, path)?;
+        sync_file_and_dir(&std::fs::File::open(path)?, path)
+    })();
+    if done.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    done
+}
+
+/// `key-passphrase` (issue #135): the SAME key in a NEW file under a NEW passphrase. The old file is opened with
+/// the old passphrase and is not touched; the new file must not exist; the new passphrase may be
+/// the old one (the owner's decision, 2026-12-27: a fresh file under the same passphrase is his to make); the new file is then opened with the new passphrase and its public key compared with the old file's. The old
+/// hint is not carried over: it says where the OLD passphrase is kept. Old copies still open with the old
+/// passphrase — the caller says so.
+fn rekey_keyfile(old: &Path, old_pass: &str, new: &Path, new_pass: &str, hint: Option<&str>) -> Result<[u8; 65]> {
+    if new.exists() {
+        bail!("{} exists; refusing to overwrite a key", new.display());
+    }
+    let kf: KeyFile = serde_json::from_str(&std::fs::read_to_string(old)?)?;
+    let new_pass = passphrase_floor(new_pass.to_string(), true)?;
+    let hint = hint.map(|h| check_hint(h, &new_pass)).transpose()?;
+    let opened = open_key_with(old, old_pass)?;
+    let Signer::File(sk) = &opened.signer else { bail!("not a keyfile") };
+    let pk = write_keyfile(new, sk, &kf.role, &new_pass, hint)?;
+    // the check: the new file opens with the new passphrase and holds the same key. On ANY failure the new file
+    // goes (it was created by this run), so a second run with the same --out is not refused over a bad file.
+    let same = (|| -> Result<bool> {
+        let check = open_key_with(new, &new_pass)?;
+        Ok(check.pk == opened.pk && pk == opened.pk && pubkey_of(new)? == pubkey_of(old)?)
+    })();
+    if !matches!(same, Ok(true)) {
+        let _ = std::fs::remove_file(new);
+        bail!("check failed: the new file does not open as the same key; it was removed, the old file is untouched");
+    }
+    Ok(pk)
 }
 
 /// Where a P-256 owner/recovery/witness key lives. The enclave never learns which: the message
@@ -877,8 +973,12 @@ fn payout_lines(m: &Mandate) -> Vec<String> {
                 v.push(format!(
                     "!! voucher: with this class on, your OWNER KEY pays. Whoever holds it and can reach the signer \
                      takes up to {} sat per window to any address, at once: a voucher does not wait the timelock and \
-                     the recovery key cannot cancel it. With the class off, a stolen owner key can only submit a \
-                     change that waits. If the owner key is stolen, what holds is `owner-cli recover` with the recovery key \
+                     the recovery key cannot cancel it. If that thief is also root on the server, the cap does not \
+                     hold: each restart of the signer on an old copy of its state, re-armed by an `anchor` the \
+                     owner key signs, gives the cap again, up to the whole balance. With the class off, a stolen \
+                     owner key can only submit a change that waits the timelock; that wait is counted in blocks the \
+                     signer has seen, and a thief who is also root, or a signer that stood still that long, cuts it to \
+                     nothing. If the owner key is stolen, what holds is `owner-cli recover` with the recovery key \
                      (at once; it voids what is pending) — a freeze does not: the owner key unfreezes.",
                     p.voucher_max_per_window
                 ));
@@ -940,6 +1040,27 @@ fn voucher_key_is_the_records(pk: &[u8; 65], w: &WalletRecord) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// The enclave's two height rules for a voucher (`core/src/judge.rs`: `VOUCHER_EXPIRED`, `VOUCHER_TOO_FAR`), applied
+/// to the height a carried status shows, before the owner spends a PIN and a touch on a voucher that cannot pay.
+fn voucher_height_fits(not_after: u32, best: u32) -> Result<()> {
+    if best > not_after {
+        bail!("VOUCHER_EXPIRED: --not-after {not_after} is below the signer's chain height {best} — the enclave would refuse the voucher; nothing is signed");
+    }
+    let top = best.saturating_add(signer_core::voucher::MAX_AHEAD);
+    if not_after > top {
+        bail!("VOUCHER_TOO_FAR: --not-after {not_after} is more than {} blocks above the signer's chain height {best} (the highest it accepts now is {top}); nothing is signed", signer_core::voucher::MAX_AHEAD);
+    }
+    Ok(())
+}
+
+/// The signer's chain height for the voucher check, from a carried status — only as the enclave attests it under
+/// the identity key of the wallet record the voucher is signed for (review of #147: a height nobody signed would
+/// let the server pick which end heights the tool refuses and which it lets through).
+fn voucher_best_height(sd: &Signerd, w: &WalletRecord) -> Result<Option<u32>> {
+    let st = status_for_monitor(sd, w, sd.get("/v1/status")?)?;
+    Ok(st["best_height"].as_u64().and_then(|h| u32::try_from(h).ok()))
 }
 
 fn print_payout_lines(m: &Mandate) {
@@ -1142,9 +1263,10 @@ fn describe(m: &Mandate) -> Vec<(String, String)> {
             let mut h = m.checkpoint.hash;
             h.reverse();
             format!(
-                "{} @ {} (bits {:08x}, period start {} bits {:08x})",
+                "{} @ {} (time {}, bits {:08x}, period start {} bits {:08x})",
                 hex::encode(h),
                 m.checkpoint.height,
+                m.checkpoint.time,
                 m.checkpoint.bits,
                 m.checkpoint.period_start_time,
                 m.checkpoint.period_bits
@@ -1392,6 +1514,7 @@ struct AttestRecord {
 /// record) — and reconcile the expected policy in the safe directions only (REQ-r12 §2.4). The differences it
 /// does not accept are reported again by `arm`/`anchor`, which refuse to build over them.
 fn note_status(path: &Path, st: &serde_json::Value) -> Result<()> {
+    let _lock = lock_record(path)?;
     let mut w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(path)?)?;
     let before = serde_json::to_string(&w)?;
     // R13 (F-2026-12-02-04): an attested status that says "no mandate installed" against a record that holds a
@@ -1444,7 +1567,7 @@ fn note_status(path: &Path, st: &serde_json::Value) -> Result<()> {
         eprintln!("POLICY DIFFERS (not accepted; arm/anchor will refuse): {d}");
     }
     if serde_json::to_string(&w)? != before {
-        std::fs::write(path, serde_json::to_string_pretty(&w)?)?;
+        write_record(path, &w)?;
     }
     Ok(())
 }
@@ -1463,11 +1586,12 @@ fn authorize(cli: &Cli, f: impl FnOnce(&mut PolicyRecord)) -> Result<()> {
         eprintln!("note: no --wallet-record given — this operation is not recorded as yours; the next arm/anchor will show it as a policy difference to accept");
         return Ok(());
     };
+    let _lock = lock_record(path)?;
     let mut w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(path)?)?;
     let born_bound = w.genesis.is_some();
     let p = w.policy.get_or_insert_with(|| new_policy_record(born_bound));
     f(p);
-    std::fs::write(path, serde_json::to_string_pretty(&w)?)?;
+    write_record(path, &w)?;
     Ok(())
 }
 
@@ -1482,6 +1606,32 @@ struct OverrideBindings {
     expected_policy: [u8; 32],
 }
 
+/// What `arm` and `anchor` compare the status with besides the record: the signer's own receipts (#146). With a
+/// live connection they are read and verified; without a tunnel, or when the read fails, the tool says that the
+/// comparison was not made — it never passes in silence.
+fn receipt_seq_for_override(sd: &Signerd, w: &WalletRecord) -> Option<u64> {
+    if sd.offline.is_some() {
+        println!("receipts: NOT compared (no tunnel: this run has only the status file). The monitor makes this comparison (STATUS_BEHIND_RECEIPT).");
+        return None;
+    }
+    match monitor::max_receipt_seq(sd, w) {
+        Ok(Some(r)) => {
+            println!("receipts: the highest seq among the signer's verified receipts is {r}");
+            Some(r)
+        }
+        Ok(None) => {
+            println!(
+                "receipts: the server gave no receipt that verifies, so there is nothing to compare the status with"
+            );
+            None
+        }
+        Err(e) => {
+            println!("receipts: NOT compared (could not be read: {e:#})");
+            None
+        }
+    }
+}
+
 fn override_check(
     w: &mut WalletRecord,
     rec_path: &Path,
@@ -1489,6 +1639,7 @@ fn override_check(
     investigated: bool,
     accept_policy: &Option<String>,
     what: &str,
+    receipt_seq: Option<u64>,
 ) -> Result<OverrideBindings> {
     let seq = json_u64(&st["seq"], "status seq")?;
     let ops = json_u64(&st["ops"], "status ops")?;
@@ -1510,6 +1661,14 @@ fn override_check(
         regressions
             .push(format!("nonce {nonce} < {last_nonce} ({} owner messages undone)", last_nonce.saturating_sub(nonce)));
     }
+    // #146: a receipt carries the state's seq after its signing, so a status read AFTER the receipts (the order of
+    // `arm` and `anchor`, and of the monitor) can never attest less than a receipt the enclave signed. This needs nothing from the record: a restored old `wallet.json` sees it too.
+    if let Some(r) = receipt_seq.filter(|r| seq < *r) {
+        regressions.push(format!(
+            "seq {seq} < {r}, the seq of a receipt this enclave signed ({} signings undone; STATUS_BEHIND_RECEIPT)",
+            r.saturating_sub(seq)
+        ));
+    }
     // REQ-r18 (RESP-r18 c5): a second child of the same parent, or a state from before unseen writes
     let chain_now = chain_seen(st);
     if let Some(f) = chain_now.as_ref().and_then(|now| chain_finding(w.last_seen_chain.as_ref(), now)) {
@@ -1522,7 +1681,7 @@ fn override_check(
     // must not hide a rollback); when the owner accepts a rollback below, these are the lower counts they accepted.
     let (seq_seen, ops_seen) = (seq, ops);
     if !regressions.is_empty() {
-        eprintln!("ROLLBACK SIGNATURE: {}. The enclave remembers less than you last saw: a rolled-back state. Do not {what} before you know why.", regressions.join("; "));
+        eprintln!("ROLLBACK SIGNATURE: {}. The enclave remembers less than you last saw, or less than a receipt it signed: a rolled-back state. Do not {what} before you know why.", regressions.join("; "));
         if !investigated {
             bail!("REFUSED to {what} over a rollback signature; after investigating, repeat with --i-have-investigated (logged in the record)");
         }
@@ -1592,7 +1751,7 @@ fn override_check(
             attested_digest.clone()
         }
     };
-    std::fs::write(rec_path, serde_json::to_string_pretty(&w)?)?;
+    write_record(rec_path, w)?;
     let expected_policy: [u8; 32] = hex::decode(&expected_hex)
         .ok()
         .and_then(|v| v.as_slice().try_into().ok())
@@ -2086,6 +2245,152 @@ fn verify_status_attestation(st: &serde_json::Value, identity_pk_hex: &str) -> R
     Ok(attested_value(&r, st))
 }
 
+/// Issue #124: the status as the monitor may read it — attested under the identity key of the wallet record the
+/// monitor was given, whichever way it arrived. With `--wallet-record`, `Signerd::get` has verified it already
+/// (and only the decoded fields are left); without one the daemon's answer is verified here. Either way the
+/// status must name the identity key of the monitor's own wallet file.
+fn status_for_monitor(sd: &Signerd, w: &WalletRecord, st: serde_json::Value) -> Result<serde_json::Value> {
+    let st = if sd.record.is_some() { st } else { verify_status_attestation(&st, &w.identity_pk)? };
+    if st["identity_pk"].as_str().map(str::to_lowercase) != Some(w.identity_pk.to_lowercase()) {
+        bail!("STATUS_UNATTESTED: the attested status names another identity key than the monitor's wallet file — --wallet and --wallet-record are records of different wallets?");
+    }
+    Ok(st)
+}
+
+/// Issue #124: what an attested status holds that the owner's record did not authorize — the comparison `status`,
+/// `arm` and `anchor` make, for the monitor, which runs on its own. It works on a copy of the record: nothing is
+/// written here (with `--wallet-record` the status read has already recorded what the record accepts).
+/// `w` is the record as it is now (what the owner signed up to this moment); `before` is the record as read
+/// before the status — the chain index and the counts are compared with that one, because another command of the
+/// owner can record a NEWER status between the two reads, and the status in hand would then look behind.
+fn policy_findings(w: &WalletRecord, before: &WalletRecord, st: &serde_json::Value) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    if st["installed"].as_bool() != Some(true) {
+        if w.policy.is_some() || w.last_seen_ops.unwrap_or(0) > 0 || w.last_seen_seq.unwrap_or(0) > 0 {
+            out.push("the enclave attests NO installed mandate (a keys-only state) while the record holds a policy or counts — a wallet re-initialised or re-installed without you, or a state file from before the install".to_string());
+        }
+        return Ok(out);
+    }
+    let mut copy: WalletRecord = serde_json::from_value(serde_json::to_value(w)?)?;
+    if let Some(f) = chain_seen(st).and_then(|now| chain_finding(before.last_seen_chain.as_ref(), &now)) {
+        out.push(f);
+    }
+    out.extend(reconcile_policy(&mut copy, st));
+    Ok(out)
+}
+
+/// The difference between the installed mandate and a new one, field by field (`policy-show`, `policy-sign`), and
+/// the enclave's own classification of the change (`signer_core::mandate::compare`).
+fn print_mandate_diff(installed: &Mandate, new: &Mandate) -> Result<Change, Immutable> {
+    let inst = describe(installed);
+    let nw = describe(new);
+    for (k, v) in &nw {
+        let old = inst.iter().find(|(ik, _)| ik == k).map(|(_, iv)| iv.clone());
+        match old {
+            Some(ref o) if o == v => println!("  ok   {k:<28} {v}"),
+            Some(o) => println!("  DIFF {k:<28} installed: {o}\n       {:<28} file:      {v}", ""),
+            None => println!("  NEW  {k:<28} {v}"),
+        }
+    }
+    for (k, v) in &inst {
+        if !nw.iter().any(|(nk, _)| nk == k) {
+            println!("  GONE {k:<28} {v}");
+        }
+    }
+    compare(installed, new)
+}
+
+/// Issue #125: the mandate an update is compared with. It is the installed one only if the ENCLAVE says so: the
+/// status must be attested (a wallet record given — without one nothing is signed), must show an installed
+/// mandate, and the mandate the owner was shown (`/v1/policy`, or the file carried from the server) must hash to
+/// the attested `mandate_hash`. A server that shows an older mandate, so that a loosening reads as a tightening
+/// or as no change, is refused here.
+fn installed_for_update(have_record: bool, st: &serde_json::Value, shown_mandate_hex: &str) -> Result<Mandate> {
+    if !have_record {
+        bail!("POLICY_UPDATE_UNVERIFIED: an update is signed only against the installed mandate as the enclave attests it — give --wallet-record <wallet.json>, so that the status is verified under the enclave's identity key; nothing was signed");
+    }
+    if st["installed"].as_bool() != Some(true) {
+        bail!("POLICY_UPDATE_UNVERIFIED: the attested status shows no installed mandate, so there is nothing to update (an install carries nonce 0); nothing was signed");
+    }
+    let attested = st["mandate_hash"].as_str().unwrap_or("").to_lowercase();
+    let shown = hex::decode(shown_mandate_hex).ok().and_then(|b| Mandate::decode(&b).ok()).ok_or_else(|| {
+        anyhow!("POLICY_SHOWN_MISMATCH: the installed mandate the server gave does not decode; nothing was signed")
+    })?;
+    let shown_hash = hex::encode(shown.hash());
+    if attested.is_empty() || shown_hash != attested {
+        bail!("POLICY_SHOWN_MISMATCH: the mandate shown as installed has hash {}…, the enclave attests {}… — an old or substituted mandate; the difference would be against the wrong one, so nothing was signed (take a fresh `signerd policy --out` file together with the status)",
+            &shown_hash[..16], &attested[..attested.len().min(16)]);
+    }
+    Ok(shown)
+}
+
+/// Review of #144, point 1: the nonce comes from the status, so the server chooses whether the update's checks
+/// run — a status that says "nothing installed" makes this an install, which shows no difference and asks nothing.
+/// An install is therefore signed only with the record (the status is then attested), and, when the record already
+/// holds a policy or counts — a state from before the owner's install is answering, or the wallet was initialised
+/// again — only if the owner typed `--nonce 0` (the way to repeat an install message that got lost).
+fn install_allowed(
+    status_installed: bool,
+    have_record: bool,
+    record_has_history: bool,
+    nonce_typed: Option<u64>,
+) -> Result<()> {
+    if status_installed {
+        bail!("POLICY_ALREADY_INSTALLED: the status shows an installed mandate, and a message at nonce 0 is an install — the signer refuses an install over an installed mandate, so nothing is signed. For a change, leave --nonce out: the tool takes the next nonce and shows the difference.");
+    }
+    if !have_record {
+        bail!("POLICY_INSTALL_UNVERIFIED: an install is signed only with --wallet-record <wallet.json> — without the record the status that says \"nothing installed\" is not verified; nothing was signed");
+    }
+    if record_has_history && nonce_typed != Some(0) {
+        bail!("POLICY_INSTALL_OVER_HISTORY: the enclave attests NO installed mandate, but your record holds a policy or counts — a state from before your install is answering (a rollback), or the wallet was initialised again. Signed now, this mandate would be a FIRST INSTALL for that state: no difference shown, no timelock. Nothing was signed. Look at the server first; to repeat an install message that was lost, say so with --nonce 0");
+    }
+    Ok(())
+}
+
+/// Issue #125: a loosening is signed only on a confirmation of its own — the flag, or the word typed at a
+/// terminal (`typed`: what was typed, `None` when there is no terminal to ask at).
+fn loosening_confirmed(flag: bool, typed: Option<&str>) -> Result<()> {
+    if flag {
+        return Ok(());
+    }
+    match typed {
+        Some(t) if t.trim() == "LOOSEN" => Ok(()),
+        Some(_) => bail!("LOOSENING_UNCONFIRMED: the confirmation was not typed; nothing was signed"),
+        None => bail!("LOOSENING_UNCONFIRMED: this update LOOSENS the mandate and there is no terminal to confirm it at — read the difference above and pass --confirm-loosening; nothing was signed"),
+    }
+}
+
+/// What an unarmed signer waits for (review of #143): on a wallet bound to a TPM nothing waits for the owner — the
+/// signer's next block or payout carries a counter proof, and that proof approves the start. Asking for an `arm`
+/// there would teach the owner to approve without looking.
+fn not_armed_text(st: &serde_json::Value) -> &'static str {
+    if st["tpm_bound"].as_bool() == Some(true) {
+        "the signer was (re)started; this wallet is bound to the TPM, so the signer approves the start itself, with the counter's proof, at its next block or payout — nothing to do. If this stays while new blocks arrive, the proof does not agree with the sealed state (STATE_STALE): that is `anchor`, after you know why (FAQ, \"Before I re-arm or re-anchor…\")"
+    } else {
+        "the signer was (re)started and signs nothing until you approve this start: owner-cli arm --key <owner> --wallet-record <wallet.json> — a restart you did not make is worth a look at the server first"
+    }
+}
+
+/// Review of #143, point 2: the three counts against the record, as `arm` and `anchor` begin. A lower one is the
+/// signature of a signer restarted on an older state; the record never lowers a count (`note_status`).
+fn count_findings(w: &WalletRecord, st: &serde_json::Value) -> Vec<String> {
+    if st["installed"].as_bool() != Some(true) {
+        return Vec::new(); // a keys-only state against a record with counts is `policy_findings`'s to say
+    }
+    [
+        ("seq", w.last_seen_seq, "signings"),
+        ("ops", w.last_seen_ops, "operations"),
+        ("nonce", w.last_seen_nonce, "owner messages"),
+    ]
+    .into_iter()
+    .filter_map(|(name, seen, what)| {
+        let (now, seen) = (st[name].as_u64()?, seen.unwrap_or(0));
+        (now < seen)
+            .then(|| format!("{name} {now} < {seen} in your record ({} {what} undone)", seen.saturating_sub(now)))
+    })
+    .collect()
+}
+
 /// The JSON the rest of this tool reads, built from the decoded attested status alone (the field names are the
 /// daemon's, so scripts and the FAQ's examples keep working). `attested_hex` is carried for a later re-check.
 fn attested_value(r: &signer_core::proto::StatusResponse, daemon: &serde_json::Value) -> serde_json::Value {
@@ -2372,6 +2677,20 @@ enum Cmd {
         #[arg(long)]
         clear: bool,
     },
+    /// Write the SAME key into a NEW keyfile under a NEW passphrase (issue #135). Asks the old passphrase, then the
+    /// new one twice. The old file is not changed and still opens with the old passphrase: put the new file on fresh
+    /// media and destroy the old copies.
+    KeyPassphrase {
+        /// The existing keyfile.
+        #[arg(long)]
+        key: PathBuf,
+        /// The new keyfile; must not exist.
+        #[arg(long)]
+        out: PathBuf,
+        /// Where the NEW passphrase is kept (the old hint is not carried over).
+        #[arg(long)]
+        hint: Option<String>,
+    },
     /// Print a key's public key (keyfile path, `tpm:<handle>` or `piv:<slot>[@<serial>]`; a YubiKey needs no PIN for this).
     Pubkey {
         #[arg(long)]
@@ -2499,6 +2818,13 @@ enum Cmd {
         json: PathBuf,
         #[arg(long)]
         key: String,
+        /// For an update (no tunnel): the file `signerd policy --out …` wrote on the server, carried here. The
+        /// mandate in it is taken as the installed one only if its hash is the one the attested status names.
+        #[arg(long)]
+        installed_file: Option<PathBuf>,
+        /// For an update that LOOSENS, where no terminal is there to type the confirmation at (scripts).
+        #[arg(long)]
+        confirm_loosening: bool,
         /// override the nonce (default: installed + 1, or 0 when not installed)
         #[arg(long)]
         nonce: Option<u64>,
@@ -2635,6 +2961,9 @@ enum Cmd {
         /// A spend without receipt the owner has reviewed and accepts (txid); persisted, stops re-alarming.
         #[arg(long = "acknowledge")]
         acknowledge: Vec<String>,
+        /// WARN when the mandate's notAfterHeight is this many blocks away or fewer (1008 is about a week).
+        #[arg(long, default_value_t = 1008)]
+        mandate_end_warn: u32,
     },
     /// Status.
     Status,
@@ -2873,6 +3202,7 @@ fn main() -> Result<()> {
             if *pin {
                 let rec_path =
                     cli.wallet_record.clone().ok_or_else(|| anyhow!("--pin needs --wallet-record <wallet.json>"))?;
+                let _lock = lock_record(&rec_path)?;
                 let mut w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(&rec_path)?)?;
                 if let Some(h) = set {
                     let h = h.trim();
@@ -2885,11 +3215,11 @@ fn main() -> Result<()> {
                         );
                     }
                     w.owner_pin_hint = Some(h.to_string());
-                    std::fs::write(&rec_path, serde_json::to_string_pretty(&w)?)?;
+                    write_record(&rec_path, &w)?;
                     println!("PIN hint set in {}", rec_path.display());
                 } else if *clear {
                     w.owner_pin_hint = None;
-                    std::fs::write(&rec_path, serde_json::to_string_pretty(&w)?)?;
+                    write_record(&rec_path, &w)?;
                     println!("PIN hint cleared");
                 } else {
                     println!("{}", w.owner_pin_hint.as_deref().unwrap_or("(no PIN hint in this record)"));
@@ -2915,7 +3245,14 @@ fn main() -> Result<()> {
             {
                 use std::os::unix::fs::OpenOptionsExt;
                 let f = std::fs::OpenOptions::new().create_new(true).write(true).mode(0o600).open(&tmp)?;
-                serde_json::to_writer_pretty(f, &kf)?;
+                if let Err(e) = serde_json::to_writer_pretty(&f, &kf)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|()| sync_file_and_dir(&f, &tmp))
+                {
+                    drop(f);
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(e.context("writing the hint failed; keyfile untouched"));
+                }
             }
             let check: KeyFile = serde_json::from_str(&std::fs::read_to_string(&tmp)?)?;
             if check.ct_hex != kf.ct_hex || check.pubkey_hex != kf.pubkey_hex {
@@ -2923,7 +3260,53 @@ fn main() -> Result<()> {
                 bail!("rewrite check failed; keyfile untouched");
             }
             std::fs::rename(&tmp, &path)?;
+            sync_file_and_dir(&std::fs::File::open(&path)?, &path)?;
             println!("hint {} for {}", if kf.hint.is_some() { "set" } else { "cleared" }, path.display());
+            return Ok(());
+        }
+        Cmd::KeyPassphrase { key, out, hint } => {
+            if out.exists() {
+                bail!("{} exists; refusing to overwrite a key", out.display());
+            }
+            let kf: KeyFile = serde_json::from_str(&std::fs::read_to_string(key)?)?;
+            check_keyfile_params(&kf)?;
+            if let (Some(h), Err(_)) = (kf.hint.as_deref(), std::env::var("OWNER_PASSPHRASE")) {
+                eprintln!("hint for the {} key: {h}", kf.role);
+            }
+            let old_pass = passphrase(&format!("CURRENT passphrase for the {} key", kf.role), false)?;
+            let probe = open_key_with(key, &old_pass)?; // a wrong passphrase stops here, before the new one is asked
+            drop(probe);
+            // scripts and tests: OWNER_PASSPHRASE is the current one, OWNER_NEW_PASSPHRASE the new one
+            let new_pass = match std::env::var("OWNER_NEW_PASSPHRASE") {
+                Ok(p) => p,
+                Err(_) => {
+                    let a = rpassword::prompt_password(format!("NEW passphrase for the {} key: ", kf.role))?;
+                    if rpassword::prompt_password("again: ")? != a {
+                        bail!("passphrases differ");
+                    }
+                    a
+                }
+            };
+            let pk = rekey_keyfile(key, &old_pass, out, &new_pass, hint.as_deref())?;
+            if new_pass == old_pass {
+                println!(
+                    "same key ({}…), and THE SAME PASSPHRASE AS BEFORE (nothing about the passphrase changed): {}",
+                    &hex::encode(pk)[..16],
+                    out.display()
+                );
+            } else {
+                println!("same key ({}…), new passphrase: {}", &hex::encode(pk)[..16], out.display());
+            }
+            println!(
+                "written and flushed to the drive. The old file {} is unchanged and STILL OPENS WITH THE OLD PASSPHRASE, \
+                 and so does every copy of it. Before any old copy is destroyed: make every new copy you mean to keep, \
+                 unmount the drive, plug it in again and check each new copy there (recovery key: `recovery-verify`). \
+                 Only then destroy the old media — deleting the file from a flash drive does not erase it",
+                key.display()
+            );
+            if hint.is_none() {
+                println!("no hint in the new file (the old hint described the old passphrase); set one with `key-hint --key {} --set …`", out.display());
+            }
             return Ok(());
         }
         Cmd::Keygen { out, role, backend, handle, hint } => {
@@ -3060,6 +3443,11 @@ fn main() -> Result<()> {
             tpm_provenance,
             counter_only,
         } => {
+            // before anything is asked of the enclave (it gives the blob out once): never over an existing record —
+            // that file may hold the only copy of ANOTHER wallet's recovery blob (review of #145)
+            if out.exists() {
+                bail!("REFUSED: {} exists. `init` writes the record of a NEW wallet and never over another file: the one there may hold the only copy of an older wallet's recovery blob. Keep it under another name (for example wallet-<its fingerprint>.json) or give another --out; nothing was sent to the signer", out.display());
+            }
             let recovery_pk = &value_or_file(recovery_pk, recovery_pk_file, "--recovery-pk or --recovery-pk-file")?;
             // R14: the TPM the wallet is born bound to, verified on THIS machine before anything is sent
             let genesis = match (tpm_info_file, tpm_proof_file, tpm_proof_nonce_file) {
@@ -3153,6 +3541,10 @@ fn main() -> Result<()> {
             check_card_genesis(&card, sent_genesis.as_ref(), genesis.as_ref().map(|g| g.2))?;
             // REQ-r18: and which binding it was born with — a chain, or the counter alone only when asked for
             let chain = check_card_chain(&card, *counter_only)?;
+            if sent_genesis.is_none() {
+                // the one binding init is silent about (the counter alone is refused or warned of above): none
+                println!("NOTE: this wallet is created WITHOUT a TPM binding, and you run it at your own risk. A rolled-back state is caught only on your side, by the record `arm` compares with and by the monitor. And every start you approve can leave an earlier approved copy signing beside the new one (issue #141). The project recommends a wallet born with the TPM's chain index, which a later `anchor` cannot add. If this server has a TPM, now is the time to start over: fund nothing, wipe the signer's state directory and follow \"How do I put a TPM in front of the signer?\" in the FAQ.");
+            }
             let mut rec = WalletRecord {
                 network: network.clone(),
                 xpub: r["xpub"].as_str().unwrap_or("").into(),
@@ -3229,8 +3621,9 @@ fn main() -> Result<()> {
                 ));
                 println!("WARNING: {} (not attested)", rec.trust_label.as_deref().unwrap_or(""));
             }
-            std::fs::write(out, serde_json::to_string_pretty(&rec)?)?;
+            write_record(out, &rec)?; // synced before the line below says it was written: the blob's only copy
             println!("wallet record written to {}", out.display());
+            println!("The recovery blob (the wallet's seed, encrypted to your recovery key) is in this file, and the signer does not store it: the only other copy is the init answer this record was made from, if it came as a file. Copy {} to a second place now — if this machine is lost and the server fails after it, the recovery key has nothing left to open — and then delete the init answer file, here and on the server. The record shows the wallet's addresses and balance (through the xpub) to whoever reads it, and next to the recovery key it is the seed behind that key's passphrase.", out.display());
             println!("tier:        {}", rec.tier);
             println!("MRENCLAVE:   {}", rec.mrenclave);
             println!("xpub:        {}", rec.xpub);
@@ -3311,10 +3704,9 @@ fn main() -> Result<()> {
             let installed = Mandate::decode(&hex::decode(p["mandate_hex"].as_str().unwrap_or(""))?)
                 .map_err(|_| anyhow!("installed mandate undecodable"))?;
             println!("installed (nonce {}):", p["nonce"]);
-            let inst = describe(&installed);
             match json {
                 None => {
-                    for (k, v) in &inst {
+                    for (k, v) in &describe(&installed) {
                         println!("  {k:<28} {v}");
                     }
                     print_payout_lines(&installed);
@@ -3322,23 +3714,11 @@ fn main() -> Result<()> {
                 Some(path) => {
                     let j: MandateJson = serde_json::from_str(&std::fs::read_to_string(path)?)?;
                     let new = to_mandate(&j)?;
-                    let nw = describe(&new);
-                    for (k, v) in &nw {
-                        let old = inst.iter().find(|(ik, _)| ik == k).map(|(_, iv)| iv.clone());
-                        match old {
-                            Some(ref o) if o == v => println!("  ok   {k:<28} {v}"),
-                            Some(o) => println!("  DIFF {k:<28} installed: {o}\n       {:<28} file:      {v}", ""),
-                            None => println!("  NEW  {k:<28} {v}"),
-                        }
-                    }
-                    for (k, v) in &inst {
-                        if !nw.iter().any(|(nk, _)| nk == k) {
-                            println!("  GONE {k:<28} {v}");
-                        }
-                    }
+                    let change = print_mandate_diff(&installed, &new);
+                    println!("UNVERIFIED preview: the installed side is as the server gave it, not attested — the authoritative difference is the one `policy-sign` prints before it signs");
                     print_scan_cost(&new);
                     print_payout_lines(&new);
-                    match compare(&installed, &new) {
+                    match change {
                         Ok(Change::Tightening) => println!("classification: TIGHTENING (applies at once)"),
                         Ok(Change::Loosening) => println!(
                             "classification: LOOSENING (waits {} blocks after acceptance)",
@@ -3352,12 +3732,13 @@ fn main() -> Result<()> {
                 println!("pending: {}", p["pending"]);
             }
         }
-        Cmd::PolicySign { json, key, nonce, dry_run } => {
+        Cmd::PolicySign { json, key, nonce, dry_run, installed_file, confirm_loosening } => {
             let j: MandateJson = serde_json::from_str(&std::fs::read_to_string(json)?)?;
             let m = to_mandate(&j)?;
             let sd = client(&cli)?;
             let enclave_id = sd.enclave_id()?;
             let st = sd.get("/v1/status")?;
+            let nonce_typed = *nonce;
             let nonce = match nonce {
                 Some(n) => *n,
                 None => {
@@ -3368,6 +3749,24 @@ fn main() -> Result<()> {
                     }
                 }
             };
+            if nonce == 0 {
+                let history = match &cli.wallet_record {
+                    Some(p) => {
+                        let w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(p)?)?;
+                        w.policy.is_some() || w.last_seen_ops.unwrap_or(0) > 0 || w.last_seen_seq.unwrap_or(0) > 0
+                    }
+                    None => false,
+                };
+                install_allowed(
+                    st["installed"].as_bool() == Some(true),
+                    cli.wallet_record.is_some(),
+                    history,
+                    nonce_typed,
+                )?;
+                // what the tool cannot see and the owner knows (the co-author's re-read of #144): a record without
+                // history cannot tell a first install from a state rolled back to before one
+                println!("FIRST INSTALL: the signer says that no mandate was ever installed on this wallet. If this wallet ever had a mandate, or has ever paid out, STOP and do not sign: a state from before your install is answering.");
+            }
             println!(
                 "signing mandate {} for enclave {} at nonce {nonce}",
                 hex::encode(m.hash()),
@@ -3378,6 +3777,52 @@ fn main() -> Result<()> {
             }
             print_scan_cost(&m);
             print_payout_lines(&m);
+            // issue #125 (DESIGN "policy diff is mandatory before policy sign"): an update is shown against the
+            // installed mandate the enclave attests, and a loosening is signed only on a confirmation of its own
+            if nonce != 0 {
+                let shown = match installed_file {
+                    Some(f) => unwrap_server_file(serde_json::from_str(
+                        &std::fs::read_to_string(f).with_context(|| format!("reading {}", f.display()))?,
+                    )?)?,
+                    None => sd.get("/v1/policy").context("the installed mandate is needed for the difference: with no tunnel, write it on the server with `signerd policy --out <file>`, carry the file here and pass --installed-file <file>")?,
+                };
+                let installed = installed_for_update(
+                    cli.wallet_record.is_some(),
+                    &st,
+                    shown["mandate_hex"].as_str().unwrap_or(""),
+                )?;
+                println!(
+                    "the difference from the installed mandate {} (attested by the enclave):",
+                    hex::encode(installed.hash())
+                );
+                match print_mandate_diff(&installed, &m) {
+                    Ok(Change::Tightening) => println!("classification: TIGHTENING (applies at once)"),
+                    Ok(Change::Loosening) => {
+                        println!(
+                            "classification: LOOSENING (waits {} blocks after acceptance)",
+                            installed.timelock_blocks
+                        );
+                        if st["chain_frozen"].as_bool() == Some(true) && installed.checkpoint != m.checkpoint {
+                            println!("  BUT the signer is frozen by a deep reorg: a changed checkpoint is a re-pin and applies AT ONCE, at the same height too — it does not wait");
+                        }
+                        let typed = if !*confirm_loosening && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                            eprint!("This update LOOSENS the mandate. Type LOOSEN to sign it, anything else to stop: ");
+                            let mut line = String::new();
+                            std::io::stdin().read_line(&mut line)?;
+                            Some(line)
+                        } else {
+                            None
+                        };
+                        loosening_confirmed(*confirm_loosening, typed.as_deref())?;
+                    }
+                    Err(e) => bail!("POLICY_IMMUTABLE: this update changes a field no update may change ({e:?}); the enclave would refuse it; nothing was signed"),
+                }
+                // the enclave refuses every update while one is pending, and the refusal does not use up the nonce:
+                // a message signed now would stay valid, to be handed in after the pending change is in force
+                if !st["pending"].is_null() {
+                    bail!("POLICY_PENDING: a change is pending in the enclave ({}); it refuses every update until that one is in force or cancelled, and a message signed now would stay valid for later — nothing was signed. Cancel the pending change first, or wait for it and sign against the mandate then in force", st["pending"]);
+                }
+            }
             // WYSIWYS: what is hashed is exactly the canonical bytes shown above (hash line)
             let okey = open_locator(key)?;
             println!("signer (owner key): {}", hex::encode(okey.pk));
@@ -3523,6 +3968,7 @@ fn main() -> Result<()> {
             node_rpc,
             node_cookie,
             acknowledge,
+            mandate_end_warn,
         } => {
             let sd = client(&cli)?;
             let cfg = monitor::Cfg {
@@ -3542,6 +3988,7 @@ fn main() -> Result<()> {
                 node_rpc: node_rpc.clone(),
                 node_cookie: node_cookie.clone(),
                 acknowledge: acknowledge.clone(),
+                mandate_end_warn: *mandate_end_warn,
             };
             let code = monitor::run(&sd, &cfg)?;
             std::process::exit(code);
@@ -3564,7 +4011,7 @@ fn main() -> Result<()> {
                 );
             }
             if st["initialised"].as_bool() == Some(true) && st["boot_armed"].as_bool() == Some(false) {
-                eprintln!("NOT ARMED: the enclave was (re)started and signs nothing until you approve this load: owner-cli arm --key <owner> --wallet-record <wallet.json> (REQ-r7)");
+                eprintln!("NOT ARMED: {}", not_armed_text(&st));
             }
         }
         Cmd::Arm { key, i_have_investigated, accept_policy } => {
@@ -3573,6 +4020,9 @@ fn main() -> Result<()> {
             // the record FIRST: a status read raises its counts to the enclave's and reconciles the safe directions,
             // and the whole point of this command is to compare the enclave against what the owner saw BEFORE
             let mut w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(&rec_path)?)?;
+            // the receipts BEFORE the status, as the monitor reads them: a payout signed between the two reads then
+            // leaves the status at or above every receipt read, and an honest signer is never called rolled back
+            let receipt_seq = receipt_seq_for_override(&sd, &w);
             let st = sd.get("/v1/status")?;
             let armed = st["boot_armed"].as_bool().unwrap_or(false);
             let challenge_hex = st["boot_challenge"].as_str().unwrap_or("").to_string();
@@ -3581,7 +4031,7 @@ fn main() -> Result<()> {
                 bail!("this enclave load is already armed (session {session}); nothing to do");
             }
             println!("enclave load {session}: boot challenge {challenge_hex}");
-            let b = override_check(&mut w, &rec_path, &st, *i_have_investigated, accept_policy, "arm")?;
+            let b = override_check(&mut w, &rec_path, &st, *i_have_investigated, accept_policy, "arm", receipt_seq)?;
             let boot_challenge = <[u8; 32]>::try_from(hex::decode(&challenge_hex)?.as_slice())
                 .map_err(|_| anyhow!("boot challenge is not 32 bytes"))?;
             let okey = open_locator(key)?;
@@ -3654,6 +4104,9 @@ fn main() -> Result<()> {
                 hex::encode(&nv_name[..6]),
                 hex::encode(&ak_pk[1..7])
             );
+            // the receipts BEFORE the status, as the monitor reads them: a payout signed between the two reads then
+            // leaves the status at or above every receipt read, and an honest signer is never called rolled back
+            let receipt_seq = receipt_seq_for_override(&sd, &w);
             let st = sd.get("/v1/status")?;
             let challenge_hex = st["boot_challenge"].as_str().unwrap_or("").to_string();
             let session = st["session_id"].as_str().unwrap_or("").to_string();
@@ -3673,7 +4126,7 @@ fn main() -> Result<()> {
             // enclave takes the chain's value from the TPM's attestation, and refuses another handle). An anchor
             // never starts a chain and never drops one.
             let chain = anchor_chain(&mut w, &st, *counter_only)?;
-            let b = override_check(&mut w, &rec_path, &st, *i_have_investigated, accept_policy, "anchor")?;
+            let b = override_check(&mut w, &rec_path, &st, *i_have_investigated, accept_policy, "anchor", receipt_seq)?;
             let boot_challenge = <[u8; 32]>::try_from(hex::decode(&challenge_hex)?.as_slice())
                 .map_err(|_| anyhow!("boot challenge is not 32 bytes"))?;
             let okey = open_locator(key)?;
@@ -3761,6 +4214,19 @@ fn main() -> Result<()> {
                 rand::thread_rng().fill_bytes(&mut nonce);
             }
             let mut v = voucher_for(&w, to, *max_amount, *not_after, nonce)?;
+            // no connection is made for a voucher: the height is checked only against a status carried as a file
+            match &cli.status_file {
+                Some(_) => {
+                    match voucher_best_height(&client(&cli)?, &w)? {
+                        Some(h) => voucher_height_fits(*not_after, h)?,
+                        None => println!("note: the status file names no chain height; --not-after is not checked here"),
+                    }
+                }
+                None => println!(
+                    "note: --not-after is not checked here (no --status-file): the enclave refuses a voucher below its chain height, and one more than {} blocks above it",
+                    signer_core::voucher::MAX_AHEAD
+                ),
+            }
             println!(
                 "voucher for enclave {}: pay up to {} sat to {to}, not after block {not_after} (once)",
                 w.enclave_id, max_amount
@@ -3925,7 +4391,7 @@ fn attest(
         nonce_hex,
     )?;
     if pin {
-        std::fs::write(wallet, serde_json::to_string_pretty(&w)?)?;
+        write_record(wallet, &w)?;
         println!("wallet record updated (pinned MRSIGNER, ProdID, SVN; attestation recorded)");
     }
     if let Some(path) = save {
@@ -3935,34 +4401,16 @@ fn attest(
     Ok(())
 }
 
-/// The one measurement whose `REPORT` returns the card of a chain-born wallet without the chain's birth (issue #78):
-/// the R18 build, deployed 2026-12-15. Every later build returns the card `INIT` signed (REQ-r19 B).
-const MRENCLAVE_WITH_THE_SHORT_REPORT_CARD: &str = "7aab5535e4b64ff74d03f2e88dd0119e9e575a1ac947aedc8070d364ad2363a9";
-
-/// Step 5 of the verifier (issue #78): is the card that came with the quote the card of the record? **Byte-equal** —
-/// the only accepted form for every build from REQ-r19 on, whose `REPORT` builds the card with the function `INIT`
-/// uses. One exception, held to one measurement by value ([`MRENCLAVE_WITH_THE_SHORT_REPORT_CARD`]): that build's
-/// `REPORT` left the chain's birth out of the card, so for a wallet born with a chain under it the quoted card is the
-/// record's card without that field. The birth is not lost by it: the quote binds the identity key to the
-/// measurement, and the caller verifies that key's signature of INIT over the record's card, the birth included.
-/// Nothing else may differ, and a quoted card that names a birth the record does not is refused. Returns the record's
-/// card, the one the signature is over. The exception goes when no wallet of that measurement is left.
+/// Step 5 of the verifier (issue #78): is the card that came with the quote the card of the record? **Byte-equal**,
+/// for every build: `REPORT` builds the card with the function `INIT` uses (REQ-r19 B). The one exception there was
+/// — the R18 build `7aab5535…`, whose `REPORT` left the chain's birth out — went with that build's last wallet
+/// (retired 2026-12-27). Returns the record's card, the one INIT's signature is over.
 fn quoted_card_is_the_records(rec_card: &[u8], quoted: &[u8]) -> Result<IdentityCard> {
-    let refuse =
-        || anyhow!("step 5 refused: the enclave's card differs from the wallet record's (xpub/identity/tier changed?)");
-    let mut rec =
+    let rec =
         IdentityCard::decode(rec_card).map_err(|_| anyhow!("step 5 refused: the record's card does not decode"))?;
-    if rec_card == quoted {
-        return Ok(rec);
+    if rec_card != quoted {
+        bail!("step 5 refused: the enclave's card differs from the wallet record's (xpub/identity/tier changed?)");
     }
-    if hex::encode(rec.mrenclave) != MRENCLAVE_WITH_THE_SHORT_REPORT_CARD {
-        return Err(refuse()); // any other build: byte equality or nothing
-    }
-    let Some(birth) = rec.chain_birth.take() else { return Err(refuse()) };
-    if rec.genesis.as_ref().is_none_or(|(g, _)| g.chain.is_none()) || rec.encode() != quoted {
-        return Err(refuse());
-    }
-    rec.chain_birth = Some(birth);
     Ok(rec)
 }
 
@@ -4278,7 +4726,37 @@ mod piv_locator_tests {
 
 #[cfg(test)]
 mod hint_tests {
-    use super::check_hint;
+    use super::{check_hint, open_key_with, random_p256_key, rekey_keyfile, write_keyfile, KeyFile};
+
+    #[test]
+    fn key_passphrase_writes_the_same_key_under_the_new_passphrase() {
+        let d = std::env::temp_dir().join(format!("owner-cli-rekey-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let (old, new) = (d.join("old.key"), d.join("new.key"));
+        let sk = random_p256_key();
+        let pk = write_keyfile(&old, &sk, "recovery", "1234", Some("the envelope".into())).unwrap();
+        let before = std::fs::read(&old).unwrap();
+        // refusals first: a wrong old passphrase, a short new one, a hint that holds the new one
+        assert!(rekey_keyfile(&old, "4321", &new, "five random words here ok", None).is_err());
+        assert!(rekey_keyfile(&old, "1234", &new, "abc", None).is_err());
+        assert!(rekey_keyfile(&old, "1234", &new, "five random words", Some("five random words")).is_err());
+        assert!(!new.exists(), "a refused run leaves no file");
+        // the run
+        assert_eq!(rekey_keyfile(&old, "1234", &new, "five random words here ok", Some("the manager")).unwrap(), pk);
+        assert!(open_key_with(&new, "1234").is_err(), "the old passphrase does not open the new file");
+        assert_eq!(std::fs::read(&old).unwrap(), before, "the old file is untouched");
+        let kf: KeyFile = serde_json::from_str(&std::fs::read_to_string(&new).unwrap()).unwrap();
+        assert_eq!((kf.role.as_str(), kf.hint.as_deref()), ("recovery", Some("the manager")));
+        // never over an existing file
+        assert!(rekey_keyfile(&old, "1234", &new, "another long passphrase", None).is_err());
+        // a new passphrase equal to the old one is accepted (the owner's decision, 2026-12-27): the same key again
+        let same = d.join("same.key");
+        assert_eq!(rekey_keyfile(&old, "1234", &same, "1234", None).unwrap(), pk);
+        std::fs::remove_file(&same).unwrap();
+        std::fs::remove_file(&old).unwrap();
+        std::fs::remove_file(&new).unwrap();
+        std::fs::remove_dir(&d).unwrap();
+    }
 
     #[test]
     fn hint_never_contains_the_passphrase() {
@@ -4624,23 +5102,30 @@ mod reconcile_tests {
 /// attested bytes is refused and the record untouched. Plus the JSON-boundary negative tests of REQ-r13 §4.5 and
 /// the key vectors of §1 (`CARD_KEYS_MISMATCH`, the recovery-key belt).
 #[cfg(test)]
-mod reaudit_r13 {
+pub(crate) mod reaudit_r13 {
     use super::*;
     use signer_core::proto::StatusResponse;
 
-    fn identity() -> (bitcoin::secp256k1::SecretKey, [u8; 33], String) {
+    pub(crate) fn identity() -> (bitcoin::secp256k1::SecretKey, [u8; 33], String) {
         let secp = bitcoin::secp256k1::Secp256k1::new();
         let sk = bitcoin::secp256k1::SecretKey::from_slice(&[0x71u8; 32]).unwrap();
         let pk = bitcoin::secp256k1::PublicKey::from_secret_key(&secp, &sk).serialize();
         (sk, pk, hex::encode(pk))
     }
 
-    const OWNER: [u8; 65] = [0x04; 65];
-    const RECOVERY: [u8; 65] = [0x05; 65];
+    pub(crate) const OWNER: [u8; 65] = [0x04; 65];
+    pub(crate) const RECOVERY: [u8; 65] = [0x05; 65];
 
     /// An attested status of a blob holding `mandate` (frozen or not), signed by the identity key — the digest
     /// recomputed the way the enclave does, so the boundary check agrees.
-    fn attested(mandate: [u8; 32], frozen: bool, ops: u64, seq: u64, nonce: u64, installed: bool) -> StatusResponse {
+    pub(crate) fn attested(
+        mandate: [u8; 32],
+        frozen: bool,
+        ops: u64,
+        seq: u64,
+        nonce: u64,
+        installed: bool,
+    ) -> StatusResponse {
         let (sk, pk, _) = identity();
         let secp = bitcoin::secp256k1::Secp256k1::new();
         let policy_digest = if installed {
@@ -4691,7 +5176,7 @@ mod reaudit_r13 {
     }
 
     /// The daemon's JSON: the attested bytes beside DISPLAY fields the host may have rewritten.
-    fn daemon_json(r: &StatusResponse, shown_mandate: &str, shown_frozen: bool) -> serde_json::Value {
+    pub(crate) fn daemon_json(r: &StatusResponse, shown_mandate: &str, shown_frozen: bool) -> serde_json::Value {
         serde_json::json!({
             "enclave": "nosgx", "initialised": true, "installed": r.installed, "mandate_hash": shown_mandate, "frozen": shown_frozen,
             "pending": ["ff".repeat(32), 999], "pending_owner": 777, "tpm_bound": !r.tpm_bound,
@@ -4756,15 +5241,56 @@ mod reaudit_r13 {
         };
         let path = record_file(Some(p), 7, 1);
         let mut w = read(&path);
-        let e = override_check(&mut w, &path, &st, false, &None, "arm").err().expect("refused").to_string();
+        let e = override_check(&mut w, &path, &st, false, &None, "arm", None).err().expect("refused").to_string();
         assert!(e.contains("REFUSED to arm: the policy the enclave holds is not the one your record expects"), "{e}");
         let w = read(&path);
         assert_eq!(w.policy.as_ref().unwrap().mandate_hash, new_hash, "the record still expects bb");
         // --accept-policy must name the ATTESTED digest, never the shown one
         let mut w = read(&path);
-        let e =
-            override_check(&mut w, &path, &st, true, &Some("00".repeat(32)), "arm").err().expect("refused").to_string();
+        let e = override_check(&mut w, &path, &st, true, &Some("00".repeat(32)), "arm", None)
+            .err()
+            .expect("refused")
+            .to_string();
         assert!(e.contains("is not the digest the enclave attests"), "{e}");
+    }
+
+    /// #146: the status is at seq 2 and a receipt the enclave signed carries seq 5 — a state from before that
+    /// signing. The record is no help here (it has seen only seq 1, as a restored old copy would), so without the
+    /// receipts the check passes; with them it refuses, and `--i-have-investigated` is logged like any rollback.
+    /// A receipt at the status's own seq is the ordinary case and raises nothing.
+    #[test]
+    fn a_status_below_a_signed_receipt_is_refused_by_arm_and_anchor() {
+        let (_, _, pk_hex) = identity();
+        let p = PolicyRecord {
+            mandate_hash: hex::encode([0xaa; 32]),
+            digest: hex::encode(signer_core::state::policy_digest_parts(
+                &[0xaa; 32],
+                false,
+                None,
+                None,
+                &OWNER,
+                &RECOVERY,
+                false,
+            )),
+            ..PolicyRecord::default()
+        };
+        let now = attested([0xaa; 32], false, 9, 2, 4, true);
+        let st = verify_status_attestation(&daemon_json(&now, "", false), &pk_hex).expect("verifies");
+        for what in ["arm", "anchor"] {
+            let path = record_file(Some(p.clone()), 7, 1);
+            let mut w = read(&path);
+            override_check(&mut w, &path, &st, false, &None, what, None).expect("the record alone sees nothing");
+            let mut w = read(&path);
+            override_check(&mut w, &path, &st, false, &None, what, Some(2)).expect("a receipt at the status's seq");
+            let mut w = read(&path);
+            let e = override_check(&mut w, &path, &st, false, &None, what, Some(5)).err().expect("refused").to_string();
+            assert!(e.contains(&format!("REFUSED to {what} over a rollback signature")), "{e}");
+            assert!(read(&path).rollback_acceptances.is_none(), "a refusal logs no acceptance");
+            let mut w = read(&path);
+            override_check(&mut w, &path, &st, true, &None, what, Some(5)).expect("accepted by the owner");
+            let log = read(&path).rollback_acceptances.unwrap_or_default().join("\n");
+            assert!(log.contains("STATUS_BEHIND_RECEIPT") && log.contains("seq 2 < 5"), "{log}");
+        }
     }
 
     /// The re-audit of 2026-12-06, F2 (reproducer before the fix): `arm` and `anchor` read the record, then the
@@ -4795,7 +5321,8 @@ mod reaudit_r13 {
         note_status(&path, &st).unwrap();
         let raised = read(&path);
         assert_eq!((raised.last_seen_ops, raised.last_seen_seq, raised.last_seen_nonce), (Some(9), Some(2), Some(4)));
-        let b = override_check(&mut w, &path, &st, false, &None, "arm").expect("no regression, the policy of record");
+        let b =
+            override_check(&mut w, &path, &st, false, &None, "arm", None).expect("no regression, the policy of record");
         assert_eq!((b.ops_seen, b.seq_seen), (9, 2), "the message binds the attested counts just read");
         let after = read(&path);
         assert_eq!(
@@ -4835,7 +5362,7 @@ mod reaudit_r13 {
             if noted {
                 note_status(&path, &st).unwrap();
             }
-            let b = override_check(&mut w, &path, &st, false, &None, "arm").expect("no regression");
+            let b = override_check(&mut w, &path, &st, false, &None, "arm", None).expect("no regression");
             assert_eq!(
                 (b.ops_seen, b.seq_seen),
                 (9, 2),
@@ -4978,18 +5505,21 @@ mod reaudit_r13 {
         assert!(check_card_chain(&card, true).unwrap_err().to_string().starts_with("CARD_CHAIN_INCONSISTENT"));
     }
 
-    /// Issue #78: the card that comes with a quote of a wallet born with a chain is INIT's card without the chain's
-    /// birth (the enclave's REPORT, as built in R18). The verifier takes exactly that difference and no other, and
-    /// only under that build's measurement.
+    /// Issue #78, after the R18 build was retired: the card that comes with a quote is the record's card byte for
+    /// byte, under every measurement — the retired build's own included, whose short card (INIT's card without the
+    /// chain's birth) was once accepted.
     #[test]
-    fn the_quoted_card_of_a_chain_born_wallet_lacks_only_the_birth() {
+    fn the_quoted_card_is_the_records_byte_for_byte() {
         let ak = [0x04; 65];
         let mut nv = [0x5a; 34];
         nv[0] = 0x00;
         nv[1] = 0x0b;
         let mut k_pk = [0x37u8; 65];
         k_pk[0] = 0x04;
-        let r18: [u8; 32] = hex::decode(MRENCLAVE_WITH_THE_SHORT_REPORT_CARD).unwrap().try_into().unwrap();
+        let r18: [u8; 32] = hex::decode("7aab5535e4b64ff74d03f2e88dd0119e9e575a1ac947aedc8070d364ad2363a9")
+            .unwrap()
+            .try_into()
+            .unwrap();
         let card_of = |mrenclave: [u8; 32], chain: Option<u32>, birth: bool| IdentityCard {
             mrenclave,
             network: 3,
@@ -5002,43 +5532,23 @@ mod reaudit_r13 {
             genesis: Some((signer_core::proto::GenesisId { ak_pk: ak, nv_name: nv, chain }, 2000)),
             chain_birth: birth.then_some((k_pk, [0x11; 32])),
         };
-        // REQ-r19 B4: the short card is the R18 build's alone. Under any other measurement — one bit away, or the
-        // next build — the same pair of cards is refused: byte equality or nothing.
-        for other in [[7u8; 32], {
-            let mut m = r18;
-            m[31] ^= 1;
-            m
-        }] {
-            let (full, short) = (card_of(other, Some(0x0180_0201), true), card_of(other, Some(0x0180_0201), false));
-            assert!(quoted_card_is_the_records(&full.encode(), &short.encode()).is_err(), "another measurement");
+        for m in [r18, [7u8; 32]] {
+            let (full, short) = (card_of(m, Some(0x0180_0201), true), card_of(m, Some(0x0180_0201), false));
             assert_eq!(quoted_card_is_the_records(&full.encode(), &full.encode()).unwrap(), full);
+            let e = quoted_card_is_the_records(&full.encode(), &short.encode()).unwrap_err().to_string();
+            assert!(e.starts_with("step 5 refused"), "the short card, under {}: {e}", hex::encode(m));
+            assert!(quoted_card_is_the_records(&short.encode(), &full.encode()).is_err(), "the reverse");
+            let plain = card_of(m, None, false).encode();
+            assert_eq!(quoted_card_is_the_records(&plain, &plain).unwrap().encode(), plain);
+            let init = full.encode();
+            for i in 0..init.len() {
+                let mut q = init.clone();
+                q[i] ^= 1;
+                assert!(quoted_card_is_the_records(&init, &q).is_err(), "byte {i} of the quoted card changed");
+            }
+            assert!(quoted_card_is_the_records(&init, &init[..init.len().saturating_sub(1)]).is_err(), "truncated");
         }
-        let card = |chain: Option<u32>, birth: bool| card_of(r18, chain, birth);
-        let init = card(Some(0x0180_0201), true).encode();
-        let quoted = card(Some(0x0180_0201), false).encode();
-        assert_eq!(init.len().checked_sub(quoted.len()), Some(97), "the birth is 65 + 32 bytes");
-        // the enclave's two cards: accepted, and what comes back is INIT's card (the signed one)
-        assert_eq!(quoted_card_is_the_records(&init, &quoted).unwrap().encode(), init);
-        assert_eq!(quoted_card_is_the_records(&init, &init).unwrap().encode(), init, "byte-equal stays accepted");
-        // a counter-only wallet: byte-equal or nothing
-        let plain = card(None, false).encode();
-        assert_eq!(quoted_card_is_the_records(&plain, &plain).unwrap().encode(), plain);
-        let refused = |rec: &[u8], q: &[u8]| quoted_card_is_the_records(rec, q).unwrap_err().to_string();
-        // the reverse (a quoted card naming a birth the record does not) is not the same wallet
-        assert!(refused(&quoted, &init).starts_with("step 5 refused"), "the record without the birth");
-        assert!(refused(&plain, &quoted).starts_with("step 5 refused"), "a chain the record does not name");
-        assert!(refused(&init, &plain).starts_with("step 5 refused"), "the chain handle dropped");
-        // any other field differing is refused, with or without the birth
-        for i in 0..quoted.len() {
-            let mut q = quoted.clone();
-            q[i] ^= 1;
-            assert!(quoted_card_is_the_records(&init, &q).is_err(), "byte {i} of the quoted card changed");
-        }
-        let mut other = card(Some(0x0180_0201), true);
-        other.chain_birth = Some((k_pk, [0x12; 32]));
-        assert!(quoted_card_is_the_records(&init, &other.encode()).is_err(), "another birth value");
-        assert!(quoted_card_is_the_records(&init, &quoted[..quoted.len().saturating_sub(1)]).is_err(), "truncated");
-        assert!(refused(&[0u8; 3], &quoted).contains("does not decode"));
+        assert!(quoted_card_is_the_records(&[0u8; 3], &[0u8; 3]).unwrap_err().to_string().contains("does not decode"));
     }
 
     /// REQ-r18 (the co-author's review of #67): the anchor that would bind a state WITHOUT a chain to the counter
@@ -5243,6 +5753,81 @@ mod payouts_r20_tests {
         )
     }
 
+    /// Issue #125: an update is compared only with the mandate the enclave attests as installed.
+    #[test]
+    fn an_update_is_compared_only_with_the_attested_installed_mandate() {
+        let dests = |per_tx: u64| {
+            format!(r#"{{ "trusted": [], "unlisted": {{ "maxPerTx": {per_tx}, "maxPerWindow": 500000 }} }}"#)
+        };
+        let installed = mandate(1, &dests(100_000)).unwrap();
+        let older = mandate(1, &dests(900_000)).unwrap();
+        let st = |hash: &str, installed: bool| serde_json::json!({ "installed": installed, "mandate_hash": hash });
+        let hash = hex::encode(installed.hash());
+        let shown = hex::encode(installed.encode());
+        // the attested hash and the shown mandate agree: it is the basis of the difference
+        assert_eq!(installed_for_update(true, &st(&hash, true), &shown).unwrap().hash(), installed.hash());
+        // no record: the status is root's prose — refused before anything is compared or signed
+        let e = installed_for_update(false, &st(&hash, true), &shown).unwrap_err().to_string();
+        assert!(e.starts_with("POLICY_UPDATE_UNVERIFIED"), "{e}");
+        // the server shows an OLDER, looser mandate, against which the owner's loosening would read as a tightening
+        let e = installed_for_update(true, &st(&hash, true), &hex::encode(older.encode())).unwrap_err().to_string();
+        assert!(e.starts_with("POLICY_SHOWN_MISMATCH"), "{e}");
+        assert_eq!(
+            compare(&older, &mandate(1, &dests(500_000)).unwrap()),
+            Ok(Change::Tightening),
+            "what it would have hidden"
+        );
+        assert_eq!(compare(&installed, &mandate(1, &dests(500_000)).unwrap()), Ok(Change::Loosening));
+        // garbage, an empty attested hash, a keys-only state
+        assert!(installed_for_update(true, &st(&hash, true), "zz")
+            .unwrap_err()
+            .to_string()
+            .starts_with("POLICY_SHOWN_MISMATCH"));
+        assert!(installed_for_update(true, &st("", true), &shown)
+            .unwrap_err()
+            .to_string()
+            .starts_with("POLICY_SHOWN_MISMATCH"));
+        assert!(installed_for_update(true, &st(&hash, false), &shown)
+            .unwrap_err()
+            .to_string()
+            .starts_with("POLICY_UPDATE_UNVERIFIED"));
+    }
+
+    /// Review of #144, point 1: a status that says "nothing installed" turns an update into an install, which
+    /// shows no difference and asks nothing. With a record that has history, nothing is signed unless the owner
+    /// typed `--nonce 0`; without a record, nothing at all.
+    #[test]
+    fn an_install_over_a_record_with_history_is_not_signed() {
+        assert!(install_allowed(false, true, false, None).is_ok(), "the first install");
+        let e = install_allowed(false, true, true, None).unwrap_err().to_string();
+        assert!(e.starts_with("POLICY_INSTALL_OVER_HISTORY") && e.contains("--nonce 0"), "{e}");
+        assert!(install_allowed(false, true, true, Some(0)).is_ok(), "a lost install message, repeated on purpose");
+        for typed in [None, Some(0)] {
+            for history in [false, true] {
+                let e = install_allowed(false, false, history, typed).unwrap_err().to_string();
+                assert!(e.starts_with("POLICY_INSTALL_UNVERIFIED"), "{e}");
+                // #146, the co-author's note: `--nonce 0` typed against a status that shows an installed mandate
+                for record in [false, true] {
+                    let e = install_allowed(true, record, history, typed).unwrap_err().to_string();
+                    assert!(e.starts_with("POLICY_ALREADY_INSTALLED"), "{e}");
+                }
+            }
+        }
+    }
+
+    /// Issue #125: a loosening needs a confirmation of its own.
+    #[test]
+    fn a_loosening_is_signed_only_when_confirmed() {
+        assert!(loosening_confirmed(true, None).is_ok(), "the flag, for a script");
+        assert!(loosening_confirmed(false, Some("LOOSEN\n")).is_ok(), "the word, typed");
+        for typed in ["", "\n", "loosen", "y", "yes", "LOOSEN it"] {
+            let e = loosening_confirmed(false, Some(typed)).unwrap_err().to_string();
+            assert!(e.starts_with("LOOSENING_UNCONFIRMED"), "{typed:?}: {e}");
+        }
+        let e = loosening_confirmed(false, None).unwrap_err().to_string();
+        assert!(e.starts_with("LOOSENING_UNCONFIRMED") && e.contains("--confirm-loosening"), "{e}");
+    }
+
     fn mandate(version: u16, destinations: &str) -> Result<Mandate> {
         let j: MandateJson = serde_json::from_str(&json(version, destinations))?;
         to_mandate(&j)
@@ -5408,6 +5993,35 @@ mod payouts_r20_tests {
         assert!(voucher_key_is_the_records(&key.pk, &named).is_err(), "a record that names no owner key");
         named.owner_pk = hex::encode(key.pk).to_uppercase();
         assert!(voucher_key_is_the_records(&key.pk, &named).is_ok());
+        // the height is taken only from a status the enclave attests under the record's identity key (review of
+        // #147): the attested bytes say 120 whatever the server's own fields say; a status without them is refused
+        {
+            use crate::reaudit_r13 as r13;
+            let (_, _, pk_hex) = r13::identity();
+            let mut rec: WalletRecord = serde_json::from_value(serde_json::to_value(&named).unwrap()).unwrap();
+            rec.identity_pk = pk_hex;
+            let r = r13::attested([7; 32], false, 1, 0, 1, true);
+            let mut shown = r13::daemon_json(&r, "", false);
+            shown["best_height"] = 999_999.into();
+            let sd = |st: serde_json::Value| Signerd {
+                url: String::new(),
+                token: String::new(),
+                record: None,
+                offline: Some(st),
+                out: None,
+            };
+            assert_eq!(voucher_best_height(&sd(shown.clone()), &rec).unwrap(), Some(120));
+            shown.as_object_mut().unwrap().remove("attested_hex");
+            let e = voucher_best_height(&sd(shown), &rec).unwrap_err().to_string();
+            assert!(e.starts_with("STATUS_UNATTESTED"), "{e}");
+        }
+        // the height rules, at the enclave's own boundaries
+        assert!(voucher_height_fits(100, 100).is_ok());
+        assert!(voucher_height_fits(100 + signer_core::voucher::MAX_AHEAD, 100).is_ok()); // arithmetic: test constant
+        let e = voucher_height_fits(99, 100).unwrap_err().to_string();
+        assert!(e.starts_with("VOUCHER_EXPIRED"), "{e}");
+        let e = voucher_height_fits(101 + signer_core::voucher::MAX_AHEAD, 100).unwrap_err().to_string(); // arithmetic: test constant
+        assert!(e.starts_with("VOUCHER_TOO_FAR"), "{e}");
         let e = voucher_key_is_the_records(&file_key(0x43).pk, &named).unwrap_err().to_string();
         assert!(e.contains("VOUCHER_SIG") && e.contains("nothing is signed"), "{e}");
         assert_eq!(v.enclave_id, [0xab; 32]);
@@ -5441,6 +6055,12 @@ mod payouts_r20_tests {
             matches!(&c.outputs[0], OutputClass::Voucher { amount: 200_000, voucher } if **voucher == v),
             "{:?}",
             c.outputs[0]
+        );
+        // the voucher's field key on the wire: the BTCPay plugin asserts the same constant
+        // (btcpay/BTCPayServer.Plugins.TeeSigner.Tests/PayoutMarksTests.cs), so the two cannot drift apart
+        assert!(
+            hex::encode(p.serialize()).contains("fc0a7465652d7369676e657203"),
+            "the PSBT does not carry the voucher key"
         );
         // refused here, before the enclave: above the voucher, and to another address
         assert!(build(250_001, &payee).unwrap_err().to_string().contains("above the voucher"));
@@ -5500,6 +6120,12 @@ mod payouts_r20_tests {
         psbt::mark_return(&mut p, &paying, &[g0.clone(), g1.clone()], &payer).unwrap();
         let c = classify(&secp, &p.serialize(), &account(&xpub), &m, [0, 0]).expect("classifies");
         assert!(matches!(c.outputs[0], OutputClass::Return { input: 0, amount: 600_000 }), "{:?}", c.outputs[0]);
+        // the field keys on the wire: the BTCPay plugin writes the same bytes and asserts the same constants
+        // (btcpay/BTCPayServer.Plugins.TeeSigner.Tests/PayoutMarksTests.cs), so the two cannot drift apart
+        let wire = hex::encode(p.serialize());
+        for key in ["fc0a7465652d7369676e65720100", "fc0a7465652d7369676e65720101", "fc0a7465652d7369676e657202"] {
+            assert!(wire.contains(key), "the marked PSBT does not carry the key {key}");
+        }
 
         // the lies, refused by this tool with words
         let mut q = psbt::parse_psbt(&plain).unwrap();
@@ -5544,6 +6170,48 @@ mod payouts_r20_tests {
     /// The exact forms the owner types.
     #[test]
     fn the_commands_parse_in_the_form_the_documents_give() {
+        // the FAQ's update ("How do I change the mandate, day to day?")
+        let cli = Cli::try_parse_from([
+            "owner-cli",
+            "--status-file",
+            "status.json",
+            "--wallet-record",
+            "wallet.json",
+            "--out",
+            "policy-v2.msg",
+            "policy-sign",
+            "--json",
+            "mandate-v2.json",
+            "--installed-file",
+            "policy.json",
+            "--key",
+            "tpm:0x81000100",
+        ])
+        .unwrap();
+        assert!(matches!(cli.cmd, Cmd::PolicySign { installed_file: Some(_), confirm_loosening: false, .. }));
+        // the FAQ's monitor command ("How do I watch for a change I did not sign?")
+        let cli = Cli::try_parse_from([
+            "owner-cli",
+            "--signerd",
+            "http://127.0.0.1:7390",
+            "--token-file",
+            "token",
+            "--wallet-record",
+            "wallet.json",
+            "monitor",
+            "--wallet",
+            "wallet.json",
+            "--mandate",
+            "mandate.json",
+            "--journal",
+            "monitor.jsonl",
+        ])
+        .unwrap();
+        assert!(cli.wallet_record.is_some() && cli.token_file.is_some());
+        assert!(matches!(
+            cli.cmd,
+            Cmd::Monitor { once: false, no_freeze: false, stall_after: 3, mandate_end_warn: 1008, interval: 300, .. }
+        ));
         let cli = Cli::try_parse_from([
             "owner-cli",
             "voucher",
@@ -5560,6 +6228,25 @@ mod payouts_r20_tests {
         ])
         .unwrap();
         assert!(matches!(cli.cmd, Cmd::Voucher { max_amount: 250_000, not_after: 340_000, .. }));
+        // the FAQ's form with the carried status: the option stands before the word `voucher`
+        let cli = Cli::try_parse_from([
+            "owner-cli",
+            "--status-file",
+            "status.json",
+            "voucher",
+            "--wallet",
+            "wallet.json",
+            "--key",
+            "piv:9a",
+            "--to",
+            "tb1q…",
+            "--max-amount",
+            "250000",
+            "--not-after",
+            "340000",
+        ])
+        .unwrap();
+        assert!(cli.status_file.is_some() && matches!(cli.cmd, Cmd::Voucher { not_after: 340_000, .. }));
         let base = [
             "owner-cli",
             "psbt-build",

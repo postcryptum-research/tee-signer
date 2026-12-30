@@ -13,7 +13,7 @@ heights are block heights; there are no wall-clock fields.
 > much per window, to any address, with no fault in the signer. Set it to `0` unless you accept exactly that
 > (issue #94). A **version 2** mandate has no such class: it pays an address you did not list only as a `return` of a
 > received coin to the address that paid it, or by a `voucher` you signed (REQ-r20, "`destinations`, version 2" below).
-> Version 2 is in the source from the R20 change; **the deployed build (2026-12-15) knows version 1 only.**
+> Version 2 is in the source from the R20 change; **the project's node runs it since the build of 2026-12-27; an earlier build knows version 1 only.**
 
 ## 1. The one rule: the file is intent, the sealed state is law
 
@@ -109,7 +109,7 @@ caps **and** toward `limits.window.maxOutflow`.
 outputs in one transaction; `maxPerWindow` their sum over the window. Set both to `0` to refuse
 unlisted destinations entirely (a sweep-only wallet).
 
-#### `destinations`, version 2: `return` and `voucher` (REQ-r20; in the source, not in the deployed build)
+#### `destinations`, version 2: `return` and `voucher` (REQ-r20; deployed on the project's node 2026-12-27)
 
 ```json
 "version": 2,
@@ -167,6 +167,11 @@ or absent turns the class off.
   the transaction back and report a failure. Look for the transaction (the receipt names its txid) before you sign a
   second voucher for the same payment: both would pay. A signed payment that is stuck is moved by spending its
   change output with a higher fee, not by a new voucher.
+- **The amount is the server's choice, up to the maximum.** A voucher pays once, whatever the amount: a server can
+  attach it to a smaller payment to the same address, and it is then used. That costs you a voucher, not funds.
+- **Used only where it was needed.** On an output that is the wallet's own or a trusted destination the voucher is
+  not read as the reason for the payment and is not used up: it stays payable, to the address it names, until its
+  height.
 - A voucher replayed under a state rollback pays the same address you approved again; the designs that keep the
   state fresh (the owner's arming, the TPM counter and chain) cover the list like every other counter in the state.
 
@@ -186,7 +191,7 @@ caps the fee burn below the outflow budget.
 | Field | Meaning |
 |---|---|
 | `maxPerTx` | upper bound on **net outflow** (Σ own inputs − Σ own outputs) of one transaction, any class |
-| `window.blocks` | window length `W`. **From the R15 build (REQ-r15, L-04 of the 2026-12-02 re-audit): a sliding window — every per-window cap (`maxOutflow`, `unlisted.maxPerWindow`, a trusted entry's `maxPerWindow`, `maxFeePerWindow`) is the most the enclave signs within ANY `W` consecutive heights of the highest chain it has verified, with no boundary burst.** It is a bound on what is signed, not on what confirms: a host can hold signed transactions and broadcast several windows' worth later; the owner's monitor counts by confirmation height and detects that, it does not prevent it. The enclave keeps the window as buckets of `b = ceil(W/12)` blocks and sums the last `N + 1` of them (`N = ceil(W/b)`). A spend at height `h` stays counted until the head reaches the bucket `N + 1` after its own, so the budget it used is available again `N·b + 1 … (N + 1)·b` blocks after `h`: 145 … 156 blocks for `W = 144`, and `W + 12 … W + 23` for `W = 133`. Since `W ≤ N·b ≤ W + b − 1`, that is 1 … `2b` blocks later than a pure sliding window would return it (at most about a sixth of a window; on the conservative side, never above the cap). A mandate update that lengthens `W` counts every past spend for a full new window from the update. Builds before R15 used fixed (tumbling) windows, where up to 2× `maxOutflow` could leave across one boundary |
+| `window.blocks` | window length `W`. **From the R15 build (REQ-r15, L-04 of the 2026-12-02 re-audit): a sliding window — every per-window cap (`maxOutflow`, `unlisted.maxPerWindow`, a trusted entry's `maxPerWindow`, `maxFeePerWindow`, and under a version 2 mandate `return.maxPerWindow` and `voucher.maxPerWindow`) is the most the enclave signs within ANY `W` consecutive heights of the highest chain it has verified, with no boundary burst.** It is a bound on what is signed, not on what confirms: a host can hold signed transactions and broadcast several windows' worth later; the owner's monitor counts by confirmation height and detects that, it does not prevent it. The enclave keeps the window as buckets of `b = ceil(W/12)` blocks and sums the last `N + 1` of them (`N = ceil(W/b)`). A spend at height `h` stays counted until the head reaches the bucket `N + 1` after its own, so the budget it used is available again `N·b + 1 … (N + 1)·b` blocks after `h`: 145 … 156 blocks for `W = 144`, and `W + 12 … W + 23` for `W = 133`. Since `W ≤ N·b ≤ W + b − 1`, that is 1 … `2b` blocks later than a pure sliding window would return it (at most about a sixth of a window; on the conservative side, never above the cap). A mandate update that lengthens `W` counts every past spend for a full new window from the update. Builds before R15 used fixed (tumbling) windows, where up to 2× `maxOutflow` could leave across one boundary |
 | `window.maxOutflow` | upper bound on the sum of net outflows in a window |
 | `maxFeeAbs` | fee = Σ all inputs − Σ all outputs, absolute bound **per transaction** |
 | `maxFeePerWindow` | optional; sum of fees over the window. Absent = bounded only by `window.maxOutflow` (fee ∈ net outflow, see `destinations`) |
