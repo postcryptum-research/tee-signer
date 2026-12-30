@@ -525,6 +525,7 @@ turns that off) — a freeze only stops signing, and lifting it takes your owner
 | `RECEIPT_SIG`, `SEQ_FORK`, `SEQ_REGRESSION`, `OPS_REGRESSION` | ALARM | the receipts do not verify or do not form one sequence: the signs of a state rolled back. |
 | `FEED_STALL`, `CHAIN_REORG` | WARN then ALARM, ALARM | the signer has stopped following the chain, or froze itself on a deep reorg (see "Why was my payout refused?"). |
 | `WITNESS_WITHHELD` | with an ALARM | a mandate with `freshness.required` signs only while the monitor keeps issuing tokens; a pass that ends in ALARM issues none, so signing stops `maxTipLag` blocks after the last token. |
+| `WITNESS_SKIPPED` | WARN | the pass had no complete view of the chain — no tip, or a tip without the scan of the wallet's addresses (a block explorer that failed in the middle) — so it issued no token; the next complete pass issues one. |
 | `CHAIN_SOURCE`, `SIGNERD_UNREACHABLE`, `STATE_WRITE` | WARN | the monitor could not read its chain source, reach the signer or write its own files; the checks that needed them were skipped this pass. |
 
 Three limits, said plainly. The monitor sees what the server shows it: a server that answers nothing is a
@@ -778,8 +779,9 @@ first install. On a wallet **born bound to a TPM** the enclave itself refuses an
 (the counter's proof and the chain index say the state is old). On a wallet **without a TPM** nothing does: a
 server that restarts the signer on the state from before your install gets your next mandate as a first install,
 with no difference shown and no timelock. What closes it is a counter the server cannot turn back — the TPM
-binding at `init`. **We do not recommend a wallet without a TPM binding; whoever runs one does so at their own
-risk**, and this limit is part of that risk. Without a TPM, two things narrow it, and both are yours to do:
+binding at `init`. **We recommend a wallet that is born with the TPM's chain index. A later `anchor` cannot add it: it gives the
+counter alone, and on the counter alone root can make several copies of one state sign without any approval of
+yours. Whoever runs a wallet without a TPM binding does so at their own risk**, and this limit is part of that risk. Without a TPM, two things narrow it, and both are yours to do:
 
 - **Copy `wallet.json` again after the install** (the setup's step 4 says the same). From then on the record holds
   a policy, and a restored copy of it stops the tool with `POLICY_INSTALL_OVER_HISTORY`. Only a copy from before

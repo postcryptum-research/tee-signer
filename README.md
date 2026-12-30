@@ -141,7 +141,7 @@ What an attacker can still steal, scenario by scenario: [`docs/HOW_IT_WORKS.md`]
 
 | Tier | Hardware | What it is |
 |---|---|---|
-| **T2** | SGX with FLC + DCAP (Azure DCsv3, Xeon E-2200+, Ice Lake+); `DisableDebug=1`, attested | **The product.** Everything T1 closes, plus the seed out of root's reach (up to the SGX threat model; side channels and microcode TCB excluded) |
+| **T2** | SGX with FLC + DCAP (Azure DCsv3, Xeon E-2200+, Ice Lake+); `DisableDebug=1`, attested | **The product.** Recommended with a wallet born bound to the server's TPM with its chain index (a physical TPM or a Trusted-Launch VM's virtual one); a wallet without a TPM binding is run at its owner's own risk ([FAQ](docs/FAQ.md)). Everything T1 closes, plus the seed out of root's reach (up to the SGX threat model; side channels and microcode TCB excluded) |
 | **T1** | SGX1 without Flexible Launch Control (cheap bare metal, e.g. Xeon E3 v5/v6) | **Build and test, not for money.** Closes every non-root compromise of the host (with `ptrace_scope ≥ 2`), but launches only in debug mode, which root can read; no remote attestation |
 | **T0** | software signer, no TEE | dev and CI only |
 
