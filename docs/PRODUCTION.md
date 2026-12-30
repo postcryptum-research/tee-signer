@@ -8,9 +8,10 @@ Read it again at every release and after every incident.
 On the test network it is simpler. No real coins are at stake, so the maintainers' own findings are public
 issues from the first day.
 
-Each rule below is marked **decided**, with the place where it was decided, or **open**. An open rule carries a
-proposal, and the maintainers settle it before the first wallet holds real coins. The list at the end gathers
-what is left to do.
+The project's owner decided these rules on 2026-12-30
+([#160](https://github.com/postcryptum-research/tee-signer/pull/160)). Where a rule is older, the text links to
+the document that holds it. What is still **open** says so and carries a proposal, and the maintainers settle it
+before the first wallet holds real coins. The list at the end gathers what is left to do.
 
 "Owner" on this page is the person who holds a wallet's owner key. "Maintainers" are the people who run this
 project.
@@ -39,15 +40,15 @@ flaw in a library that the enclave contains.
 | Move the coins with the signer | the owner, through BTCPay | a payment to a trusted address | the caps, so a large balance takes several windows | yes |
 | Move the coins without the signer | the owner, with the recovery key and `wallet.json` | restores the seed on another machine and sends every coin to a new wallet | the recovery key leaves its safe place, and the old seed is used up | yes, but the move is not rehearsed yet |
 | A release with the fix | the maintainers | gives owners a build or a program they can check | as fast as each owner acts | yes: [`RELEASES.md`](RELEASES.md) |
-| A list of withdrawn builds in `owner-cli` | the maintainers | the tool refuses or names a build that should not be used any more | reaches only those who update the tool | no, see "The version a fix replaces" |
+| A list of withdrawn builds in `owner-cli` | the maintainers | the tool refuses or names a build that should not be used any more | reaches only those who update the tool | not yet ([#172](https://github.com/postcryptum-research/tee-signer/issues/172)) |
 
 Which lever helps depends on the fault. A freeze and a cap are rules that the enclave applies. If the finding is
 that the enclave does not apply its rules, only moving the coins helps.
 
 ## Severity and time
 
-**Open.** The full audits already use High, Medium, Low and notes ([`RELEASES.md`](RELEASES.md)). Proposal: one
-level above them, and a time for each:
+The full audits already use High, Medium, Low and notes ([`RELEASES.md`](RELEASES.md)). This page adds one level
+above them, and a time for each:
 
 | Level | What it means | First answer | Owners are told what to do | The fix is released |
 |---|---|---|---|---|
@@ -56,8 +57,8 @@ level above them, and a time for each:
 | Medium | a protection is missing, and using that needs an unusual set-up | 5 business days | with the release | a planned release |
 | Low, note | no loss follows | 5 business days | not needed | with other work |
 
-Today there is one time for all of them: the maintainers aim to acknowledge a report within 5 business days
-([`SECURITY.md`](../SECURITY.md)).
+These times begin with the first wallet that holds real coins. Until then there is one time for every report: the
+maintainers aim to acknowledge it within 5 business days ([`SECURITY.md`](../SECURITY.md)).
 
 The maintainers set the level together. While they disagree, the higher one holds.
 
@@ -72,13 +73,13 @@ What exists:
 - **The measurement.** `owner-cli attest` refuses a build other than the one the owner expects. It does not know
   whether that build is still recommended.
 
-**Open: how an owner is reached.** The project has no list of owners and no contact for a wallet. Proposal: every
-notice is published as a security advisory of the repository and in the release notes, and the README tells
-owners how to follow both.
+**How an owner is reached.** The project has no list of owners and no contact for a wallet. So every notice is
+published as a security advisory of the repository and in the release notes, and the README tells owners how to
+follow both.
 
 ## What a fix needs before it is released
 
-Decided:
+Already in force:
 
 - a change inside the enclave has an accepted design before its code, and the auditor's pass before its merge
   ([`CLAUDE.md`](../CLAUDE.md) rule 1, [`audit/PROTOCOL.md`](audit/PROTOCOL.md))
@@ -88,33 +89,35 @@ Decided:
   ([`REPRODUCIBLE-BUILD.md`](REPRODUCIBLE-BUILD.md))
 - a release follows a closed full audit and nothing else ([`RELEASES.md`](RELEASES.md)).
 
-**Open: an urgent fix between two full audits.** The last rule has no fast path. Proposal: an urgent fix is
-released as the last release plus that fix alone, with the next patch number. The auditing side reads the fix,
-and the next full audit reads it again.
+**An urgent fix between two full audits.** This is the one exception to the last rule. An urgent fix is released as
+the last release plus that fix alone, with the next patch number. The auditing side reads the fix, and the next
+full audit reads it again.
 
-**Open: who reads a fix.** Proposal: an outside auditor reads the fix of a Critical or High finding inside the
-enclave before the release. For everything else the project's own auditor is enough.
+**Who reads a fix.** The project's own auditor reads every fix. An outside auditor reads it as well when that is
+needed and the fix falls within an audit cycle. An outside audit of every fix is not required.
 
-**Open: where an urgent fix is prepared.** This repository is public, with its design requests, its tests and its
-audit letters. A fix that is pushed here shows the fault to everybody on the same day. GitHub gives each advisory
-a private fork, but
+**Where an urgent fix is prepared.** This repository is public, with its design requests, its tests and its audit
+letters. A fix that is pushed here shows the fault to everybody on the same day. So the fix of a Critical or High
+finding is written in the private fork that GitHub gives each advisory. The checks of `ci.yml` are run by hand,
+because
 ["integrations, including CI, cannot access temporary private forks"](https://docs.github.com/en/code-security/security-advisories/working-with-repository-security-advisories/collaborating-in-a-temporary-private-fork-to-resolve-a-repository-security-vulnerability).
-Proposal: the fix of a Critical or High finding is written in that fork, the checks of `ci.yml` are run by hand,
-and the fix, its design and its tests become public together with the release.
+The fix, its design and its tests become public together with the release.
 
 ## The version a fix replaces
 
-An old build runs for as long as its owner leaves a wallet in it. Nobody else can switch it off. Today only a
-sentence in [`RELEASES.md`](RELEASES.md) says that the release `v0.1.0` still has issue #63 open. No tool says it.
+An old build runs for as long as its owner leaves a wallet in it. Nobody else can switch it off. What is open in
+the release `v0.1.0` can be read only in documents today, for instance #63 in [`RELEASES.md`](RELEASES.md). No tool
+says it.
 
-**Open: how a build is withdrawn.** Proposal: the record in [`RELEASES.md`](RELEASES.md) gets a column
-"Withdrawn" with the date and the reason, and `owner-cli` carries the same list by measurement. `init` refuses a
-withdrawn build, `attest` and `monitor` name it at every run. A build that was replaced for another reason than a
-finding is not on the list.
+**How a build is withdrawn.** The record in [`RELEASES.md`](RELEASES.md) gets a column "Withdrawn" with the date and
+the reason, and `owner-cli` carries the same list by measurement. `init` refuses a withdrawn build, `attest` and
+`monitor` name it at every run. A build that was replaced for another reason than a finding is not on the list.
+Neither the column nor the list exists yet ([#172](https://github.com/postcryptum-research/tee-signer/issues/172)).
+
+**Open: which wallets an entry is for.** A finding can concern only some wallets, for instance those without a TPM.
+Proposal: the entry says so, and the tool refuses or names the build only for those.
 
 ## Disclosure
-
-**Open.** Proposal:
 
 1. A report stays in the private channel while it is confirmed and fixed.
 2. The release is announced with the level, with who is affected and with what to do, without the detail.
@@ -132,14 +135,9 @@ A fault in somebody else's code goes to that project first, in private.
 
 | What | Where |
 |---|---|
-| The finding, its design, its fix and the auditor's answer | the issue, the pull request and [`audit/`](audit/PROTOCOL.md), with what is still carried in [`audit/CONDITIONS.md`](audit/CONDITIONS.md): **decided** |
-| The release, its measurement and what is still open in it | [`RELEASES.md`](RELEASES.md) and [`REPRODUCIBLE-BUILD.md`](REPRODUCIBLE-BUILD.md): **decided** |
+| The finding, its design, its fix and the auditor's answer | the issue, the pull request and [`audit/`](audit/PROTOCOL.md), with what is still carried in [`audit/CONDITIONS.md`](audit/CONDITIONS.md) |
+| The release, its measurement and what is still open in it | [`RELEASES.md`](RELEASES.md) and [`REPRODUCIBLE-BUILD.md`](REPRODUCIBLE-BUILD.md) |
 | The incident: what was reported and when (UTC), which lever was pulled, when owners were told, what was learned | **open.** Proposal: one page for each under `docs/incidents/` |
-
-## Rewards
-
-**Open.** No reward is paid for a report today. Proposal: none before the outside audit is done. After it the
-maintainers decide whether there is one, from when and on what terms.
 
 ## Before the first wallet with real coins
 
@@ -154,10 +152,19 @@ What the documents already ask for:
 - [ ] The guide for operators exists, and the signer runs on a server of its own ([`FAQ.md`](FAQ.md), "What is not
       done yet, honestly").
 
+What the rules above still need:
+
+- [ ] The release workflow can tag a branch that starts at the last release. Today it tags merges to `main` only
+      ([`release.yml`](../.github/workflows/release.yml)), and by then `main` can hold more than the urgent fix.
+- [ ] The list of withdrawn builds exists ([#172](https://github.com/postcryptum-research/tee-signer/issues/172)).
+- [ ] The README tells owners how to follow the security advisories and the releases.
+- [ ] [`SECURITY.md`](../SECURITY.md) gives the levels and times above in place of its one time for every report.
+
 **Open:** what should be added. Proposal:
 
+- [ ] No Critical or High finding is open in the build for the kind of wallet that holds the coins. Today that would
+      be #163, #166 and #171, for a wallet without a TPM.
 - [ ] The design of [REQ-r21](audit/REQ-r21-enclave-time-design-2026-12-28.md) is built and deployed, so that the
       code closes #122 and #138 and not only the text describes them.
 - [ ] The loss of the owner key is rehearsed as well (#154).
-- [ ] The levels and times above are decided, and [`SECURITY.md`](../SECURITY.md) states them.
-- [ ] Every other rule on this page that says "open" is decided, and the page is read again.
+- [ ] Everything on this page that still says "open" is decided, and the page is read again.

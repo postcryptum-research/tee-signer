@@ -15,7 +15,7 @@ Security tab. Only the maintainers see the report. Please do not open a public i
 Direct link: <https://github.com/postcryptum-research/tee-signer/security/advisories/new>.
 
 We aim to acknowledge a report within 5 business days. How a finding will be answered once wallets hold real
-coins, and which of those rules are still open: [`docs/PRODUCTION.md`](docs/PRODUCTION.md).
+coins, with a time for each level: [`docs/PRODUCTION.md`](docs/PRODUCTION.md).
 
 Include the commit you looked at, the `MRENCLAVE` if a built enclave is involved, and a reproduction.
 A refusal vector in the [`vectors/`](vectors/) layout — a PSBT or an owner message plus the verdict the
