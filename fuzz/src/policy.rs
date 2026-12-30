@@ -1115,11 +1115,10 @@ pub fn judge_target(data: &[u8]) {
             let mut bound = s.own_index_bound;
             for i in &c.inputs {
                 if let InputClass::Own { path, .. } = i {
-                    // REQ-r23 D (issue #165): an input raises the bound only within the range an own output may use
-                    let held = s.own_index_bound[path.branch as usize];
-                    if path.index < held.saturating_add(m.limits.own_index_gap) {
-                        bound[path.branch as usize] = bound[path.branch as usize].max(path.index + 1);
-                    }
+                    // REQ-r23 D2 (issue #165): an input raises the bound to at most one gap above the entry bound
+                    let cap = s.own_index_bound[path.branch as usize].saturating_add(m.limits.own_index_gap);
+                    bound[path.branch as usize] =
+                        bound[path.branch as usize].max(path.index.saturating_add(1).min(cap));
                 }
             }
             for o in &c.outputs {

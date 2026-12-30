@@ -491,6 +491,8 @@ struct Shell {
     hwm: u64,
     /// R13 rule 2: the operation mark — every sealed blob raises it; a blob below it is STATE_ROLLBACK.
     hwm_ops: u64,
+    /// REQ-r23 B2: the owner-message mark — the highest `nonce` of a sealed blob; a blob below it is STATE_ROLLBACK.
+    hwm_nonce: u64,
     /// R13 rules 3/4: a counter proof of an anchored lineage verified in this load.
     anchored_seen: bool,
     /// Learned from `STATUS` after each load; `None` until then.
@@ -559,6 +561,7 @@ impl H {
         // R13 rule 2: the enclave's one seal helper raises the operation mark to every blob it seals
         if let Some(s) = env.state.as_ref() {
             self.shell.hwm_ops = self.shell.hwm_ops.max(s.ops);
+            self.shell.hwm_nonce = self.shell.hwm_nonce.max(s.nonce);
         }
         self.history.push(sealed.clone());
         self.blob = sealed;
@@ -746,7 +749,7 @@ impl H {
         if s.seq < self.shell.hwm {
             return Err(one(Reason::SeqBehindSession));
         }
-        if s.ops < self.shell.hwm_ops {
+        if s.ops < self.shell.hwm_ops || s.nonce < self.shell.hwm_nonce {
             return Err(one(Reason::StateRollback));
         }
         Ok(())
