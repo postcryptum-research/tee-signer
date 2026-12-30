@@ -134,10 +134,49 @@ no-monotonic-counter limit of Q3 in its sharpest form.
   helper raises it at every seal, headers included, and every state-changing or signing call refuses a blob below it,
   `STATE_ROLLBACK` (the freshness flag reads false after such a refusal: the op did not apply). A consequence, encoded in
   the replay tests: once a load has sealed a proven op, the superseded blob is a rollback for the rest of the load, even
-  at the same seq. `FREEZE` is the one op that checks no mark: the emergency stop is accepted on any blob (a
-  TPM-bound one
-  still needs the counter's proof, §4c). It raises the mark, and the blob's own count with it (#163). Across a
-  restart both marks are 0; that is the boot-arm's job (§4b) and the counter's (§4c).
+  at the same seq. `FREEZE` checks both marks like every other op (REQ-r23 B, issue #163): until that fix it checked none and still
+  raised the blob's count, so an older blob could be frozen until its count had caught up. Across a restart both marks are 0; that is the boot-arm's job (§4b) and the counter's (§4c).
+- **The owner-message mark — a third volatile mark, on `nonce` (REQ-r23 B2, issue #163).** `FREEZE` needs no
+  signature and adds one to a blob's operation count, in any load. In a load nobody has approved the marks are 0, so
+  an older blob can be frozen there until its count is past the current one's, and the operation mark of the next,
+  approved load does not refuse it. The shell therefore keeps the highest **`nonce`** it has sealed as well, raised
+  and checked together with the operation mark (`check_ops(ops, nonce, blob)` — the blob is B3's argument, below — and `raise_ops(ops, nonce)`): `APPLY_MESSAGE`,
+  `FREEZE`, `HEADERS`, `JUDGE` and `SIGN` refuse a blob below it with `STATE_ROLLBACK`, and `INSTALL` presents 0.
+  A state's `nonce` moves only with a verified signature of the owner's key or the recovery key, and an `Arm` uses
+  one up, so a load the owner approved is one past every state from before that approval, whatever was done to
+  those states' counts. An honest server never meets the mark: every message that raises `nonce` raises the count
+  too. Not covered, and the owner's tool's to catch: an `unfreeze` the owner signs anew for an older state
+  (`owner-cli unfreeze` compares the status with the wallet record). Not covered by this mark either: a state
+  that another copy sealed AFTER this load's approval — a copy the owner approved later, or an `unfreeze` applied
+  elsewhere to the same message number — carries a number that is not below the mark (#171). The next rule closes that. And the mark is this load's memory: it refuses
+  an older state in a load that has sealed a later message, whichever load froze that state; it does nothing in a
+  load started fresh on the older state alone, which is the boot-arm's job (§4b) and the TPM's (§4c, §4d).
+- **After its first seal a load works only on the blob it sealed last (REQ-r23 B3, issue #171).** The marks say that
+  a blob is not older than this load's work. They do not say which load sealed it: another load of the same enclave —
+  a copy root started beside this one and the owner approved as an ordinary restart, or a load nobody approved — can
+  seal a state with counts as high or higher, in which almost nothing of the budget is used, or in which an old
+  `unfreeze` was applied to the same message number. So the shell keeps the SHA-256 of the blob it sealed last
+  (`note_sealed`, called at the one place a blob is sealed, `seal_or`), and `check_ops` takes the presented blob as a
+  third argument: before the load's first seal every blob passes, as before; after it `APPLY_MESSAGE`, `FREEZE`,
+  `HEADERS`, `JUDGE`, `SIGN` and `INSTALL` refuse every other blob with `STATE_ROLLBACK`. One exception: a header
+  update does not raise the count, and a daemon that could not write its result goes on with the blob it had; so the
+  blob the last header update was made on stays good beside the update's result, until the next seal of any kind.
+  That blob had to pass the same check itself, so the exception cannot bring in a foreign one. `INIT` is a seal too:
+  in a running load it makes that load's wallet `STATE_ROLLBACK` until a restart (fail-closed; root can stop the signer
+  in many ways). The two hashes live in the session and are cleared by a reload; nothing sealed changes. The three
+  marks stay as a second line (the auditor's answer B3-2). For the states of one wallet this rule implies them after
+  the load's first seal, so a test build reads the two that refuse with the same code directly
+  (`test_support::marks`). For a second wallet in the load it does not (the next point). What the rule leaves: a load
+  before its first seal takes any blob — a rollback across a restart the owner does not notice (#138), and each
+  approved copy on its own lineage (#141). Only a TPM binding ends those, the chain index fully.
+- **One load serves one wallet, and the marks are the load's, not a wallet's (stated with REQ-r23, the auditor's
+  ruling of 2026-12-30).** The three marks are the highest sequence, operation count and owner-message number of the
+  states this load has sealed. If a host creates a second wallet in such a load, every state of the first is refused
+  from then on, whatever its counts (B3, before the approval is asked for). The `INSTALL` of the second is refused as
+  well, by the marks, which B3 does not imply here. So the load serves neither until a restart. The approval names the
+  wallet — the arm identity is `SHA-256("tee-signer/arm-id/v1" ‖ enclave id ‖ the TPM's identity, or 32 zero bytes)`
+  (REQ-r23 A, issue #166) — so it refuses another wallet's state whatever the marks say. Nothing may come to rely on
+  a load that serves several wallets.
 - **Detection is the monitor's, and the chain is the ground truth.** A host that forks blobs will
   also withhold receipts, so receipt forwarding is a convenience, not detection. The owner's
   monitor (R4 spec) watches the wallet's UTXOs on-chain (it has the xpub) and alarms on **any spend
@@ -172,8 +211,7 @@ once a load has verified a proof of an anchored lineage, a blob WITHOUT an ancho
 missing proof (rule 4) and `INSTALL` refuses `INSTALL_AFTER_ANCHOR` (rule 3; and `STATE_ROLLBACK` when the operation
 mark is above zero) — the keys-only INIT blob the host kept cannot start a second, unanchored lineage inside that
 process and sign proof-less from it. A fresh process has no such memory: that is the stated residual **C-R13-1**
-(`THREAT-MODEL.md §5`) — on the PAUSE build the reinstalled lineage is `NOT_ARMED` until the owner's `Arm` (today an
-`INIT` of any other wallet arms it too, #166), and the
+(`THREAT-MODEL.md §5`) — on the PAUSE build the reinstalled lineage is `NOT_ARMED` until the owner's `Arm` (on a build before REQ-r23 an `INIT` of any other wallet armed it too, #166), and the
 owner's tool refuses that `Arm` fail-closed on the operations, `tpm_bound` and policy regressions against its record
 (C-R13-2); the mechanical belt, a counter proof at INSTALL time, is R14 (C-R13-4).
 
@@ -277,8 +315,7 @@ by itself). R7 makes the restart itself the gate:
   handed a blob older than the one it armed on). `INIT` arms the process it runs in. **Since R13 (F-2026-12-02-02, rule 1) the arm is not a flag but a binding to the
   blob that armed it** — its operation count and its anchor identity (the digest of the TPM attestation key and index
   Name; zero for an unanchored state): `JUDGE`/`SIGN` ask `armed_for(ops, anchor)`, and a blob behind that count or
-  bound to another TPM is `NOT_ARMED`. All unanchored states share the zero identity, so for them the arm does not tell
-  one wallet from another, and an `INIT`, which needs no signature, arms the load for every one of them (#166). A
+  bound to another TPM is `NOT_ARMED`. Since REQ-r23 A the identity carries the wallet's enclave id as well (§ "One load serves one wallet" above), so an arm for one unanchored wallet is not an arm for another. Before it all unanchored states shared the zero identity, and an `INIT`, which needs no signature, armed the load for every one of them (#166). A
   verified counter proof arms the load for the blob it opened (§4c), an accepted
   `Arm`/`Anchor` for the blob it sealed, `INIT` for the keys-only blob at count 0. (From outside, rule 1 is shadowed by
   the operation mark and the tpm-less refusal; its own vectors are the `session.rs` unit tests.)

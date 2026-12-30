@@ -1138,6 +1138,27 @@ fn dispatch_seeds() -> Vec<Vec<u8>> {
     // the owner's tightening applied (the unlisted cap halved), SIGN on that blob refuses (PSBT_PARSE: the mandate in
     // force is not the judged one); judged again under the new mandate, it signs
     v.push(script(0, &[headers(3, 0, 0), judge_payout, apply(1, 0, 0, 0), sign_last, judge_payout, sign_last]));
+    // S28 REQ-r23 A, vector A8 (issue #166), and B3 (issue #171). A wallet without a TPM has a payout judged; a
+    // reload leaves it unarmed (NOT_ARMED); `INIT` with keys of its own arms the load for the wallet it creates
+    // only (the STATUS step: `boot_armed` false for the waiting wallet — part A), and it is a seal, so JUDGE and
+    // SIGN on the waiting wallet's state are STATE_ROLLBACK (B3: a load works only on the blob it sealed last);
+    // the same after a second reload and a second `INIT`
+    v.push(script(
+        0,
+        &[
+            judge_payout,
+            st(RELOAD, 0),
+            judge_payout,
+            init_g(0, 0),
+            [STATUS, 0, 1, 0, 0, 0, 0, 0],
+            [JUDGE, 4, 1, 0, 0, 0, 0, 0],
+            [SIGN, 0, 1, 0, 0, 0, 0, 0],
+            st(RELOAD, 0),
+            init_g(0, 0),
+            [JUDGE, 4, 2, 0, 0, 0, 0, 0],
+            [SIGN, 0, 2, 0, 0, 0, 0, 0],
+        ],
+    ));
     v
 }
 

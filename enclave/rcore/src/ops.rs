@@ -335,9 +335,10 @@ fn genesis_at_init(
     Ok(Some(signer_core::tpm_attest::TpmAnchor { expected: born, ..anchor }))
 }
 
-/// R13 rule 1 / R14: the anchor identity a keys-only blob is armed under (zeros without a genesis anchor).
-fn genesis_id(env: &Envelope) -> [u8; 32] {
-    env.genesis().map(|g| g.identity_digest()).unwrap_or([0; 32])
+/// R13 rule 1 / R14 / REQ-r23 A: the identity a keys-only blob is armed under — the same as that of the state
+/// `INSTALL` makes of it (its enclave id, and its genesis anchor or none).
+fn genesis_id(env: &Envelope, identity_pk: &[u8; 33]) -> [u8; 32] {
+    arm_identity(&signer_core::sha256(identity_pk), env.genesis())
 }
 
 /// A full blob for an op that changes state or signs (REQ-r9 §2): when the state is TPM-bound the
@@ -382,7 +383,7 @@ fn open_full_fresh(sealed: &[u8]) -> Result<(Envelope, State), Response> {
             session::tpm_set_last_fresh(true);
             session::note_anchored();
             // R13 rule 1: the arm the fresh proof grants is bound to THIS blob — its count and its anchor
-            session::arm_at(state.ops, &anchor.identity_digest());
+            session::arm_at(state.ops, &anchor_id(&state));
         }
         Err(r) => {
             session::tpm_set_last_fresh(false);
@@ -410,9 +411,25 @@ fn open_full_fresh_to_seal(sealed: &[u8]) -> Result<(Envelope, State), Response>
     Ok((env, state))
 }
 
-/// R13 rule 1: the anchor identity a blob is armed under (zeros for an unanchored one).
+/// The domain tag of the arm identity (REQ-r23 A1): the digest is used for nothing else.
+const ARM_ID_TAG: &[u8; 20] = b"tee-signer/arm-id/v1";
+
+/// R13 rule 1, REQ-r23 A (issue #166): the identity an approval of this load is granted for and checked against —
+/// the WALLET (its enclave id) and its TPM (32 zero bytes without one). Without the wallet in it every state
+/// without a TPM had one identity, and an `INIT` of any wallet, or an `Arm` by any wallet's owner, armed them all.
+fn arm_identity(enclave_id: &[u8; 32], tpm: Option<&signer_core::tpm_attest::TpmAnchor>) -> [u8; 32] {
+    let mut b = [0u8; 84];
+    let (tag, rest) = b.split_at_mut(ARM_ID_TAG.len());
+    tag.copy_from_slice(ARM_ID_TAG);
+    let (id, anchor) = rest.split_at_mut(32);
+    id.copy_from_slice(enclave_id);
+    anchor.copy_from_slice(&tpm.map(|t| t.identity_digest()).unwrap_or([0; 32]));
+    signer_core::sha256(&b)
+}
+
+/// The arm identity of an installed state.
 fn anchor_id(s: &State) -> [u8; 32] {
-    s.tpm.as_ref().map(|t| t.identity_digest()).unwrap_or([0; 32])
+    arm_identity(&s.enclave_id, s.tpm.as_ref())
 }
 
 /// REQ-r9a: the counter an `Anchor` pins — read from the proof the host deposited for THIS call,
@@ -513,9 +530,10 @@ fn seal_or(env: &mut Envelope, advance_ops: bool) -> Result<Vec<u8>, Response> {
         }
         // R13 rule 2: the operation mark follows every blob this load seals (HEADERS included — same count, but
         // a fresh load's mark rises to it), so an older blob is STATE_ROLLBACK from here on
-        session::raise_ops(s.ops);
+        session::raise_ops(s.ops, s.nonce);
     }
     let sealed = env.seal().ok_or_else(|| refuse_code("SEAL_FAILED"))?;
+    session::note_sealed(&sealed, None);
     if let Some((a, k_pk)) = auth.as_ref() {
         keep_chain_auth(a, k_pk); // only for a blob that was sealed
     }
@@ -592,11 +610,13 @@ fn init(input: &[u8]) -> Response {
             break;
         }
     }
-    let arm_id = genesis.as_ref().map(|g| g.identity_digest()).unwrap_or([0; 32]);
+    let Some(idpk) = identity_pk(&secp, &identity_sk) else { return refuse_code("KEY_DERIVATION") };
+    let arm_id = arm_identity(&signer_core::sha256(&idpk), genesis.as_ref());
     let r = build_init(secp, network, seed, identity_sk, req.owner_pk, req.recovery_pk, genesis, None);
     if r.ok {
         // init is an attended owner operation on a fresh enclave: the process it runs in is armed — for the
-        // keys-only blob (count 0, its genesis anchor or none) and what follows it (R13 rule 1)
+        // keys-only blob of THIS wallet (count 0, its enclave id, its genesis anchor or none) and what follows it
+        // (R13 rule 1; REQ-r23 A: no other wallet's blob is armed by it)
         session::arm_at(0, &arm_id);
     }
     r
@@ -710,7 +730,8 @@ fn install(input: &[u8]) -> Response {
             if let Err(r) = verify_deposited(deposited, &g.ak_pk, &g.nv_name, Some(want), chain) {
                 return refuse(r.into());
             }
-            session::arm_at(0, &g.identity_digest());
+            let Some(idpk) = identity_pk(&secp(), &env.identity_sk) else { return refuse_code("KEY_DERIVATION") };
+            session::arm_at(0, &genesis_id(&env, &idpk));
         }
         // R13 rule 3 (F-2026-12-02-02): a load that has worked on an anchored lineage installs no second, unanchored
         // one (R14: this is the rule-4 extension to envelopes — a genesis-less keys-only blob in an anchored load)
@@ -722,7 +743,7 @@ fn install(input: &[u8]) -> Response {
     }
     // a keys-only blob (count 0) behind the operation mark is an older blob like any other
 
-    if !session::check_ops(0) {
+    if !session::check_ops(0, 0, &req.sealed) {
         return refuse(Reason::StateRollback.into());
     }
     let Some(sig_bytes) = req.extra.as_deref() else { return refuse(Reason::PolicySig.into()) };
@@ -839,7 +860,7 @@ fn status(input: &[u8]) -> Response {
             pending: None,
             pending_owner: None,
             clock_label: clock_label(network).to_string(),
-            boot_armed: session::armed_for(0, &genesis_id(&env)),
+            boot_armed: session::armed_for(0, &genesis_id(&env, &idpk)),
             boot_challenge: session::challenge(),
             auto_arm: cfg!(feature = "auto-arm"),
             // R14: a keys-only blob born bound expects birth + 1 (what INSTALL will be proven at)
@@ -952,7 +973,7 @@ fn apply_message(input: &[u8]) -> Response {
     if !session::check_seq(s.seq) {
         return refuse(Reason::SeqBehindSession.into());
     }
-    if !session::check_ops(s.ops) {
+    if !session::check_ops(s.ops, s.nonce, &req.sealed) {
         // the op did not apply: the freshness flag reads false, as after every other refusal of a proof-gated op
         session::tpm_set_last_fresh(false);
         return refuse(Reason::StateRollback.into());
@@ -1000,6 +1021,17 @@ fn freeze(input: &[u8]) -> Response {
         Ok(x) => x,
         Err(r) => return r,
     };
+    // REQ-r23 B (issue #163): the emergency stop checks both marks like every other operation. It used to check
+    // none and still raise the blob's count, so an older blob was frozen until its count had caught up and then
+    // came back with an `unfreeze`. A blob below a mark cannot sign in this load; freezing it stops nothing.
+    if !session::check_seq(s.seq) {
+        return refuse(Reason::SeqBehindSession.into());
+    }
+    if !session::check_ops(s.ops, s.nonce, input) {
+        // the op did not apply: the freshness flag reads false, as after every other refusal of a proof-gated op
+        session::tpm_set_last_fresh(false);
+        return refuse(Reason::StateRollback.into());
+    }
     s.freeze();
     env.state = Some(s);
     match seal_or(&mut env, true) {
@@ -1024,7 +1056,7 @@ fn headers(input: &[u8]) -> Response {
     if !session::check_seq(s.seq) {
         return refuse(Reason::SeqBehindSession.into());
     }
-    if !session::check_ops(s.ops) {
+    if !session::check_ops(s.ops, s.nonce, &req.sealed) {
         // the op did not apply: the freshness flag reads false, as after every other refusal of a proof-gated op
         session::tpm_set_last_fresh(false);
         return refuse(Reason::StateRollback.into());
@@ -1055,6 +1087,7 @@ fn headers(input: &[u8]) -> Response {
         Ok(x) => x,
         Err(r) => return r,
     };
+    session::note_sealed(&sealed, Some(&req.sealed));
     match res {
         Ok(accepted) => Response::ok(proto::HeadersResponse { sealed, accepted, best_height }.encode()),
         // a freeze is a state change the host must persist even though the batch refused
@@ -1074,7 +1107,7 @@ fn judge_op(input: &[u8]) -> Response {
     if !session::check_seq(s.seq) {
         return refuse(Reason::SeqBehindSession.into());
     }
-    if !session::check_ops(s.ops) {
+    if !session::check_ops(s.ops, s.nonce, &req.sealed) {
         // the op did not apply: the freshness flag reads false, as after every other refusal of a proof-gated op
         session::tpm_set_last_fresh(false);
         return refuse(Reason::StateRollback.into());
@@ -1145,7 +1178,7 @@ fn sign_op(input: &[u8]) -> Response {
     if !session::check_seq(s.seq) {
         return refuse(Reason::SeqBehindSession.into());
     }
-    if !session::check_ops(s.ops) {
+    if !session::check_ops(s.ops, s.nonce, &req.sealed) {
         // the op did not apply: the freshness flag reads false, as after every other refusal of a proof-gated op
         session::tpm_set_last_fresh(false);
         return refuse(Reason::StateRollback.into());
@@ -1226,7 +1259,10 @@ fn test_init(input: &[u8]) -> Response {
         Ok(g) => g,
         Err(r) => return refuse(r.into()),
     };
-    let arm_id = genesis.as_ref().map(|g| g.identity_digest()).unwrap_or([0; 32]);
+    let Some(idpk) = identity_pk(&secp(), &req.identity_sk) else { return refuse_code("KEY_DERIVATION") };
+    // a ready-made state of the vectors names an enclave id of its own
+    let enclave_id = state.as_ref().map_or_else(|| signer_core::sha256(&idpk), |s| s.enclave_id);
+    let arm_id = arm_identity(&enclave_id, genesis.as_ref());
     let r =
         build_init(secp(), network, req.seed, req.identity_sk, req.init.owner_pk, req.init.recovery_pk, genesis, state);
     if r.ok {

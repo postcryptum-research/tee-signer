@@ -33,7 +33,7 @@ with_raw_tail() { # <raw output> <filtered output>
 gate() {
   local raw
   raw=$(cd fuzz && cargo test -q --no-default-features --test replay -- --skip the_committed_seeds 2>&1)
-  with_raw_tail "$raw" "$(grep -E 'test result|fails its oracle|C-R10|C-R9|F10|Dec::|not reflexive|STATE_INVALID|POLICY_TOO_EXPENSIVE|R11|R12|R17|R20|ops|ARM_|P[1-6]: ' <<<"$raw" | sed 's/^thread.*panicked at //' | sort -u)"
+  with_raw_tail "$raw" "$(grep -E 'test result|fails its oracle|C-R10|C-R9|F10|Dec::|not reflexive|STATE_INVALID|POLICY_TOO_EXPENSIVE|R11|R12|R17|R20|R22 \(|ops|ARM_|P[1-6]: ' <<<"$raw" | sed 's/^thread.*panicked at //' | sort -u)"
 }
 # RED means the gate FAILED: cargo's own failure line, or the replay test naming an input that fails its oracle.
 # A green summary also contains the word "failed" ("8 passed; 0 failed"), so the word alone proves nothing.
@@ -46,14 +46,25 @@ ran() { grep -q 'test result' <<<"$1"; }
 gate_core() {
   local raw
   raw=$(cd core && cargo test -q --test return_r20 --test voucher_r20 --test payouts_r20 2>&1)
-  with_raw_tail "$raw" "$(grep -E 'test result|panicked|left:|right:' <<<"$raw" | sed 's/^thread.*panicked at //' | sort -u)"
+  with_raw_tail "$raw" "$(grep -E 'test result|panicked|left:|right:|R22 \(' <<<"$raw" | sed 's/^thread.*panicked at //' | sort -u)"
 }
 case_core() { GATE=gate_core case_ "$@"; }
+# REQ-r23: the tests that name each refusal of the four findings of 2026-12-30 (issues #163 to #166). The scripted
+# model follows the shell's rules, so a guard removed from both would pass the replay; these tests do not follow.
+gate_r23() {
+  local raw
+  raw=$( (cd core && cargo test -q --test window_r15) 2>&1
+         (cd fuzz && cargo test -q --no-default-features --test findings_r22 --test findings_r23 --test findings_r23_freeze --test foreign_state -- --test-threads=1) 2>&1
+         (cd enclave/rcore && cargo test -q --features nosgx,test-init --lib the_session_statics_in_sequence) 2>&1
+         (cd enclave/rcore && cargo test -q --features nosgx,test-init --test replay finding_issue_16) 2>&1 )
+  with_raw_tail "$raw" "$(grep -E 'test result|panicked|left:|right:|R22 \(' <<<"$raw" | sed 's/^thread.*panicked at //' | sort -u)"
+}
+case_r23() { GATE=gate_r23 case_ "$@"; }
 # SHARD=i/n runs every n-th case starting at the i-th (0-based), counted over ALL cases in file order — for the CI
 # workflow, which runs the shards side by side; every case is in exactly one shard whatever its name.
 idx=0; ran_cases=0
-case_() { # <name> <file> <sed-expr> <text that must be present after the edit>
-  local name=$1 file=$2 expr=$3 must=$4 out
+case_() { # <name> <file> <sed-expr> <text that must be present after the edit> [<text the gate's output must contain>]
+  local name=$1 file=$2 expr=$3 must=$4 sign=${5:-} out
   local mine=$idx; idx=$((idx + 1))
   if [ -n "${SHARD:-}" ] && [ $((mine % ${SHARD#*/})) != "${SHARD%/*}" ]; then return; fi
   if [ -n "${ONLY:-}" ] && ! [[ $name =~ $ONLY ]]; then return; fi
@@ -63,11 +74,13 @@ case_() { # <name> <file> <sed-expr> <text that must be present after the edit>
   if ! grep -qF -- "$must" "$file"; then echo "   the edit did not apply (expected: $must)"; git checkout -- core/ enclave/rcore/src/; [ "$rc" = 1 ] || rc=3; return; fi
   git --no-pager diff --stat core/ enclave/rcore/src/ | tail -1 | sed 's/^/   /'
   if [ -n "${DRY:-}" ]; then git checkout -- core/ enclave/rcore/src/; return; fi
-  local by="the replay gate"; [ -z "${GATE:-}" ] || by="the tests of the core"
+  local by="the replay gate"; [ -z "${GATE:-}" ] || by="the named tests (${GATE#gate_})"
   out=$(${GATE:-gate})
   if ran "$out"; then head -6 <<<"$out" | sed 's/^/   /'; else sed 's/^/   /' <<<"$out"; fi
   if ! ran "$out"; then echo "   → the gate did not run after the edit (it does not build?) — a broken case"; [ "$rc" = 1 ] || rc=3
-  elif red "$out"; then echo "   → CAUGHT by $by"
+  elif red "$out" && [ -n "$sign" ] && ! grep -qF -- "$sign" <<<"$out"; then
+    echo "   → NOT CAUGHT as asked — the gate is red, but its output does not contain: $sign"; rc=1
+  elif red "$out"; then echo "   → CAUGHT by $by${sign:+ (the output contains: $sign)}"
   else echo "   → NOT CAUGHT — a hollow oracle"; rc=1; fi
   git checkout -- core/ enclave/rcore/src/
 }
@@ -79,6 +92,9 @@ if [ -z "${SKIP_BASELINE:-}" ]; then
   echo "== baseline: the core's own tests of the version 2 classes on the untouched tree"
   base=$(gate_core); if ran "$base"; then head -6 <<<"$base" | sed 's/^/   /'; else sed 's/^/   /' <<<"$base"; fi
   if red "$base" || ! grep -q 'test result: ok' <<<"$base"; then echo "   the core's tests are not green before any edit; no verdict would mean anything"; exit 4; fi
+  echo "== baseline: the tests of REQ-r23 on the untouched tree"
+  base=$(gate_r23); if ran "$base"; then head -6 <<<"$base" | sed 's/^/   /'; else sed 's/^/   /' <<<"$base"; fi
+  if red "$base" || ! grep -q 'test result: ok' <<<"$base"; then echo "   the tests of REQ-r23 are not green before any edit; no verdict would mean anything"; exit 4; fi
 fi
 
 case_ "C-R10-2: Mandate::decode without finish() (trailing bytes accepted)" \
@@ -179,14 +195,20 @@ case_ "R12 C-R12-4: the status attestation signs the wrong bytes (the digest dom
 # rules 2 and 4 and by every verified proof re-arming, so its vectors are the session.rs unit tests, not a gate case;
 # the F-03 ordering (activation before classification) has its vector in the rcore replay test (a due pending mandate
 # is not reachable from the dispatch seeds). The dispatch seeds S19/S20 reach every refusal below. ---
-case_ "R13 rule 2 (F-2026-12-02-02 (d), L-01): the operation mark no longer refuses an older blob" \
+# Since REQ-r23 B3 a load takes only its own last blob after its first seal, and for the states of one wallet B3
+# refuses first with the code of the operation mark and the owner-message mark; those two stay as a second line (the
+# auditor's answer B3-2) and are held by the named tests: the session's own unit test, and
+# `finding_issue_163_the_marks_rise_at_every_seal`, which reads them. The sequence mark has a code of its own
+# (`SEQ_BEHIND_SESSION`), and the operation mark alone still refuses the `INSTALL` of a second wallet after an `INIT`
+# in a running load (dispatch seed-36).
+case_r23 "R13 rule 2 (F-2026-12-02-02 (d), L-01): the operation mark no longer refuses an older blob" \
   enclave/rcore/src/session.rs 's/ops >= HWM_OPS\.load\(Ordering::Acquire\)/ops.saturating_add(1) > 0/' 'ops.saturating_add(1) > 0'
-case_ "R13 rule 2: the operation mark no longer rises at the seal (a FREEZE or a tightening leaves the mark behind)" \
-  enclave/rcore/src/ops.rs 's/^(\s+)session::raise_ops\(s\.ops\);$/\1let _ = s.ops;/' 'let _ = s.ops;'
+case_r23 "R13 rule 2: the operation mark no longer rises at the seal (a FREEZE or a tightening leaves the mark behind)" \
+  enclave/rcore/src/ops.rs 's/^(\s+)session::raise_ops\(s\.ops, s\.nonce\);$/\1let _ = s.ops;/' 'let _ = s.ops;'
 case_ "R13 rule 3 (F-2026-12-02-02 (a)): INSTALL no longer refused in a load that worked on an anchored lineage" \
   enclave/rcore/src/ops.rs 's/^            if session::anchored_seen\(\) \{$/            if session::anchored_seen() \&\& false {/' 'if session::anchored_seen() && false {'
-case_ "R13 rule 3, the second kill: INSTALL's count-zero check against the mark dropped" \
-  enclave/rcore/src/ops.rs 's/if !session::check_ops\(0\) \{/if !session::check_ops(0) \&\& false {/' 'if !session::check_ops(0) && false {'
+case_r23 "R13 rule 3, the second kill: INSTALL's count-zero check against the mark dropped" \
+  enclave/rcore/src/ops.rs 's/if !session::check_ops\(0, 0, &req\.sealed\) \{/if !session::check_ops(0, 0, \&req.sealed) \&\& false {/' 'if !session::check_ops(0, 0, &req.sealed) && false {'
 case_ "R13 rule 4 (F-2026-12-02-02 (b)): a tpm-less blob opens for free in a load that verified an anchored lineage" \
   enclave/rcore/src/ops.rs 's/^        if session::anchored_seen\(\) \{$/        if false \&\& session::anchored_seen() {/' 'if false && session::anchored_seen() {'
 case_ "R13 F-2026-12-02-04: the status attestation signs a subset again (the frozen flag left out of the body)" \
@@ -229,9 +251,9 @@ case_ "R16 (issue #41): a state of an older version number is decoded" \
 # --- R17 (the re-audit of 2026-12-06): H-1 the class property, F1 the gate at SIGN, F3 the freeze after the
 # verification, F4 no activation on a frozen chain ---
 case_ "R17 H-1: the removal check dropped (a trusted entry removed is a tightening again)" \
-  core/src/mandate.rs 's/^        clear\(new\.destinations\.trusted\.iter\(\)\.any\(\|n\| n\.label == o\.label\)\);$/        let _ = o;/' '        let _ = o;'
+  core/src/mandate.rs 's/^    clear\(ot\.len\(\) == nt\.len\(\)\);$/    clear(ot.len() >= nt.len());/' 'clear(ot.len() >= nt.len());'
 case_ "R17 H-1: the matcher equality relaxed (a narrower descriptor of the same kind is a tightening again)" \
-  core/src/mandate.rs 's/^                clear\(o\.matcher == n\.matcher\);$/                clear(core::mem::discriminant(\&o.matcher) == core::mem::discriminant(\&n.matcher));/' 'clear(core::mem::discriminant(&o.matcher) == core::mem::discriminant(&n.matcher));'
+  core/src/mandate.rs 's/^        clear\(o\.matcher == n\.matcher\);$/        clear(core::mem::discriminant(\&o.matcher) == core::mem::discriminant(\&n.matcher));/' 'clear(core::mem::discriminant(&o.matcher) == core::mem::discriminant(&n.matcher));'
 case_ "R17 F1: SIGN no longer reads the liveness gate (a judged payout is signed after FREEZE)" \
   enclave/rcore/src/ops.rs 's/^    if let Err\(r\) = liveness_gate\(&s\) \{$/    if let (Err(r), true) = (liveness_gate(\&s), false) {/' 'if let (Err(r), true) = (liveness_gate(&s), false) {'
 case_ "R17 F1: the gate's owner-freeze branch dropped (JUDGE and SIGN both)" \
@@ -305,6 +327,42 @@ case_core "R20 return: the window cap dropped" \
   core/src/judge.rs 's/if ret_present \&\& !matches!\(ret_caps, Some\(c\) if c\.max_per_window > 0 \&\& w_ret <= c\.max_per_window\) \{/if false {/' 'if false {'
 
 echo "== core/ and enclave/rcore/src/ restored: $([ -z "$(git status --porcelain core/ enclave/rcore/src/)" ] && echo clean || echo 'DIRTY — check git status')"
+# --- REQ-r23 (the four findings of 2026-12-30, issues #163 to #166; RESP-r23 condition (b) for B and B2) ---
+case_r23 "R23 A (#166): the restart approval no longer names the wallet (the identity is the TPM's alone)" \
+  enclave/rcore/src/ops.rs 's/^    id\.copy_from_slice\(enclave_id\);$/    let _ = (id, enclave_id);/' '    let _ = (id, enclave_id);'
+case_ "R23 B (#163): FREEZE no longer checks the sequence mark" \
+  enclave/rcore/src/ops.rs '/^fn freeze/,/^fn headers/ s/if !session::check_seq\(s\.seq\) \{/if false \&\& !session::check_seq(s.seq) {/' 'if false && !session::check_seq(s.seq) {'
+case_r23 "R23 B (#163): FREEZE no longer checks the operation mark (an older state is frozen in the same load)" \
+  enclave/rcore/src/ops.rs '/^fn freeze/,/^fn headers/ s/if !session::check_ops\(s\.ops, s\.nonce, input\) \{/if false \&\& !session::check_ops(s.ops, s.nonce, input) {/' 'if false && !session::check_ops(s.ops, s.nonce, input) {'
+case_r23 "R23 B2 (#163): the owner-message half of the mark no longer refuses (a state frozen in another load comes back)" \
+  enclave/rcore/src/session.rs 's/ \&\& nonce >= HWM_NONCE\.load\(Ordering::Acquire\)/ \&\& nonce.saturating_add(1) > 0/' 'nonce.saturating_add(1) > 0'
+case_r23 "R23 B2 (#163): the owner-message mark no longer rises at the seal" \
+  enclave/rcore/src/ops.rs 's/^(\s+)session::raise_ops\(s\.ops, s\.nonce\);$/\1session::raise_ops(s.ops, 0);/' 'session::raise_ops(s.ops, 0);'
+# B3 (issue #171; RESP-r23, fourth message). The first case is the auditor's condition on B3-4: with B3 alone taken
+# out, the two #166 tests answer NOT_ARMED where they expect STATE_ROLLBACK — part A is still there underneath. A red
+# gate does not show that by itself (`foreign_state` is red without B3 whatever part A does: the co-author's review of
+# #169), so the case names the line the output must contain.
+case_r23 "R23 B3 (#171): a load works on a blob another load sealed again (part A must show underneath: NOT_ARMED)" \
+  enclave/rcore/src/session.rs 's/ \&\& own\(blob\)$/ \&\& (own(blob) || true)/' '&& (own(blob) || true)' 'left: ["NOT_ARMED"]'
+case_r23 "R23 B3 (#171): the seal no longer notes the blob it sealed" \
+  enclave/rcore/src/ops.rs 's/^(\s+)session::note_sealed\(&sealed, None\);$/\1let _ = \&sealed;/' 'let _ = &sealed;'
+case_r23 "R23 B3 (#171): the blob a header update was made on is no longer taken (a host that could not write the update stops)" \
+  enclave/rcore/src/ops.rs 's/^(\s+)session::note_sealed\(&sealed, Some\(&req\.sealed\)\);$/\1let _ = \&req.sealed;/' 'let _ = &req.sealed;'
+case_r23 "R23 B3 (#171): the blob a header update was made on stays good after a later seal" \
+  enclave/rcore/src/session.rs 's/for \(at, b\) in OWN\.iter\(\)\.zip\(\[blob, fed\.unwrap_or\(blob\)\]\) \{/for (at, b) in OWN.iter().zip([blob, fed.unwrap_or(blob)]).take(if OWN_SET.load(Ordering::Acquire) \&\& fed.is_none() { 1 } else { 2 }) {/' 'fed.is_none() { 1 } else { 2 }'
+case_r23 "R23 C (#164): a tightening no longer moves the window to its new length (it collapses at every request again)" \
+  core/src/state.rs 's/^(\s+)s\.rebucket\(best\); \/\/ REQ-r23 C.*$/\1let _ = best;/' 'let _ = best;'
+case_r23 "R23 D2 (#165): an own input lifts the index bound to its own index again" \
+  core/src/judge.rs 's/path\.index\.saturating_add\(1\)\.min\(held\.saturating_add\(m\.limits\.own_index_gap\)\);/path.index.saturating_add(1).min(held.saturating_add(u32::MAX));/' 'min(held.saturating_add(u32::MAX));'
+# --- REQ-r22 (issue #159): the order of the trusted entries. Looking entries up by label again makes a swap a
+# tightening: the named tests say so, and so does the replay gate through the class property on the deciding entry
+# (the seeds `overlap-tight-*` of `mandate_compare`). ---
+case_r23 "R22 (#159): compare looks trusted entries up by label again (a swap is a tightening) — the named tests, and the harness's property on the deciding entry must say it" \
+  core/src/mandate.rs 's/^    for \(o, n\) in ot\.iter\(\)\.zip\(nt\.iter\(\)\) \{$/    for (o, n) in ot.iter().filter_map(|o| nt.iter().find(|n| n.label == o.label).map(|n| (o, n))) {/' 'nt.iter().find(|n| n.label == o.label).map(|n| (o, n))) {' 'R22 (a→b): a Tightening moves the script'
+case_ "R22 (#159): compare looks trusted entries up by label again — the replay gate (the class property on the deciding entry)" \
+  core/src/mandate.rs 's/^    for \(o, n\) in ot\.iter\(\)\.zip\(nt\.iter\(\)\) \{$/    for (o, n) in ot.iter().filter_map(|o| nt.iter().find(|n| n.label == o.label).map(|n| (o, n))) {/' 'nt.iter().find(|n| n.label == o.label).map(|n| (o, n))) {' 'R22 (a→b): a Tightening moves the script'
+case_r23 "R22 (#159): a tightening no longer needs the two lists to be equally long" \
+  core/src/mandate.rs 's/^    clear\(ot\.len\(\) == nt\.len\(\)\);$/    let _ = (ot.len(), nt.len());/' 'let _ = (ot.len(), nt.len());'
 echo "== $ran_cases of $idx cases run${SHARD:+ (shard $SHARD)}${ONLY:+ (ONLY=$ONLY)}"
 [ "$ran_cases" -gt 0 ] || { echo "== no case ran: nothing was proven"; exit 5; }
 if [ -n "${DRY:-}" ]; then [ "$rc" = 0 ] && echo "== dry run: every edit applies; no gate was run, so no defect was judged" || echo "== dry run: rc=$rc (an edit did not apply)"; exit $rc; fi

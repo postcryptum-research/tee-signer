@@ -3251,3 +3251,259 @@ fn r19_the_card_of_init_is_the_card_of_report_for_every_kind_of_wallet() {
         check(&ir.sealed, [0x73; 32], &ir.card, "the keys-only blob again, after the lineage moved on");
     }
 }
+
+/// A wallet without a TPM, created and installed in the load that is running: its sealed state, its enclave id and
+/// its entropy. `TEST_INIT` fixes the seed and the identity key; a `INIT` of the enclave draws both itself.
+fn no_tpm_wallet(owner: &P256Key, recovery: &P256Key, entropy: [u8; 32], identity_sk: [u8; 32]) -> (Vec<u8>, [u8; 32]) {
+    let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: recovery.pk, genesis: None };
+    let treq = proto::TestInitRequest { init, seed: entropy, identity_sk, state: vec![] };
+    let ir = proto::InitResponse::decode(&call(op::TEST_INIT, &treq.encode()).payload).unwrap();
+    install_first(owner, ir)
+}
+
+/// The first mandate of a keys-only blob, signed by its owner and installed.
+fn install_first(owner: &P256Key, ir: proto::InitResponse) -> (Vec<u8>, [u8; 32]) {
+    let (install, enclave_id) = install_request(owner, ir);
+    let r = call(op::INSTALL, &install);
+    assert!(r.ok, "{:?}", r.reasons);
+    (proto::SealedResponse::decode(&r.payload).unwrap().sealed, enclave_id)
+}
+
+/// The `INSTALL` request of the regtest mandate for a keys-only blob, signed by `owner`.
+fn install_request(owner: &P256Key, ir: proto::InitResponse) -> (Vec<u8>, [u8; 32]) {
+    let genesis = Header {
+        version: bitcoin::block::Version::TWO,
+        prev_blockhash: bitcoin::BlockHash::all_zeros(),
+        merkle_root: bitcoin::TxMerkleNode::all_zeros(),
+        time: 1_000_000,
+        bits: CompactTarget::from_consensus(0x207f_ffff),
+        nonce: 0,
+    };
+    let mandate = regtest_mandate(ir.fingerprint, &mine(&genesis, 1_000_000, 1)).encode();
+    let enclave_id = signer_core::sha256(&ir.identity_pk);
+    let mut m = Message::PolicyUpdate { enclave_id, nonce: 0, mandate: mandate.clone(), sig: [0; 64] };
+    owner.sign(&mut m);
+    let install = proto::SealedWith { sealed: ir.sealed, data: mandate, extra: Some(m.sig().to_vec()) };
+    (install.encode(), enclave_id)
+}
+
+/// The owner's `Arm` over this load's challenge for the state in hand.
+fn arm_for(owner: &P256Key, enclave_id: [u8; 32], sealed: &[u8]) -> Message {
+    let st = status_of(sealed);
+    let mut m = Message::Arm {
+        enclave_id,
+        nonce: st.nonce.checked_add(1).unwrap(),
+        boot_challenge: st.boot_challenge,
+        seq_seen: st.seq,
+        ops_seen: 0,
+        expected_policy: st.policy_digest,
+        sig: [0; 64],
+    };
+    owner.sign(&mut m);
+    m
+}
+
+/// REQ-r23 A, issue #166 (found by the co-author, 2026-12-30). A wallet without a TPM waits for its owner after a
+/// restart. Creating another wallet needs no signature, and an `Arm` by another wallet's owner is that owner's to
+/// give: neither may approve the start for THIS wallet. Before the fix the approval named a count and the TPM's
+/// identity, all zeros without a TPM, so both did.
+#[test]
+fn finding_issue_166_the_restart_approval_names_the_wallet() {
+    let _guard = SESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let secp = Secp256k1::new();
+    let (owner, recovery, entropy) = (p256_key(0xa1), p256_key(0xb2), [0x33u8; 32]);
+    call(op::TEST_RESET_SESSION, &[]);
+    let (state, enclave_id) = no_tpm_wallet(&owner, &recovery, entropy, [0x55; 32]);
+    // vector 3: the first setup is unchanged — the load that created the wallet is armed for it
+    assert!(status_of(&state).boot_armed, "the load that ran INIT and INSTALL is armed for its wallet");
+    // some history for this wallet (two stops, each lifted by the owner), so that its count stays above the other
+    // wallet's below: the marks of a load are not per wallet, and a blob under them is refused as a rollback before
+    // the approval is even asked for
+    let mut state = state;
+    for nonce in 1..=2u64 {
+        let r = call(op::FREEZE, &state);
+        assert!(r.ok, "{:?}", r.reasons);
+        let mut m = Message::Unfreeze { enclave_id, nonce, sig: [0; 64] };
+        owner.sign(&mut m);
+        let r = bare_apply(&proto::SealedResponse::decode(&r.payload).unwrap().sealed, &m);
+        assert!(r.ok, "{:?}", r.reasons);
+        state = proto::SealedResponse::decode(&r.payload).unwrap().sealed;
+    }
+
+    let w = wallet(&entropy, bitcoin::Network::Regtest, 1);
+    let data = payout_psbt(&secp, &w, 1, 5, 2_000_000, 900_000, 2_000).serialize();
+    let pay = proto::SealedWith { sealed: state.clone(), data, extra: None }.encode();
+    let (a, b) = (p256_key(0xe1), p256_key(0xf1)); // keys the host made up
+    let other = proto::InitRequest { network: 3, owner_pk: a.pk, recovery_pk: b.pk, genesis: None };
+
+    // vectors 1 and 7: five restarts, each followed by the INIT of another wallet — nothing is signed
+    for round in 0..5 {
+        call(op::TEST_RESET_SESSION, &[]); // a restart: this wallet waits for its owner
+        assert_eq!(call(op::JUDGE, &pay).reasons, vec!["NOT_ARMED"], "round {round}: after the restart");
+        assert!(call(op::INIT, &other.encode()).ok);
+        // REQ-r23 B3 (issue #171): that INIT is a seal, and from its first seal on a load works only on the blob it
+        // sealed last, so this wallet's state is refused as STATE_ROLLBACK before the approval is asked for. Part A
+        // is what the status shows underneath: the load is not armed for this wallet (with B3 taken out, the two
+        // calls answer NOT_ARMED — `fuzz/injected-defects.sh` has that case)
+        assert_eq!(
+            call(op::JUDGE, &pay).reasons,
+            vec!["STATE_ROLLBACK"],
+            "round {round}: a load that sealed another wallet's blob worked on this one"
+        );
+        assert_eq!(call(op::SIGN, &pay).reasons, vec!["STATE_ROLLBACK"], "round {round}: SIGN");
+        assert!(!status_of(&state).boot_armed, "round {round}: the INIT of another wallet armed this one");
+    }
+
+    // vector 2: the other wallet installed, a restart, and an Arm signed by ITS owner: it arms that wallet only
+    call(op::TEST_RESET_SESSION, &[]);
+    let ir = proto::InitResponse::decode(&call(op::INIT, &other.encode()).payload).unwrap();
+    let (other_state, other_id) = install_first(&a, ir);
+    call(op::TEST_RESET_SESSION, &[]);
+    let r = bare_apply(&other_state, &arm_for(&a, other_id, &other_state));
+    assert!(r.ok, "{:?}", r.reasons);
+    let other_state = proto::SealedResponse::decode(&r.payload).unwrap().sealed;
+    assert!(status_of(&other_state).boot_armed, "the other wallet is armed by its own owner");
+    assert_eq!(call(op::JUDGE, &pay).reasons, vec!["STATE_ROLLBACK"], "B3: the load sealed the other wallet's state");
+    assert!(!status_of(&state).boot_armed, "the Arm of another wallet's owner armed this one");
+    // B3: this load takes no other blob any more, this wallet's own owner included
+    assert_eq!(bare_apply(&state, &arm_for(&owner, enclave_id, &state)).reasons, vec!["STATE_ROLLBACK"]);
+
+    // vector 4: after a restart this wallet's own owner arms it, and that does not arm the other one
+    call(op::TEST_RESET_SESSION, &[]);
+    let r = bare_apply(&state, &arm_for(&owner, enclave_id, &state));
+    assert!(r.ok, "{:?}", r.reasons);
+    let state = proto::SealedResponse::decode(&r.payload).unwrap().sealed;
+    assert!(status_of(&state).boot_armed, "armed by its owner");
+    assert!(!status_of(&other_state).boot_armed, "one approval names one wallet");
+}
+
+/// REQ-r23 B, issue #163 (found by the co-author, 2026-12-30). `FREEZE` checked no mark and still raised the count of
+/// the blob it froze, so an older blob was frozen until its count had caught up with this load's mark, and an
+/// `unfreeze` then put it back to work. It now checks both marks like every other operation.
+#[test]
+fn finding_issue_163_freeze_refuses_a_blob_below_the_mark() {
+    let _guard = SESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (owner, recovery) = (p256_key(0xa1), p256_key(0xb2));
+    call(op::TEST_RESET_SESSION, &[]);
+    let (first, enclave_id) = no_tpm_wallet(&owner, &recovery, [0x34u8; 32], [0x56; 32]);
+    let unfreeze = |nonce: u64| {
+        let mut m = Message::Unfreeze { enclave_id, nonce, sig: [0; 64] };
+        owner.sign(&mut m);
+        m
+    };
+    let sealed = |r: Response| {
+        assert!(r.ok, "{:?}", r.reasons);
+        proto::SealedResponse::decode(&r.payload).unwrap().sealed
+    };
+    // the current blob freezes, and the owner lifts it: two newer states, `first` and `frozen` are now older
+    let frozen = sealed(call(op::FREEZE, &first));
+    let lifted = sealed(bare_apply(&frozen, &unfreeze(1)));
+    // an older blob is not frozen any more, however often it is tried: its count never catches up
+    for _ in 0..4 {
+        assert_eq!(call(op::FREEZE, &first).reasons, vec!["STATE_ROLLBACK"], "the state from before the freeze");
+        assert_eq!(
+            call(op::FREEZE, &frozen).reasons,
+            vec!["STATE_ROLLBACK"],
+            "the frozen state from before the unfreeze"
+        );
+    }
+    // so the old unfreeze has nothing to come back on
+    assert_eq!(bare_apply(&frozen, &unfreeze(1)).reasons, vec!["STATE_ROLLBACK"]);
+    // the emergency stop itself is unchanged: the current blob freezes, twice in a row as well, and the owner lifts it
+    let stop = sealed(call(op::FREEZE, &lifted));
+    let stop = sealed(call(op::FREEZE, &stop));
+    assert!(status_of(&stop).frozen);
+    let back = sealed(bare_apply(&stop, &unfreeze(2)));
+    assert!(!status_of(&back).frozen);
+}
+
+/// REQ-r23 B, B2 and B3 (issues #163, #171). The operation mark and the owner-message mark stay beside B3 as a second
+/// line (the auditor's answer B3-2). After a load's first seal B3 refuses, with the same code, every blob of that
+/// wallet the marks would refuse, so those answers do not show whether the marks still rise; this reads them. (The
+/// operation mark alone still refuses the `INSTALL` of a second wallet after an `INIT` in a running load.)
+#[test]
+fn finding_issue_163_the_marks_rise_at_every_seal() {
+    let _guard = SESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (owner, recovery) = (p256_key(0xa5), p256_key(0xb6));
+    call(op::TEST_RESET_SESSION, &[]);
+    assert_eq!(rcore::test_support::marks(), (0, 0), "a fresh load");
+    let (state, enclave_id) = no_tpm_wallet(&owner, &recovery, [0x37u8; 32], [0x59; 32]);
+    let of = |blob: &[u8]| {
+        let s = rcore::test_support::unseal_state(blob).expect("a state");
+        (s.ops, s.nonce)
+    };
+    assert_eq!(rcore::test_support::marks(), of(&state), "after INSTALL");
+    let frozen = proto::SealedResponse::decode(&call(op::FREEZE, &state).payload).unwrap().sealed;
+    assert_eq!(of(&frozen), (of(&state).0.checked_add(1).unwrap(), 0));
+    assert_eq!(rcore::test_support::marks(), of(&frozen), "after FREEZE");
+    let mut m = Message::Unfreeze { enclave_id, nonce: 1, sig: [0; 64] };
+    owner.sign(&mut m);
+    let lifted = proto::SealedResponse::decode(&bare_apply(&frozen, &m).payload).unwrap().sealed;
+    assert_eq!(of(&lifted).1, 1);
+    assert_eq!(rcore::test_support::marks(), of(&lifted), "after an owner message");
+}
+
+/// REQ-r23 A, vector 5 (issue #166): a wallet created without a TPM and bound by a later `Anchor`. Its state from
+/// before the `Anchor`, and a new `INSTALL` of its first blob, are states without a TPM. After a restart the `INIT`
+/// of another wallet must not arm them. The threat model's row on the keys-only install (C-R13-1) rests on that.
+#[test]
+fn finding_issue_166_the_lineage_before_an_anchor_is_not_armed_by_another_wallet() {
+    let _guard = SESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let secp = Secp256k1::new();
+    let (owner, recovery, entropy) = (p256_key(0xa3), p256_key(0xb4), [0x35u8; 32]);
+    call(op::TEST_RESET_SESSION, &[]);
+    let init = proto::InitRequest { network: 3, owner_pk: owner.pk, recovery_pk: recovery.pk, genesis: None };
+    let treq = proto::TestInitRequest { init, seed: entropy, identity_sk: [0x57; 32], state: vec![] };
+    let ir = proto::InitResponse::decode(&call(op::TEST_INIT, &treq.encode()).payload).unwrap();
+    let first_blob = ir.sealed.clone();
+    let (before, enclave_id) = install_first(&owner, ir);
+    // the owner binds the wallet to the TPM
+    let tpm = SoftTpm::new(0xe7, 0x5D, 500);
+    let st = status_of(&before);
+    let mut anchor = Message::Anchor {
+        enclave_id,
+        nonce: 1,
+        boot_challenge: st.boot_challenge,
+        ak_pk: tpm.ak.pk,
+        nv_name: tpm.name,
+        counter: tpm.counter,
+        chain: None,
+        seq_seen: 0,
+        ops_seen: 0,
+        expected_policy: st.policy_digest,
+        sig: [0; 64],
+    };
+    owner.sign(&mut anchor);
+    let r = anchor_call(&tpm, &before, &anchor);
+    assert!(r.ok, "{:?}", r.reasons);
+    assert!(status_of(&proto::SealedResponse::decode(&r.payload).unwrap().sealed).tpm_bound);
+
+    // a restart, and the host creates another wallet
+    call(op::TEST_RESET_SESSION, &[]);
+    let (a, b) = (p256_key(0xe2), p256_key(0xf2));
+    let other = proto::InitRequest { network: 3, owner_pk: a.pk, recovery_pk: b.pk, genesis: None };
+    assert!(call(op::INIT, &other.encode()).ok);
+    let w = wallet(&entropy, bitcoin::Network::Regtest, 1);
+    let data = payout_psbt(&secp, &w, 1, 5, 2_000_000, 900_000, 2_000).serialize();
+    // the state from before the Anchor
+    let pay = proto::SealedWith { sealed: before.clone(), data: data.clone(), extra: None }.encode();
+    assert_eq!(call(op::JUDGE, &pay).reasons, vec!["STATE_ROLLBACK"], "B3: the load sealed another wallet's blob");
+    assert!(!status_of(&before).boot_armed, "the state from before the Anchor");
+    // the first blob: its status says unarmed, and what a new INSTALL makes of it is unarmed too
+    assert!(!status_of(&first_blob).boot_armed, "the keys-only blob");
+    let mut again = proto::InitResponse::decode(&call(op::TEST_INIT, &treq.encode()).payload).unwrap();
+    again.sealed = first_blob;
+    let (install, _) = install_request(&owner, again);
+    call(op::TEST_RESET_SESSION, &[]); // the TEST_INIT above armed its own load: start over, then the foreign INIT
+    assert!(call(op::INIT, &other.encode()).ok);
+    // B3: a new INSTALL of the first blob in this load is refused outright (the load sealed the other wallet's blob)
+    assert_eq!(call(op::INSTALL, &install).reasons, vec!["STATE_ROLLBACK"], "the first blob in another wallet's load");
+    // and in a load of its own it starts a lineage that is unarmed (C-R13-1)
+    call(op::TEST_RESET_SESSION, &[]);
+    let r = call(op::INSTALL, &install);
+    assert!(r.ok, "{:?}", r.reasons);
+    let reinstalled = proto::SealedResponse::decode(&r.payload).unwrap().sealed;
+    assert!(!status_of(&reinstalled).boot_armed, "a new INSTALL of the first blob");
+    let pay = proto::SealedWith { sealed: reinstalled, data, extra: None }.encode();
+    assert_eq!(call(op::JUDGE, &pay).reasons, vec!["NOT_ARMED"], "the re-installed lineage");
+}

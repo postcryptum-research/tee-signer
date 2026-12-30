@@ -211,6 +211,11 @@ impl Window {
         }
     }
 
+    /// The first height of the head bucket.
+    fn head_height(&self) -> u32 {
+        self.origin.saturating_add(self.head.saturating_mul(self.bucket))
+    }
+
     /// The first height of the oldest counted bucket (status only).
     pub fn start_height(&self) -> u32 {
         let n = u32::try_from(self.ring_len().saturating_sub(1)).unwrap_or(0);
@@ -645,6 +650,9 @@ impl State {
                 self.mandate = p.mandate;
                 self.mandate_sig = p.sig;
                 self.pending = None;
+                // REQ-r23 C: at the height of the change, not at `best` — an activation is kept only when an
+                // operation is, and the usage must count from where the mandate took force
+                self.rebucket(p.activation_height);
             }
         }
         if let Some(p) = &self.pending_owner {
@@ -655,9 +663,31 @@ impl State {
         }
     }
 
-    /// Bring the window to `best` (REQ-r15): a mandate whose window length gives another bucket geometry collapses the
-    /// rings into one bucket at `best` (every past charge counts for a full new window — conservative); then the head
-    /// advances to `best`'s bucket, zeroing the slots that left the window. Never moves back.
+    /// REQ-r23 C (issue #164): a mandate was just put in force at height `at`. If its window length gives another
+    /// bucket geometry, the usage moves ONCE, here, and is sealed with the change: first the window advances under its
+    /// old geometry to `at` (what had left the old window stays gone — it depends on heights only, not on what
+    /// happened to be sealed), then what is left goes into one bucket at `at` and counts for one full new window.
+    /// Before this the move happened in `roll_window`, on the copy `judge` works on; a refusal threw the copy away
+    /// and the next request moved the usage again at a later height, so it never aged.
+    fn rebucket(&mut self, at: u32) {
+        let len = self.mandate.limits.window_blocks;
+        if len == 0 {
+            return;
+        }
+        let (bucket, ring) = window_geometry(len);
+        if self.window.bucket != bucket || self.window.ring_len() != ring {
+            // never date the usage before the window's own head (an activation that was held back while the head
+            // moved on): later is the stricter side
+            let at = at.max(self.window.head_height());
+            self.window.advance_to(at);
+            self.window = self.window.collapsed(at, len);
+        }
+    }
+
+    /// Bring the window to `best` (REQ-r15): the head advances to `best`'s bucket, zeroing the slots that left the
+    /// window. Never moves back. A window whose geometry is not the mandate's is collapsed at `best` first; since
+    /// REQ-r23 C `rebucket` does that where the mandate changes, so this branch is met only by a state sealed before
+    /// that fix, and stays as the conservative fallback.
     pub fn roll_window(&mut self) {
         let Some(best) = self.chain.best.map(|c| c.height) else { return };
         let len = self.mandate.limits.window_blocks;
@@ -747,6 +777,7 @@ impl State {
                     mandate::Change::Tightening => {
                         s.mandate = new;
                         s.mandate_sig = *msg.sig();
+                        s.rebucket(best); // REQ-r23 C: the move is part of the change and sealed with it
                     }
                     mandate::Change::Loosening => {
                         let activation_height = best

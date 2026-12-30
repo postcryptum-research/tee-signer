@@ -144,8 +144,7 @@ relies on, the first two are developer and audit tooling:
   the last link (the status itself is signed by the identity key; the owner's tool refuses one that is not). The
   nonce is consumed; a successful `Arm` ratchets the session mark to the armed blob's sequence, so
   an armed process can never be handed a blob older than the one it was armed on. Nobody has to be
-  awake: a rollback at night yields an enclave that is up and silent. (Not yet without a TPM: the arm is bound to the
-  operation count and the TPM, not to the wallet, so an `INIT` of any other wallet arms the load too, #166.)
+  awake: a rollback at night yields an enclave that is up and silent. (Without a TPM this holds from the build with REQ-r23 on. Before it the arm is bound to the operation count and the TPM, not to the wallet, so an `INIT` of any other wallet arms the load too, #166, and an approved load takes states that another load sealed, #171. `v0.1.0` and the build of 2026-12-27 do not have the fix.)
   Owner messages other than
   `Arm` are accepted while unarmed (a cancel or a tightening must not need an extra signature in
   an emergency; a loosening still waits its timelock, a freeze persists into the armed state).
@@ -191,7 +190,8 @@ relies on, the first two are developer and audit tooling:
    (the fee-rate check uses a **lower-bound** vsize: own P2WPKH exact, foreign inputs at P2TR
    key-path size, shortest DER — a smaller vsize means a higher computed rate, so the estimate can
    only refuse more, never less), sighash, version, script types, payjoin rule. All arithmetic is
-   checked `u64`; overflow refuses. Own inputs and own outputs both raise the sealed index bounds.
+   checked `u64`; overflow refuses. Own outputs raise the sealed index bounds to the index they use; own inputs raise them too, by at most
+   `ownIndexGap` above the bound the state held when the payment came in (REQ-r23 D2).
 5. **Commit.** Update window usage, bump `own_index_bound` if change used a new index, `seq += 1`,
    seal, return the blob to the host (ocall-free: the blob comes back as an `[out]` buffer and the
    host writes it; the enclave keeps the new state in memory as the only state).

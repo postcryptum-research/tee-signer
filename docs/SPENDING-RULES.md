@@ -4,7 +4,7 @@
 
 This page says when the enclave, the protected program that holds the wallet's key, signs a payment, and who may change that. It puts in one place what is spread over several documents. It is for auditors and for anyone who changes these rules in the code.
 
-Sections 2 to 7 were first written from the documents alone, without opening the code, and then held against the code at `e7f14c2faaf8f7e37cd66405b12b9d9a36bc455b`. They now state what the code does. A mark such as [Q3] points to a question the documents had left open, [D1] to a place where the code does something else than intended. Both are in section 9. If this page and the code differ, the code decides and the page has to be corrected.
+Sections 2 to 7 were first written from the documents alone, without opening the code, and then held against the code at `e7f14c2faaf8f7e37cd66405b12b9d9a36bc455b`. They now state what the code does. The places changed by REQ-r22 and REQ-r23 (the findings of 2026-12-30, [D1] to [D4], [D6], [D7]) state the code of that round, which is in no build yet. A mark such as [Q3] points to a question the documents had left open, [D1] to a place where the code does something else than intended. Both are in section 9. If this page and the code differ, the code decides and the page has to be corrected.
 
 Not covered: key formats, attestation, sealing, the checks on block headers, the parsing of a PSBT (the unsigned transaction), the BTCPay plugin, the owner's monitor.
 
@@ -25,8 +25,8 @@ The host stores the state, sealed so that only the enclave can read or change it
 | `nonce` | number of the last accepted message | each accepted message, +1 |
 | `frozen` | the freeze that needs no signature | `FREEZE`, `Unfreeze` |
 | chain view | the best header, the last `maxReorg` + 12 headers, and a freeze flag of its own | headers, a re-pin (section 5) |
-| window | the sums of net outflow, fees and each class, per bucket (section 4) | accepted JUDGE, row 11 of 3.1 |
-| `own_index_bound` | the highest index of an own address seen, plus 1, for each branch (0 receive, 1 change) | accepted JUDGE |
+| window | the sums of net outflow, fees and each class, per bucket (section 4) | accepted JUDGE, row 11 of 3.1, a mandate with another window length |
+| `own_index_bound` | the highest index of an own address seen, plus 1, for each branch (0 receive, 1 change). One payment raises it by at most `ownIndexGap` [D3] | accepted JUDGE |
 | `seq` | number of accepted payments | each one +1, `Rearm` |
 | `ops` | number of sealed operations, header feeds not counted | each one +1 |
 | `armed`, here the *witness flag* | false after a suspected rollback | JUDGE, `Rearm` |
@@ -34,7 +34,12 @@ The host stores the state, sealed so that only the enclave can read or change it
 | TPM binding | the identity of a TPM (a security chip) and the values it has to show: a counter and, on a wallet born with one, a chain index, a hash that every seal extends by a new random number | every seal, `Anchor` |
 | `vouchers_used`, `voucher_floor` | the numbers of paid vouchers, and the lowest last height still accepted | accepted JUDGE |
 
-Three things are in the memory of a load only and are lost at a restart: for which state the load is *armed*, its *marks*, which are the highest `ops` it has sealed and the highest `seq` of its payments and messages, and whether it has seen a TPM-bound state.
+Four things are in the memory of a load only and are lost at a restart:
+
+- for which state the load is *armed*
+- its *marks*: the highest `ops` and `nonce` it has sealed, and the highest `seq` of its payments and messages
+- which state it sealed last, and after a header update also the one that update was made on
+- whether it has seen a TPM-bound state.
 
 ## 3. When a payment is signed
 
@@ -48,8 +53,8 @@ JUDGE takes rows 1 to 4 of 3.1, lets a waiting change take effect if its height 
 |---|---|---|
 | 1 | the state opens and its mandate is valid | `STATE_UNSEALABLE`, `STATE_INVALID` |
 | 2 | TPM-bound state: a fresh proof signed by the TPM shows the expected values. Other state: this load has seen no TPM-bound one | `TPM_REQUIRED`, `TPM_PARSE`, `TPM_NONCE`, `TPM_INDEX`, `TPM_SIG`, `STATE_STALE` |
-| 3 | `seq` and `ops` are not below this load's marks | `SEQ_BEHIND_SESSION`, `STATE_ROLLBACK` |
-| 4 | this load was armed on a state with the same TPM binding, or like this one with none, and an `ops` not above this one's [D6] | `NOT_ARMED` |
+| 3 | `seq`, `ops` and the number of the owner's last message are not below this load's marks [D4]; and once this load has sealed anything, the state is the one it sealed last, or the one its last header update was made on [D7] | `SEQ_BEHIND_SESSION`, `STATE_ROLLBACK` |
+| 4 | this load was armed for this wallet: on a state with the same enclave id and the same TPM binding, or like this one with none, and an `ops` not above this one's [D6] | `NOT_ARMED` |
 | 5 | `frozen` is not set | `FROZEN` |
 | 6 | the witness flag is true | `FRESHNESS_SEQ_BEHIND` |
 | 7 | the chain view is not frozen | `CHAIN_REORG` |
@@ -128,18 +133,18 @@ The number is recorded when JUDGE accepts the payment, whatever the amount [Q12]
 
 W is `window.blocks`, b is W / 12 and N is W / b, both rounded up.
 
-- **Buckets.** Blocks are counted in buckets of b, from the checkpoint at install or from the best height at the last change of length. The newest bucket, the *head*, and the N before it are kept.
+- **Buckets.** Blocks are counted in buckets of b, from the checkpoint at install or from the height at which the last new length took force. The newest bucket, the *head*, and the N before it are kept.
 - **Start.** A payment is charged to the head when JUDGE accepts it, even if it is never signed, sent or mined [Q1].
 - **End.** It counts until the head is N + 1 buckets further. Its budget is back N·b + 1 to (N + 1)·b blocks later, for W = 144 that is 145 to 156.
 - **Rolling.** The head follows the best height, but never back. A bucket it passes starts at 0. The result is kept only when a payment is accepted, or refused by row 11 of 3.1.
-- **New length.** If b or N changes, everything still kept moves into one new bucket at the best height and counts for a full new window. This includes payments that had already left the old window, if none was accepted since. A refused payment does not keep the result, so a full window never empties [D2].
+- **New length.** If b or N changes, the window first moves on under its old length to the height where the new mandate takes force. What is still counted then goes into one new bucket at that height and counts for a full new window. Payments that had already left the old window stay gone. This happens once, where the mandate changes, and is kept with it [D2].
 - **Any other new mandate.** All sums stay until they run out, those of a removed label too [Q15]. The new limits apply to them.
 - **Reorganisation.** A lower best height gives nothing back. New payments go into the head [Q20].
 - **No blocks.** Nothing comes back. Headers that were held back and are fed later bring a budget for every window they begin, possibly within minutes.
 
 ## 5. Who may change what
 
-A message from the owner names the enclave and carries the number `nonce` + 1, else `POLICY_SIG` or `POLICY_NONCE`. A refused message changes nothing in the state. A waiting change whose height has come takes effect before the signature is checked, a mandate only while the chain view is not frozen. Messages and headers need rows 1 to 3 of 3.1, but not an armed load. `FREEZE` needs rows 1 and 2. `Anchor` needs, in place of row 2, a live TPM proof that need not show the values the state expects.
+A message from the owner names the enclave and carries the number `nonce` + 1, else `POLICY_SIG` or `POLICY_NONCE`. A refused message changes nothing in the state. A waiting change whose height has come takes effect before the signature is checked, a mandate only while the chain view is not frozen. Messages, headers and `FREEZE` need rows 1 to 3 of 3.1, but not an armed load. `Anchor` needs, in place of row 2, a live TPM proof that need not show the values the state expects.
 
 A mandate has to stay inside these bounds, else it is `POLICY_INVALID` [Q17]:
 
@@ -151,13 +156,13 @@ A mandate for another network is `POLICY_NETWORK`, for another wallet `POLICY_WA
 
 | Message or event | By | In force | What else |
 |---|---|---|---|
-| `INIT`, a new wallet | anybody who can call the enclave, no signature | at once | the wallet gets the two keys named in the call, and is born with a TPM if the call names one and brings a live proof. Arms the load [D6] |
-| `INSTALL`, the first mandate | owner key, number 0 | at once | refused over a mandate (`POLICY_PENDING`) and in a load that has sealed a later state (`STATE_ROLLBACK`). On a wallet born with a TPM it needs a proof with the values of its birth. Any other wallet is refused in a load that has seen a TPM-bound state (`INSTALL_AFTER_ANCHOR`) |
+| `INIT`, a new wallet | anybody who can call the enclave, no signature | at once | the wallet gets the two keys named in the call, and is born with a TPM if the call names one and brings a live proof. Arms the load for the wallet it creates and for no other [D6]. It is a seal, so a wallet this load worked on before is refused from then on, until a restart [D7] |
+| `INSTALL`, the first mandate | owner key, number 0 | at once | refused over a mandate (`POLICY_PENDING`) and in a load that has sealed any state, or another wallet's `INIT` since (`STATE_ROLLBACK`). On a wallet born with a TPM it needs a proof with the values of its birth. Any other wallet is refused in a load that has seen a TPM-bound state (`INSTALL_AFTER_ANCHOR`) |
 | `PolicyUpdate`, tighter | owner key | at once | a payment judged before is no longer signed. The sums stay |
 | `PolicyUpdate`, looser | owner key | when the best height is at least H + `timelockBlocks`, both as they were at acceptance (H is the best height) | until then the old mandate rules and any further `PolicyUpdate` is refused (`POLICY_PENDING`), a tighter one and a re-pin too. Takes no effect while the chain view is frozen |
 | `PolicyUpdate` on a frozen chain view, a *re-pin* | owner key | at once | changes the checkpoint (else `CHAIN_REORG`), to any height below `notAfterHeight` [Q6], and nothing else (else `POLICY_INVALID`). The chain view starts again there, not frozen [Q5] |
 | `Cancel` | owner key or recovery key | at once | drops both waiting changes [Q14], but not one that has just taken effect [Q2] |
-| `FREEZE` | anybody who can call the enclave, no signature. The server program asks for its access token | at once | drops nothing, a waiting change still takes effect [Q13] [D4] |
+| `FREEZE` | anybody who can call the enclave, no signature. The server program asks for its access token | at once | drops nothing, a waiting change still takes effect [Q13]. Has to pass row 3 of section 3.1 like every other operation [D4] |
 | `Unfreeze` | owner key | at once | does not lift the freeze of the chain view |
 | `RotateOwner`, a new owner key | owner key | as a looser mandate, but also while the chain view is frozen | refused while another one waits (`POLICY_PENDING`) [Q14] |
 | `Recover`, a new owner key | recovery key | at once | drops both waiting changes [Q2]. Vouchers of the old owner key no longer pass. Mandate, sums and freeze stay |
@@ -166,7 +171,7 @@ A mandate for another network is `POLICY_NETWORK`, for another wallet `POLICY_WA
 | `Anchor` | owner key | at once, for this load | as `Arm`, and binds the state to the values the TPM shows now, even if the state is an older one. It has to be the TPM the state is bound to (`ANCHOR_TPM_MISMATCH`), with a counter not below what the owner saw (`ANCHOR_COUNTER_BEHIND`) |
 | voucher | owner key, or the voucher key if there is one | with its payment | its number is recorded [Q12] |
 | block headers | the host, no signature | if all are valid and their chain has more work | the best height moves. A chain that forks off more than `maxReorg` blocks back freezes the chain view instead, which then takes no more headers (`CHAIN_REORG`) [D5]. No waiting change takes effect |
-| restart | the host | at once | arming and marks are lost, the sealed state stays. On a TPM-bound wallet a proof with the expected values arms the new load |
+| restart | the host | at once | the memory of the load is lost (section 2), the sealed state stays. On a TPM-bound wallet a proof with the expected values arms the new load |
 
 ## 6. What counts as tighter or looser
 
@@ -177,7 +182,7 @@ An update is tighter only if every field is provably tighter or equal. Otherwise
 | `limits.maxPerTx`, `window.maxOutflow`, `maxFeeAbs`, `maxFeeRate`, `maxInputs`, `maxOutputs`, `ownIndexGap`, `maxReorg`, `maxTipLag`, `notAfterHeight`, `unlisted.*`, `return.*`, `voucher.maxPerWindow` | not higher |
 | `maxFeePerWindow` | not higher, or set for the first time |
 | `window.blocks`, `timelockBlocks` | not lower |
-| trusted entries | the same labels, each with the identical address, or descriptor and `gap`, and no limit higher. A changed order of the list is not noticed [D1] |
+| trusted entries | the same entries at the same positions: each with the same label and the identical address, or descriptor and `gap`, and no limit higher. Any change of the order is looser [D1] |
 | `payjoin`, `opReturn`, `rbf` | unchanged or moved toward `none`, `none`, `false` |
 | `freshness.required` | unchanged or newly `true` |
 | `witnessPubKey` | unchanged, or set for the first time [Q16] |
@@ -193,10 +198,10 @@ While the chain view is not frozen, a changed checkpoint has to be a header the 
 
 - an older state the owner approves brings one budget for every window begun since ([#138](https://github.com/postcryptum-research/tee-signer/issues/138))
 - an earlier approved copy keeps budgets of its own ([#141](https://github.com/postcryptum-research/tee-signer/issues/141))
-- without a TPM both cost more today, up to the whole balance, because an approved load also takes states that another start has sealed [D7]
+- without a TPM, on the builds so far, both cost more, up to the whole balance, because an approved load also takes states that another start has sealed [D7]
 - on a wallet bound to the TPM's counter alone, root can start several copies from one state, each with budgets of its own, and needs no approval ([#63](https://github.com/postcryptum-research/tee-signer/issues/63))
 - a thief with the owner key and root on the server is bounded only by the balance ([#122](https://github.com/postcryptum-research/tee-signer/issues/122))
-- without a TPM, root needs no approval at all today [D6], and an older mandate can come back without a restart [D4].
+- without a TPM, on the builds so far, root needs no approval at all [D6], and an older mandate can come back without a restart [D4].
 
 The properties:
 
@@ -208,9 +213,9 @@ The properties:
 - **P6.** A return pays only the one script that funded the paying transaction, at most the value of the coin. A second one would spend the same coin, so it does not need (A).
 - **P7.** No signature exists before the host was given the charged state.
 - **P8 (A).** A looser mandate, or a new owner key by `RotateOwner`, is not in force before the best height has risen by the `timelockBlocks` installed at its acceptance. These are blocks the enclave has seen, not time. At most one of each waits. The exception is a re-pin: it is in force at once, and it can end the wait of a new owner key by moving the best height [Q5].
-- **P9.** What JUDGE accepts after a tighter update, it would have accepted in the same state without it. There are two exceptions. Today an update can also change the order of the trusted list [D1]. And a longer window has new buckets, in which the budget of a later payment can be back up to one bucket earlier than in the old ones. The limit within any W heights holds all the same.
+- **P9.** What JUDGE accepts after a tighter update, it would have accepted in the same state without it. There is one exception. A longer window has new buckets, in which the budget of a later payment can be back up to one bucket earlier than in the old ones. The limit within any W heights holds all the same. On the builds so far a tighter update can also change the order of the trusted list [D1].
 - **P10 (A).** Without new headers or a re-pin no budget comes back and no waiting change takes effect.
-- **P11.** After a restart nothing is judged or signed before an `Arm`, an `Anchor` or a TPM proof with the expected values, except in a build compiled with `AUTO_ARM`. Today this holds only for a state that is bound to a TPM [D6].
+- **P11.** After a restart nothing is judged or signed before an `Arm`, an `Anchor` or a TPM proof with the expected values, except in a build compiled with `AUTO_ARM`. On the builds so far this holds only for a state that is bound to a TPM [D6].
 - **P12 (A).** An owner's message is accepted at most once, by one enclave.
 - **P13 (A).** Nothing is signed, even if judged before, while `frozen` is set, the witness flag is false, the chain view is frozen or the mandate has expired.
 - **P14.** Foreign inputs are never signed, and only an output the enclave derived itself counts as change.
@@ -225,8 +230,6 @@ The properties:
 - On every wallet `Arm` and `Anchor` will name the height the owner sees, and nothing will be signed below it (`CHAIN_BEHIND_OWNER`).
 - The server program will hold back a looser mandate or a new owner key while its newest block is older than 90 minutes or the enclave is behind it.
 
-**REQ-r22** ([#161](https://github.com/postcryptum-research/tee-signer/pull/161)), not built yet, is to make a changed order of the trusted list count as looser [D1].
-
 ## 9. Held against the code
 
 ### 9.1 What the documents left open
@@ -237,8 +240,8 @@ Read at `e7f14c2faaf8f7e37cd66405b12b9d9a36bc455b`. The last column names the fu
 |---|---|---|---|
 | Q1 | Do the window limits bound what is judged or what is signed? | What is judged. SIGN checks no limit and no voucher again. One judged payment can be signed later, also after its charge has left the window, after its voucher's `not_after` or after a `Recover` | `sign_op` |
 | Q2 | Does a late `Cancel` or `Recover` still stop a change? | No. A change whose height has come takes effect before the message is read. Only a mandate that a frozen chain view holds back can still be dropped | `State::apply_message` |
-| Q3 | Which address indices are ours? | For an output those below `own_index_bound` + `ownIndexGap`. For an input all, and it raises the bound [D3] | `classify_inner`, `judge_checks` |
-| Q4 | What does a new window length do to past payments? | Section 4 and [D2] | `State::roll_window` |
+| Q3 | Which address indices are ours? | For an output those below `own_index_bound` + `ownIndexGap`. For an input all, and it raises the bound by at most `ownIndexGap` above the bound the state held before the payment [D3] | `classify_inner`, `judge_checks` |
+| Q4 | What does a new window length do to past payments? | Section 4 and [D2] | `State::rebucket`, `State::roll_window` |
 | Q5 | What does a re-pin do to the window and to a waiting owner key? | Both see the best height jump. A re-pin far ahead empties the window, and the waiting owner key takes effect at once. It needs a frozen chain view and the owner key. A waiting mandate blocks it until a `Cancel` | `State::apply_message` |
 | Q6 | May a checkpoint go back? | On a frozen chain view to any height, and forward to any height below `notAfterHeight`. Otherwise only to a header the enclave still keeps, as a looser update | `State::apply_message`, `compare` |
 | Q7 | When is a payment refused with `CHAIN_STALE`? | Only without any best header, which an installed state always has. A header feed that stands still has no refusal of its own | `liveness_gate` |
@@ -258,12 +261,12 @@ Read at `e7f14c2faaf8f7e37cd66405b12b9d9a36bc455b`. The last column names the fu
 
 ### 9.2 Where the code does something else than intended
 
-The most serious ones are D6 and D7.
+The most serious ones were D6 and D7. D1 is fixed in the source by REQ-r22 ([request](audit/REQ-r22-trusted-order-design-2026-12-30.md), [answer](audit/RESP-r22-trusted-order-design-2026-12-30.md)), D2, D3, D4, D6 and D7 by REQ-r23 ([request](audit/REQ-r23-findings-2026-12-30-design.md), [answers](audit/RESP-r23-findings-2026-12-30-design.md)). The fixes are in no build yet: `v0.1.0` and the build of 2026-12-27 behave as each entry says under "before the fix".
 
-- **D1. The order of the trusted list ([#159](https://github.com/postcryptum-research/tee-signer/issues/159)).** Two entries can cover the same address, and the first one decides its limits. An update that only swaps them counts as tighter and applies at once, and it can raise the limit of that address.
-- **D2. A new window length ([#164](https://github.com/postcryptum-research/tee-signer/issues/164)).** The past payments should count for one full window from the update. They start to count anew at every payment that is refused, so if they leave no room, every payout is refused from then on.
-- **D3. Address indices ([#165](https://github.com/postcryptum-research/tee-signer/issues/165)).** An own input is accepted at any index and lifts the limit for own outputs with it. The monitor searches only a limited range, so it can miss coins beyond it.
-- **D4. `FREEZE` on an older state ([#163](https://github.com/postcryptum-research/tee-signer/issues/163)).** It raises that state's `ops`, and `ops` is what a load compares. On a wallet without a TPM an older state can catch up in this way as long as no payment was accepted since, and after an `Unfreeze` its old mandate is in force again.
+- **D1. The order of the trusted list ([#159](https://github.com/postcryptum-research/tee-signer/issues/159)).** Two entries can cover the same address, and the first one decides its limits. Before the fix an update that only swaps them counts as tighter and applies at once, and it can raise the limit of that address. **Fixed in the source (REQ-r22):** a tighter update keeps the same entries at the same positions, so any change of order waits the timelock. `v0.1.0` and the build of 2026-12-27 do not have the fix.
+- **D2. A new window length ([#164](https://github.com/postcryptum-research/tee-signer/issues/164)).** The past payments should count for one full window from the update. Before the fix they started to count anew at every payment that was refused, so if they left no room, every payout was refused from then on. **Fixed in the source (REQ-r23 C):** the move is made once, where the mandate changes (section 4).
+- **D3. Address indices ([#165](https://github.com/postcryptum-research/tee-signer/issues/165)).** An own input is accepted at any index. Before the fix it lifted the limit for own outputs to its own index. **Fixed in the source (REQ-r23 D2):** it lifts the limit by at most `ownIndexGap` above the bound the state held, as an own output can. The price: a store that takes more than `ownIndexGap` new receive addresses per payout falls behind for a while. Still open on the host side: the monitor searches only a limited range, so it can miss coins beyond it.
+- **D4. `FREEZE` on an older state ([#163](https://github.com/postcryptum-research/tee-signer/issues/163)).** It raises that state's `ops`, and `ops` is what a load compares. Before the fix, on a wallet without a TPM, an older state could catch up in this way as long as no payment was accepted since, and after an `Unfreeze` its old mandate was in force again. **Fixed in the source (REQ-r23 B, B2 and B3):** `FREEZE` passes the marks like every other operation, a third mark holds the number of the owner's last message, and a load takes only the state it sealed last [D7]. What the owner's tool still has to catch: an `unfreeze` the owner signs anew for an older state shown after a restart (`owner-cli unfreeze` compares it with the wallet record).
 - **D5. A very deep fork ([#158](https://github.com/postcryptum-research/tee-signer/issues/158#issuecomment-8215189315)).** The chain view freezes only if the enclave still keeps the block where the other chain forks off, so up to `maxReorg` + 11 blocks back. A deeper fork is refused as `HEADER_INVALID`. The best height then stands still and a re-pin is refused, because the chain view is not frozen.
-- **D6. An approval is not tied to a wallet ([#166](https://github.com/postcryptum-research/tee-signer/issues/166)).** On a wallet without a TPM a restarted load should wait for the owner's `Arm`. But an `INIT` with any two keys, or an `Arm` for another wallet without a TPM, arms the load for every state without a TPM. So root can restart the signer and have it sign on an older state, again and again, without the owner.
-- **D7. States of another start ([#171](https://github.com/postcryptum-research/tee-signer/issues/171)).** On a wallet without a TPM a load compares only the counts of a state with its own. It does not ask which start has sealed it. Root can have states with an almost unused budget sealed before the restart or in a second copy, and give them to the approved load one after the other. So one approval can cost the whole balance.
+- **D6. An approval was not tied to a wallet ([#166](https://github.com/postcryptum-research/tee-signer/issues/166)).** On a wallet without a TPM a restarted load should wait for the owner's `Arm`. Before the fix an `INIT` with any two keys, or an `Arm` for another wallet without a TPM, armed the load for every state without a TPM. So root could restart the signer and have it sign on an older state, again and again, without the owner. **Fixed in the source (REQ-r23 A):** the approval names the wallet (row 4 of section 3.1).
+- **D7. States of another start ([#171](https://github.com/postcryptum-research/tee-signer/issues/171)).** Before the fix, on a wallet without a TPM, a load compared only the counts of a state with its own. It did not ask which start had sealed it. Root could have states with an almost unused budget sealed before the restart or in a second copy, and give them to the approved load one after the other, so one approval could cost the whole balance. **Fixed in the source (REQ-r23 B3):** after its first seal a load takes only the state it sealed last, or the one its last header update was made on (row 3 of section 3.1). What stays are the two bounds above it in section 7 (#138, #141).

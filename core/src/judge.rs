@@ -276,11 +276,16 @@ fn judge_checks(
             OutputClass::OpReturn => {}
         }
     }
-    // own inputs raise the receive/change bound too (the enclave learns used indices from spends)
+    // own inputs raise the receive/change bound too (the enclave learns used indices from spends, D-5 of round 1) —
+    // but by no more than an own output could: to at most `ownIndexGap` above the bound this state held at entry
+    // (REQ-r23 D2, issue #165). A farther input is still spent and moves the bound by one gap, not to its own index,
+    // which let a coin of dust at a far address open that region to own outputs. Measured against the entry bound,
+    // so several far inputs in one transaction move it by one gap, not by one each.
     for i in &c.inputs {
         if let InputClass::Own { path, .. } = i {
+            let held = s.own_index_bound[path.branch as usize];
             let b = &mut new_bound[path.branch as usize];
-            let next = path.index.saturating_add(1);
+            let next = path.index.saturating_add(1).min(held.saturating_add(m.limits.own_index_gap));
             if next > *b {
                 *b = next;
             }

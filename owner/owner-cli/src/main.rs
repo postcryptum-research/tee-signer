@@ -2310,7 +2310,83 @@ fn print_mandate_diff(installed: &Mandate, new: &Mandate) -> Result<Change, Immu
             println!("  GONE {k:<28} {v}");
         }
     }
+    if let Some(l) = order_line(installed, new) {
+        println!("{l}");
+    }
     compare(installed, new)
+}
+
+/// REQ-r22 (issue #159): the lines above compare the trusted entries by label, so two mandates that differ only in
+/// the ORDER of their entries read "ok" on every line. The order is part of the policy — the first entry that covers
+/// an address decides its caps — and the enclave treats any change of it as a loosening. This is the line that says
+/// so; `None` when the labels that both lists hold stand in the same order (an entry added or removed shows above,
+/// and a swap next to it is still named here).
+fn order_line(installed: &Mandate, new: &Mandate) -> Option<String> {
+    let labels = |m: &Mandate| m.destinations.trusted.iter().map(|t| t.label.clone()).collect::<Vec<_>>();
+    let (a, b) = (labels(installed), labels(new));
+    let common = |x: &[String], y: &[String]| x.iter().filter(|l| y.contains(l)).cloned().collect::<Vec<_>>();
+    if common(&a, &b) == common(&b, &a) {
+        return None;
+    }
+    Some(format!(
+        "  DIFF {:<28} installed: {}\n       {:<28} file:      {}\n       the ORDER of the trusted entries changed. The first entry that covers an address decides its caps, so the signer treats this as a LOOSENING and it waits the timelock, even if nothing else changed. {OLD_BUILDS_ORDER}",
+        "trusted (order)",
+        a.join(", "),
+        "",
+        b.join(", ")
+    ))
+}
+
+/// What the tool cannot see from the mandate: whether the signer it is sent to has the rule of REQ-r22. The builds
+/// before it compare the trusted entries by label, so the order line and the overlap warning say this beside the
+/// rule (the co-author's review of #169).
+const OLD_BUILDS_ORDER: &str = "A signer built before REQ-r22 (v0.1.0, the build of 2026-12-27) applies a changed order AT ONCE if nothing else in the update is looser.";
+
+/// REQ-r22 (the auditor's answer 1 in RESP-r22): the pairs of trusted entries that cover one address. The enclave
+/// accepts such a mandate; the first of the two in the list decides the caps of the shared addresses, and the second
+/// entry's caps never apply to them. Refusing it would need the derivation inside the enclave's `validate`, so the
+/// tool says it, loudly, wherever a mandate is shown before signing.
+fn trusted_overlaps(m: &Mandate) -> Vec<(String, String)> {
+    let secp = bitcoin::secp256k1::Secp256k1::verification_only();
+    let t = &m.destinations.trusted;
+    let mut out = Vec::new();
+    for (i, a) in t.iter().enumerate() {
+        for b in t.iter().skip(i.saturating_add(1)) {
+            let hit = match (&a.matcher, &b.matcher) {
+                (Matcher::Address { script_pubkey: p }, Matcher::Address { script_pubkey: q }) => p == q,
+                (Matcher::Address { script_pubkey: p }, d @ Matcher::Descriptor { .. })
+                | (d @ Matcher::Descriptor { .. }, Matcher::Address { script_pubkey: p }) => {
+                    signer_core::wallet::matches_trusted(&secp, d, &bitcoin::ScriptBuf::from_bytes(p.clone()))
+                }
+                (
+                    Matcher::Descriptor { xpub: x, branches: bx, gap: gx },
+                    Matcher::Descriptor { xpub: y, branches: by, gap: gy },
+                    // bytes 13.. are the chain code and the key; version, depth, parent and child number (0..13)
+                    // decide no address, so one key written with another header is the same key
+                ) => x[13..] == y[13..] && *gx > 0 && *gy > 0 && bx.iter().any(|b| by.contains(b)),
+            };
+            if hit {
+                out.push((a.label.clone(), b.label.clone()));
+            }
+        }
+    }
+    out
+}
+
+fn overlap_lines(m: &Mandate) -> Vec<String> {
+    trusted_overlaps(m)
+        .into_iter()
+        .map(|(first, second)| {
+            format!("!! TWO TRUSTED ENTRIES COVER THE SAME ADDRESS: `{first}` and `{second}`. For every address both cover, the caps and the window of `{first}` apply, because it comes first in the list; those of `{second}` never do. If that is not what you mean, remove the address from one of them. The order of the list is part of the policy: changing it later is a loosening and waits the timelock. {OLD_BUILDS_ORDER}")
+        })
+        .collect()
+}
+
+/// Print the overlap warning (REQ-r22); silent when no two entries cover one address.
+fn print_overlaps(m: &Mandate) {
+    for l in overlap_lines(m) {
+        println!("{l}");
+    }
 }
 
 /// Issue #125: the mandate an update is compared with. It is the installed one only if the ENCLAVE says so: the
@@ -3710,6 +3786,7 @@ fn main() -> Result<()> {
                 println!("  {k:<28} {v}");
             }
             print_scan_cost(&m);
+            print_overlaps(&m);
             print_payout_lines(&m);
             println!("canonical hex: {}", hex::encode(m.encode()));
         }
@@ -3728,6 +3805,8 @@ fn main() -> Result<()> {
                     for (k, v) in &describe(&installed) {
                         println!("  {k:<28} {v}");
                     }
+                    // an overlap already in force shows here (docs/POLICY.md, "One entry for every address")
+                    print_overlaps(&installed);
                     print_payout_lines(&installed);
                 }
                 Some(path) => {
@@ -3736,6 +3815,7 @@ fn main() -> Result<()> {
                     let change = print_mandate_diff(&installed, &new);
                     println!("UNVERIFIED preview: the installed side is as the server gave it, not attested — the authoritative difference is the one `policy-sign` prints before it signs");
                     print_scan_cost(&new);
+                    print_overlaps(&new);
                     print_payout_lines(&new);
                     match change {
                         Ok(Change::Tightening) => println!("classification: TIGHTENING (applies at once)"),
@@ -3795,6 +3875,7 @@ fn main() -> Result<()> {
                 println!("  {k:<28} {v}");
             }
             print_scan_cost(&m);
+            print_overlaps(&m);
             print_payout_lines(&m);
             // issue #125 (DESIGN "policy diff is mandatory before policy sign"): an update is shown against the
             // installed mandate the enclave attests, and a loosening is signed only on a confirmation of its own
@@ -5049,6 +5130,84 @@ mod scan_cost_tests {
         let d = describe(&mandate_with(""));
         assert!(d.iter().any(|(k, v)| k == "version" && v == "1"), "{d:?}");
         assert!(d.iter().any(|(k, v)| k == "wallet.scriptTypes" && v.contains("P2wpkh")), "{d:?}");
+    }
+
+    /// REQ-r22 (issue #159): the tool names two entries that cover one address, and a changed order.
+    #[test]
+    fn two_entries_on_one_address_are_named_and_a_changed_order_has_its_own_line() {
+        let cold =
+            r#"{ "label": "cold", "descriptor": "wpkh(XPUB/0/*)", "gap": 20, "maxPerTx": 1000, "maxPerWindow": 1000 }"#;
+        let other = r#"{ "label": "exchange", "address": "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", "maxPerTx": 1000, "maxPerWindow": 1000 }"#;
+        let plain = mandate_with(&format!("{cold}, {other}"));
+        assert!(trusted_overlaps(&plain).is_empty() && overlap_lines(&plain).is_empty(), "no address in common");
+        // an address entry for the descriptor's address number 3, behind it and in front of it
+        let Matcher::Descriptor { xpub, .. } = &plain.destinations.trusted[0].matcher else { panic!("a descriptor") };
+        let secp = bitcoin::secp256k1::Secp256k1::verification_only();
+        let path = [bitcoin::bip32::ChildNumber::Normal { index: 0 }, bitcoin::bip32::ChildNumber::Normal { index: 3 }];
+        let key = Xpub::decode(xpub).unwrap().derive_pub(&secp, &path).unwrap();
+        let tight = TrustedDest {
+            label: "tight".into(),
+            matcher: Matcher::Address {
+                script_pubkey: bitcoin::ScriptBuf::new_p2wpkh(&key.to_pub().wpubkey_hash()).to_bytes(),
+            },
+            max_per_tx: 10,
+            max_per_window: 10,
+        };
+        let mut behind = plain.clone();
+        behind.destinations.trusted.push(tight.clone());
+        assert_eq!(behind.validate(), Ok(()), "the enclave accepts it");
+        assert_eq!(trusted_overlaps(&behind), [("cold".to_string(), "tight".to_string())]);
+        let l = overlap_lines(&behind);
+        assert!(
+            l.len() == 1 && l[0].starts_with("!! TWO TRUSTED ENTRIES COVER THE SAME ADDRESS: `cold` and `tight`"),
+            "{l:?}"
+        );
+        let mut front = plain.clone();
+        front.destinations.trusted.insert(0, tight.clone());
+        assert_eq!(trusted_overlaps(&front), [("tight".to_string(), "cold".to_string())]);
+        // the same address twice, and two descriptors over one branch of one key
+        let mut twice = plain.clone();
+        let mut again = twice.destinations.trusted[1].clone();
+        again.label = "exchange-2".into();
+        twice.destinations.trusted.push(again);
+        assert_eq!(trusted_overlaps(&twice), [("exchange".to_string(), "exchange-2".to_string())]);
+        let mut wide = plain.clone();
+        let mut d = wide.destinations.trusted[0].clone();
+        d.label = "cold-wide".into();
+        if let Matcher::Descriptor { gap, .. } = &mut d.matcher {
+            *gap = 50;
+        }
+        wide.destinations.trusted.push(d);
+        assert_eq!(trusted_overlaps(&wide), [("cold".to_string(), "cold-wide".to_string())]);
+        // the same key written with another header (depth, parent, child number): the same addresses, so named
+        let mut header = plain.clone();
+        let mut h = header.destinations.trusted[0].clone();
+        h.label = "cold-header".into();
+        if let Matcher::Descriptor { xpub, .. } = &mut h.matcher {
+            xpub[4..13].copy_from_slice(&[0u8; 9]);
+        }
+        assert_ne!(h.matcher, plain.destinations.trusted[0].matcher, "another encoding");
+        header.destinations.trusted.push(h);
+        assert_eq!(header.validate(), Ok(()), "the enclave accepts it");
+        assert_eq!(trusted_overlaps(&header), [("cold".to_string(), "cold-header".to_string())]);
+        assert!(overlap_lines(&header)[0].contains("A signer built before REQ-r22"), "the old builds are named");
+
+        // the order line: only when the same labels stand in another order
+        assert_eq!(order_line(&plain, &plain), None);
+        assert_eq!(order_line(&plain, &behind), None, "an entry added shows as NEW, not as an order change");
+        let mut swapped = plain.clone();
+        swapped.destinations.trusted.swap(0, 1);
+        let line = order_line(&plain, &swapped).expect("a changed order");
+        assert!(line.contains("installed: cold, exchange") && line.contains("file:      exchange, cold"), "{line}");
+        assert!(line.contains("LOOSENING") && line.contains("applies a changed order AT ONCE"), "{line}");
+        // a swap next to an added entry, and next to a removed one, is still named
+        let mut swapped_and_more = swapped.clone();
+        swapped_and_more.destinations.trusted.push(tight.clone());
+        assert!(order_line(&plain, &swapped_and_more).is_some(), "an entry added beside the swap");
+        assert!(order_line(&swapped_and_more, &plain).is_some(), "an entry removed beside the swap");
+        assert_eq!(order_line(&behind, &plain), None, "an entry removed and no swap");
+        assert_eq!(compare(&plain, &swapped), Ok(Change::Loosening), "and the enclave's rule agrees");
+        assert_eq!(compare(&swapped, &plain), Ok(Change::Loosening));
     }
 
     #[test]

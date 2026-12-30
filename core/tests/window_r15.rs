@@ -11,6 +11,7 @@ use signer_core::judge::{judge, Verdict};
 use signer_core::mandate::Mandate;
 use signer_core::reason::Reason;
 use signer_core::state::{window_geometry, State, Window, MAX_BUCKETS, STATE_VERSION_WINDOW};
+use signer_core::update::Message;
 
 fn payout(w: &Wallet, dest: bitcoin::ScriptBuf, amount: u64, fee: u64) -> Vec<u8> {
     build_psbt(
@@ -309,4 +310,50 @@ fn differential_no_window_of_w_blocks_ever_exceeds_the_cap() {
             assert!(sum <= cap, "seed {seed}, W {wb}: {sum} left in the {wb} blocks from {start}, over the cap {cap}");
         }
     }
+}
+
+/// REQ-r23 C, issue #164 (found by the co-author, 2026-12-30; his test). REQ-r15 §2: usage moved by a new window length counts for one full new window from the change, however many
+/// requests were refused meanwhile. An update that applies at once, then one that waits the timelock.
+#[test]
+fn a_full_window_empties_after_its_length_changed() {
+    for length in [288u32, 72] {
+        let (w, cold, k) = (wallet(0x01), wallet(0x02), keys());
+        let mut s = init_state(base_mandate(&w, &cold), &k, 250_000);
+        spend_in_head(&mut s, 400_000_000, 0, 0);
+        let mut m = s.mandate.clone();
+        m.limits.window_blocks = length;
+        m.limits.window_max_outflow = 300_000_000;
+        let mut msg = Message::PolicyUpdate { enclave_id: ENCLAVE_ID, nonce: 1, mandate: m.encode(), sig: [0; 64] };
+        k.owner.sign(&mut msg);
+        let mut s = s.apply_message(&msg).unwrap();
+        let from = s.pending.as_ref().map_or(250_000, |p| p.activation_height);
+        let (bucket, ring) = window_geometry(length);
+        let gone = from + bucket * u32::try_from(ring).unwrap();
+        let p = payout(&w, foreign_spk(1), 100_000, 2_000);
+        set_best(&mut s, gone - 1);
+        assert_eq!(verdict(&s, &w, &p).unwrap_err(), vec![Reason::CapWindow], "window {length}: still counted");
+        set_best(&mut s, gone);
+        assert!(verdict(&s, &w, &p).is_ok(), "window {length}: a full new window later the old usage must be gone");
+    }
+}
+
+/// REQ-r23 C, question C1: usage that had already left the OLD window does not come back with a new length. Four
+/// payouts' worth of outflow, 1,000 quiet blocks, then the owner lowers the limit below that usage and doubles the
+/// window: the change applies at once and a small payment is accepted right then. It depends on heights only — no
+/// operation was sealed between the payouts and the change.
+#[test]
+fn usage_that_left_the_old_window_does_not_come_back_with_a_new_length() {
+    let (w, cold, k) = (wallet(0x01), wallet(0x02), keys());
+    let mut s = init_state(base_mandate(&w, &cold), &k, 250_000);
+    spend_in_head(&mut s, 400_000_000, 0, 0);
+    set_best(&mut s, 251_000);
+    let mut m = s.mandate.clone();
+    m.limits.window_blocks = 288;
+    m.limits.window_max_outflow = 300_000_000;
+    let mut msg = Message::PolicyUpdate { enclave_id: ENCLAVE_ID, nonce: 1, mandate: m.encode(), sig: [0; 64] };
+    k.owner.sign(&mut msg);
+    let s = s.apply_message(&msg).unwrap();
+    assert!(s.pending.is_none(), "a tightening: in force at once");
+    assert_eq!(s.window.outflow_sum(), Some(0), "nothing of the old usage was still inside the old window");
+    assert!(verdict(&s, &w, &payout(&w, foreign_spk(1), 100_000, 2_000)).is_ok());
 }
