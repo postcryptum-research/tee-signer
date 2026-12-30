@@ -186,7 +186,8 @@ New here? Start with [`docs/HOW_IT_WORKS.md`](docs/HOW_IT_WORKS.md), the idea on
 (in Russian: [`HOW_IT_WORKS_ru.md`](docs/HOW_IT_WORKS_ru.md), [`FAQ_ru.md`](docs/FAQ_ru.md)). Then, in
 order: [`THREAT-MODEL.md`](docs/THREAT-MODEL.md) (compromise) · [`DESIGN.md`](docs/DESIGN.md) (components,
 key lifecycle, signing flow, the block clock) · [`POLICY.md`](docs/POLICY.md) (the mandate, field by field,
-and the refusal reasons) · [`CONTINUITY.md`](docs/CONTINUITY.md) (accidents and recovery) ·
+and the refusal reasons) · [`SPENDING-RULES.md`](docs/SPENDING-RULES.md) (when the enclave signs and who may change
+that, held against the code) · [`CONTINUITY.md`](docs/CONTINUITY.md) (accidents and recovery) ·
 [`audit/PROTOCOL.md`](docs/audit/PROTOCOL.md) (the review every enclave change goes through) ·
 [`RELEASES.md`](docs/RELEASES.md) (what a release is: a full audit's commit plus its fixes).
 
