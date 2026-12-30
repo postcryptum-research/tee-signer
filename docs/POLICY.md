@@ -89,7 +89,7 @@ This file is read by `owner-cli` as it stands (a test of the tool reads it out o
 
 | Field | Required | Type | Meaning |
 |---|---|---|---|
-| `version` | yes | `1` or `2` | encoding version; anything else is refused. Version 2 has `return` and `voucher` in place of `unlisted` (below) and needs a build with REQ-r20 |
+| `version` | yes | `1` or `2` | the mandate's version. Version 2 has `return` and `voucher` in place of `unlisted` (see `destinations`, version 2) and needs a build with REQ-r20; anything else is refused |
 | `network` | yes | `mainnet` \| `testnet4` \| `signet` \| `regtest` | selects chain parameters and the address encoding; must equal the network sealed at init |
 | `wallet` | yes | object | the wallet this mandate governs; must equal the sealed wallet |
 | `destinations` | yes | object | destination classes and their caps |
@@ -151,7 +151,7 @@ every transaction down from the coin it is asked to spend, that:
 - the transaction that paid it has 1 to 8 inputs, and **every** one of them was spent from the same script — the
   payer (`RETURN_SEVERAL_PAYERS`, `RETURN_FUNDING`, `RETURN_GRANDPARENT`);
 - the output pays that script (`RETURN_SCRIPT`) and no more than the coin (`RETURN_ABOVE_COIN`); one return per coin
-  (`RETURN_TWICE`), at most 4 returned coins in a transaction (`RETURN_TOO_MANY`).
+  (`RETURN_TWICE`), at most 4 coins offered for a return in a transaction (`RETURN_TOO_MANY`).
 
 `maxPerTx` and `maxPerWindow` bound what a compromised server can send back (`CAP_RETURN_TX`, `CAP_RETURN_WINDOW`);
 zero or absent turns the class off. What the rule gives and what it does not:
@@ -181,7 +181,8 @@ or absent turns the class off.
   (`VOUCHER_LIST_FULL` beyond that: wait for some to expire, or sign shorter-lived ones). An expired number leaves
   the list and a floor rises past its height, so a voucher that left the list cannot pay again whatever the server
   shows the enclave as the chain.
-- **"Used" means signed, not confirmed.** The enclave records a voucher when it signs the payment. A server can hold
+- **"Used" means accepted, not confirmed.** The enclave records a voucher when it accepts the payment, before it
+  signs. A server can hold
   the transaction back and report a failure. Look for the transaction (the receipt names its txid) before you sign a
   second voucher for the same payment: both would pay. A signed payment that is stuck is moved by spending its
   change output with a higher fee, not by a new voucher.
@@ -209,13 +210,13 @@ caps the fee burn below the outflow budget.
 | Field | Meaning |
 |---|---|
 | `maxPerTx` | upper bound on **net outflow** (Σ own inputs − Σ own outputs) of one transaction, any class |
-| `window.blocks` | window length `W`. **From the R15 build (REQ-r15, L-04 of the 2026-12-02 re-audit): a sliding window — every per-window cap (`maxOutflow`, `unlisted.maxPerWindow`, a trusted entry's `maxPerWindow`, `maxFeePerWindow`, and under a version 2 mandate `return.maxPerWindow` and `voucher.maxPerWindow`) is the most the enclave signs within ANY `W` consecutive heights of the highest chain it has verified, with no boundary burst.** It is a bound on what is signed, not on what confirms: a host can hold signed transactions and broadcast several windows' worth later; the owner's monitor counts by confirmation height and detects that, it does not prevent it. The enclave keeps the window as buckets of `b = ceil(W/12)` blocks and sums the last `N + 1` of them (`N = ceil(W/b)`). A spend at height `h` stays counted until the head reaches the bucket `N + 1` after its own, so the budget it used is available again `N·b + 1 … (N + 1)·b` blocks after `h`: 145 … 156 blocks for `W = 144`, and `W + 12 … W + 23` for `W = 133`. Since `W ≤ N·b ≤ W + b − 1`, that is 1 … `2b` blocks later than a pure sliding window would return it (at most about a sixth of a window; on the conservative side, never above the cap). A mandate update that lengthens `W` counts every past spend for a full new window from the update. Builds before R15 used fixed (tumbling) windows, where up to 2× `maxOutflow` could leave across one boundary |
+| `window.blocks` | window length `W`. **From the R15 build (REQ-r15, L-04 of the 2026-12-02 re-audit): a sliding window — every per-window cap (`maxOutflow`, `unlisted.maxPerWindow`, a trusted entry's `maxPerWindow`, `maxFeePerWindow`, and under a version 2 mandate `return.maxPerWindow` and `voucher.maxPerWindow`) is the most the enclave accepts within ANY `W` consecutive heights of the highest chain it has verified, with no boundary burst, as long as that height does not fall.** It is a bound on what is accepted, not on what confirms: a host can hold accepted payments back and broadcast several windows' worth later; the owner's monitor counts by confirmation height and detects that, it does not prevent it. The enclave keeps the window as buckets of `b = ceil(W/12)` blocks and sums the last `N + 1` of them (`N = ceil(W/b)`). A spend at height `h` stays counted until the head reaches the bucket `N + 1` after its own, so the budget it used is available again `N·b + 1 … (N + 1)·b` blocks after `h`: 145 … 156 blocks for `W = 144`, and `W + 12 … W + 23` for `W = 133`. Since `W ≤ N·b ≤ W + b − 1`, that is 1 … `2b` blocks later than a pure sliding window would return it (at most about a sixth of a window; on the conservative side, never above the cap). After a mandate update that changes `b` or `N`, every past spend the enclave still keeps counts for a full new window. That window should begin with the update, but today it begins with the next accepted payment (#164). Builds before R15 used fixed (tumbling) windows, where up to 2× `maxOutflow` could leave across one boundary |
 | `window.maxOutflow` | upper bound on the sum of net outflows in a window |
 | `maxFeeAbs` | fee = Σ all inputs − Σ all outputs, absolute bound **per transaction** |
 | `maxFeePerWindow` | optional; sum of fees over the window. Absent = bounded only by `window.maxOutflow` (fee ∈ net outflow, see `destinations`) |
 | `maxFeeRate` | sat/vB against a **lower-bound** vsize computed in-enclave from the input/output types (own P2WPKH exact, foreign inputs at P2TR key-path size, shortest DER signatures). Lower bound is the conservative direction: the computed rate is never below the real one, so the check can only refuse more. Liveness note (auditor): a fair fee on a transaction larger than the estimate can be over-refused; set `maxFeeRate` with that in mind, `maxFeeAbs` is the hard backstop. At most 1 000 000 sat/vB (R17): a larger value is not a valid mandate, so the rate check is never skipped |
 | `maxInputs`, `maxOutputs` | sizes the fixed enclave heap; refuse above |
-| `ownIndexGap` | an own output may use an index up to `own_index_bound + gap` on its branch; using it raises the bound |
+| `ownIndexGap` | an own output has to use an index below `own_index_bound + gap` on its branch; using it raises the bound. An own input may have any index and raises the bound as well (#165) |
 | `maxReorg` | a verified chain with more work that forks deeper than this freezes the signer until the owner re-pins the checkpoint |
 
 ### `rules`
@@ -224,21 +225,21 @@ caps the fee burn below the outflow budget.
 |---|---|---|
 | `sighash` | `ALL` | v1 accepts only `ALL`; a PSBT `sighash_type` of anything else, or absent-with-default on a non-ALL flag, is refused |
 | `payjoin` | `none` \| `inflow-only` \| `outflow-allowed` | `none`: any foreign input refuses. `inflow-only`: foreign inputs allowed only when net outflow ≤ 0 (the merchant receives; the usual payjoin receiver case). `outflow-allowed`: foreign inputs allowed and net outflow judged by the same caps as a normal spend |
-| `opReturn` | `none` \| `zero-value` | whether a zero-value `OP_RETURN` output is tolerated (it counts as unlisted with amount 0 and does not count toward caps). Explicit rule (auditor R4c): an `OP_RETURN` with non-zero value, or any `OP_RETURN` under `none`, refuses |
+| `opReturn` | `none` \| `zero-value` | whether a zero-value `OP_RETURN` output is tolerated (it is in no class and does not count toward caps). Explicit rule (auditor R4c): an `OP_RETURN` with non-zero value, or any `OP_RETURN` under `none`, refuses |
 | `rbf` | bool | whether `nSequence < 0xfffffffe` is accepted; a replacement is a new transaction and is charged again (conservative) |
 
 ### `chain`
 
 `checkpoint.{hash, height, time, bits, periodStartTime, periodBits}`: the header the enclave starts from,
-with what the verifier needs to continue from it. An update may only move the checkpoint **forward** to a
-header the enclave has already verified, or re-pin after a freeze. **Same height with different content is
-not forward** (fuzz finding F-2026-11-20-01). At install, while the chain is not frozen, a changed checkpoint
+with what the verifier needs to continue from it. An update may move the checkpoint only to a
+header the enclave has already verified, or re-pin after a freeze. **Back, or the same height with different
+content, is a loosening** (fuzz finding F-2026-11-20-01). At install, while the chain is not frozen, a changed checkpoint
 is accepted only if **every** field is pinned by the enclave's own header record: `hash`/`height` a verified
 recent header, `time` and `bits` that header's, `periodStartTime`/`periodBits` the enclave's current-period
 values — which it knows exactly only for a header of the **current retarget period**, so a header of an
 earlier period is refused (`POLICY_INVALID`) rather than trusted on the owner's word. While the chain is
 **frozen** by a reorg deeper than `maxReorg` there is no local header to validate against: a re-pin applies
-**at once** (forward or same-height — the block-height timelock cannot run while frozen), is
+**at once** (to any height below `notAfterHeight`: the block-height timelock cannot run while frozen), is
 **checkpoint-only** (any other field changed in the same update is refused), and the owner's signature is the
 root of trust for that recovery (`THREAT-MODEL.md`, V5 ∧ frozen). **While frozen, any policy update that does not
 re-pin the checkpoint is refused `CHAIN_REORG`** (REQ-r10-O01): a tightening would be a no-op and a loosening would
@@ -276,7 +277,8 @@ An update is **tightening** iff every one of these holds; otherwise it is loosen
 `timelockBlocks` of the *installed* mandate.
 
 **The classifier fails toward loosening (auditor R6, load-bearing).** It runs field by field on
-the **canonical decoded** mandate, never on JSON. A field that is unknown, absent on either side,
+the **canonical decoded** mandate, never on JSON. A field that is unknown, absent on either side
+(but for a first `maxFeePerWindow` and a first `witnessPubKey`, see the table),
 of a different shape, or not *provably* tightening by the table below makes the **whole** update
 loosening. There is no default of "tightening"; the only way to apply at once is for every field
 to be provably in the restrictive direction.
@@ -286,14 +288,14 @@ to be provably in the restrictive direction.
 | `destinations.trusted` | an entry's `maxPerTx` / `maxPerWindow` lowered; **the set of entries unchanged: none added, none removed, every label with the identical address/descriptor** (R17: a removal or a narrower descriptor moves addresses into `unlisted`, under other caps and with their usage counted from zero, so it waits the timelock; to stop a destination at once, lower its two caps) |
 | `destinations.unlisted.*` | lowered |
 | `version` | unchanged. A move between version 1 and version 2, in either direction, changes which classes exist and waits the timelock |
-| `destinations.return.*`, `destinations.voucher.maxPerWindow` (version 2) | lowered (to zero: the class is off at once) |
+| `destinations.return.*`, `destinations.voucher.maxPerWindow` (version 2) | lowered (to zero: the class is off at once; `owner-cli` writes zero for an object left out of the file) |
 | the voucher key (version 2; `owner-cli` writes none, the owner key signs) | unchanged. A key added, replaced **or removed** is a loosening: after a removal the owner key signs vouchers, which it could not while another key was named. A voucher key that leaked is stopped at once by `voucher.maxPerWindow` set to zero |
 | `limits.maxPerTx`, `window.maxOutflow`, `maxFeeAbs`, `maxFeeRate`, `maxInputs`, `maxOutputs`, `ownIndexGap`, `maxReorg` | lowered |
 | `limits.maxFeePerWindow` | lowered, or absent → present |
 | `limits.window.blocks` | raised (a longer window with the same budget is tighter) |
 | `rules.payjoin` | moved toward `none`; `rules.opReturn` toward `none`; `rules.rbf` to `false` |
 | `chain.checkpoint` | unchanged, or moved **strictly forward** — same height with different content is not forward and is loosening (F-2026-11-20-01); a re-pin while the chain is frozen bypasses this table and applies at once, checkpoint-only (see `chain` above) |
-| `freshness.required` | `false → true`; `freshness.maxTipLag` lowered; **`witnessPubKey` changed = loosening** (a new witness could hide a rollback) |
+| `freshness.required` | `false → true`; `freshness.maxTipLag` lowered; **`witnessPubKey` changed or removed = loosening** (a new witness could hide a rollback), a first one is not |
 | `validity.notAfterHeight` | lowered |
 | `timelockBlocks` | raised |
 | `network`, `wallet` | unchanged (a change is refused outright) |
@@ -316,7 +318,7 @@ return and not a voucher payment), `RETURN_GRANDPARENT`, `RETURN_SEVERAL_PAYERS`
 `VOUCHER_TOO_MANY`, `VOUCHER_PARSE`, `VOUCHER_SCRIPT`, `VOUCHER_AMOUNT`, `VOUCHER_ENCLAVE`, `VOUCHER_SIG`,
 `VOUCHER_EXPIRED`, `VOUCHER_TOO_FAR`, `VOUCHER_USED`, `VOUCHER_LIST_FULL`, `CAP_VOUCHER_WINDOW` (each explained under
 "`destinations`, version 2" above),
-`FEE_ABS`, `FEE_RATE`, `TOO_MANY_INPUTS`, `TOO_MANY_OUTPUTS`, `OVERFLOW`, `MANDATE_EXPIRED`,
+`FEE_ABS`, `FEE_RATE`, `FEE_WINDOW`, `TOO_MANY_INPUTS`, `TOO_MANY_OUTPUTS`, `OVERFLOW`, `MANDATE_EXPIRED`,
 `FROZEN`, `CHAIN_STALE`, `CHAIN_REORG`, `FRESHNESS_MISSING`, `FRESHNESS_SIG`, `FRESHNESS_TIP`,
 `FRESHNESS_SEQ_BEHIND` (rollback suspected — needs owner re-arm), `POLICY_SIG`, `POLICY_NONCE`, `POLICY_NETWORK`,
 `POLICY_WALLET`, `POLICY_PENDING`, `STATE_UNSEALABLE`, `SEQ_BEHIND_SESSION`, and from R7 `NOT_ARMED` (this enclave
