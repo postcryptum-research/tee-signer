@@ -258,9 +258,12 @@ comma-separated `http(s)://host:port`; any other URL is not saved, and a redirec
 followed), the token (in the sidecar's state volume: `docker exec
 tee-btcpay-tee-signer-1 cat /var/lib/signerd/token`), minimum confirmations, a fallback fee
 rate. Enable the **TEE signer** payout processor for the store's on-chain payouts; use **Send
-through the enclave** for manual sends. Create a small pull payment and a payout: the processor
-builds the PSBT, the enclave signs it, and `seq` in the status — the enclave's count of
-signatures — advances by one. The token rate-limits and keeps stray containers out; it is not a
+through the enclave** for manual sends. Create a small pull payment and a payout to an address
+the mandate allows: one of your trusted addresses, or an address you signed a voucher for
+(`owner-cli voucher`, under "How do I pay an address that is not on my list" below). The processor builds the
+PSBT, the enclave signs it, and `seq` in the status — the enclave's count of signatures —
+advances by one. A payout to any other address is not signed under a version 2 mandate: the
+plugin's log says that it waits for the owner's voucher. The token rate-limits and keeps stray containers out; it is not a
 secret in the threat model (an attacker who has it is still bound by the mandate).
 
 **8. After any restart of the signer** — a reboot, an update, a crash — the enclave signs nothing
@@ -303,8 +306,11 @@ set it up: ["How do I put a TPM in front of the signer?"](#how-do-i-put-a-tpm-in
 below.
 
 **What you get:** the seed is never a file; a stolen admin login, a bad plugin or a hacked BTCPay
-container can at most spend the current window's unlisted budget, to destinations capped per
-transaction — that window cap is the ceiling on the damage. Root on the server cannot read the
+container can at most do what the mandate lists. With the setup's version 2 example that is a
+payment to one of your trusted addresses, a return of a received coin to the address that paid
+it, and a payment you signed a voucher for, each within its caps; an address of the attacker's
+own is not paid. Under a version 1 mandate with an `unlisted` budget they can also spend that
+budget in every window. Root on the server cannot read the
 seed, and cannot replay a window's payouts while you are away: that needs a restart, and a
 restarted enclave waits for your key (without a TPM, an earlier copy you approved and root left running does not wait: see "What can an attacker still steal?", case 3). You change the mandate, unfreeze or cancel by handing the
 server a signed file; nobody has to be present for routine payouts.
@@ -411,9 +417,12 @@ unfreeze --key …` back; with the record the tool notes the unfreeze as yours �
 
 ### What can an attacker still steal?
 
-Written the way an attacker thinks: who they are, what they do, what they get. The amounts use
-the example mandate in [`POLICY.md`](POLICY.md): unlisted payouts capped at 0.01 BTC per
-transaction and 0.05 BTC per window of 144 blocks.
+Written the way an attacker thinks: who they are, what they do, what they get. The amounts are those of
+a version 1 mandate whose `unlisted` class, the allowance to any address, is capped at 0.01 BTC
+per transaction and 0.05 BTC per window of 144 blocks. The example in [`POLICY.md`](POLICY.md)
+is a version 2 mandate and has no such class. Under it the attacker of case 1 can pay one of
+your trusted addresses, send a coin back to the address that paid it within the `return` caps,
+or use a voucher that you signed, and cannot pay an address of their own.
 
 1. **Logged in as your BTCPay admin, or running a plugin they planted** (the November 2026 attack, as the press reported it). They make the enclave pay to their own addresses: 0.01 BTC per transaction, 0.05 BTC
    per window, then nothing until the next window — whether or not you are awake. They cannot take the rest

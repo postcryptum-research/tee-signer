@@ -4943,9 +4943,18 @@ mod policy_example_tests {
         let m = to_mandate(&j).expect("the example converts: its key, address and paths are valid");
         assert_eq!(m.validate(), Ok(()), "the enclave's own validation accepts it");
         assert!(j.validity.not_after_height > 335_000, "the end height lies above a checkpoint of the end of 2026");
-        // no address is covered by two trusted entries (issue #159): the address entry is not one of the descriptor's
         let labels: Vec<&str> = m.destinations.trusted.iter().map(|t| t.label.as_str()).collect();
         assert_eq!(labels, ["cold", "exchange-deposit"]);
+        // no address entry is covered by another entry (issue #159): each one is held against every other matcher
+        let secp = bitcoin::secp256k1::Secp256k1::verification_only();
+        for (i, t) in m.destinations.trusted.iter().enumerate() {
+            let Matcher::Address { script_pubkey } = &t.matcher else { continue };
+            let script = bitcoin::ScriptBuf::from_bytes(script_pubkey.clone());
+            for (k, other) in m.destinations.trusted.iter().enumerate() {
+                let covered = signer_core::wallet::matches_trusted(&secp, &other.matcher, &script);
+                assert_eq!(covered, i == k, "`{}` against `{}`", t.label, other.label);
+            }
+        }
     }
 }
 

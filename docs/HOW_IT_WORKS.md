@@ -60,9 +60,12 @@ the budget by moving the clock.
 
 ## What an attacker can still steal
 
-Written the way an attacker thinks: who they are, what they do, what they get. The amounts use
-the example mandate in [`POLICY.md`](POLICY.md): unlisted payouts capped at 0.01 BTC per
-transaction and 0.05 BTC per window of 144 blocks.
+Written the way an attacker thinks: who they are, what they do, what they get. The amounts are those of
+a version 1 mandate whose `unlisted` class, the allowance to any address, is capped at 0.01 BTC
+per transaction and 0.05 BTC per window of 144 blocks. The example in [`POLICY.md`](POLICY.md)
+is a version 2 mandate and has no such class. Under it the attacker of case 1 can pay one of
+your trusted addresses, send a coin back to the address that paid it within the `return` caps,
+or use a voucher that you signed, and cannot pay an address of their own.
 
 1. **Logged in as your BTCPay admin, or running a plugin they planted** (the November 2026 attack, as the press reported it). They make the enclave pay to their own addresses: 0.01 BTC per transaction, 0.05 BTC
    per window, then nothing until the next window — whether or not you are awake. They cannot take the rest

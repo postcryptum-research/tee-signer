@@ -68,6 +68,10 @@ as TPM_sign's `permission show`.
 
 This file is read by `owner-cli` as it stands (a test of the tool reads it out of this page). Before you use it:
 
+- **It is a version 2 mandate and needs a build with REQ-r20** (the project's node runs one since 2026-12-27). The
+  release `v0.1.0` knows version 1 only and refuses this file at the install. For `v0.1.0` write `"version": 1`,
+  take out `return`, `voucher` and `maxFeePerWindow`, and add `"unlisted": { "maxPerTx": 0, "maxPerWindow": 0 }`
+  to `destinations`.
 - **The key and the address are published test values** (the test vector of BIP 84 and the example address of
   BIP 173). Nobody should send coins to them: put your own cold-storage descriptor and your own addresses in their
   place, and your wallet's fingerprint in `wallet.fingerprint`.
@@ -75,8 +79,8 @@ This file is read by `owner-cli` as it stands (a test of the tool reads it out o
   writes it in; a `chain` you type by hand needs all six fields of `chain.checkpoint` (§3).
 - **`validity.notAfterHeight` must lie above the checkpoint**, or the mandate is refused. 390000 is about a year
   ahead of signet's height at the end of 2026; set it from the height you see.
-- **Do not list one address twice.** The first trusted entry that covers an address decides its caps, so give every
-  address one entry.
+- **One entry for every address.** The first trusted entry that covers an address decides its caps. Do not list an
+  address by itself when one of your descriptors already covers it, and do not list it twice.
 - `freshness.required` is `false`: the witness is a developer option and not part of the product.
 
 ## 3. Fields
@@ -85,7 +89,7 @@ This file is read by `owner-cli` as it stands (a test of the tool reads it out o
 
 | Field | Required | Type | Meaning |
 |---|---|---|---|
-| `version` | yes | `1` | encoding version; anything else is refused |
+| `version` | yes | `1` or `2` | encoding version; anything else is refused. Version 2 has `return` and `voucher` in place of `unlisted` (below) and needs a build with REQ-r20 |
 | `network` | yes | `mainnet` \| `testnet4` \| `signet` \| `regtest` | selects chain parameters and the address encoding; must equal the network sealed at init |
 | `wallet` | yes | object | the wallet this mandate governs; must equal the sealed wallet |
 | `destinations` | yes | object | destination classes and their caps |
