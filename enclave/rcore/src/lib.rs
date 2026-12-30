@@ -46,6 +46,10 @@ pub mod test_support {
     pub fn unseal_state(sealed: &[u8]) -> Option<signer_core::state::State> {
         crate::envelope::Envelope::unseal(sealed)?.state.clone()
     }
+    /// This load's operation mark and owner-message mark (REQ-r23 B3: no answer shows them any more).
+    pub fn marks() -> (u64, u64) {
+        crate::session::marks()
+    }
 }
 
 /// Status codes returned by `rcore_call` (the response bytes carry the detail).

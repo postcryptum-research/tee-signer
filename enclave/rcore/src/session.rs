@@ -19,6 +19,11 @@ static HWM_OPS: AtomicU64 = AtomicU64::new(0);
 /// signature moves a state's `nonce`, while `FREEZE` needs none and raises the operation count in any load — so in
 /// a load nobody approved an older blob can overtake the mark above. It cannot overtake this one.
 static HWM_NONCE: AtomicU64 = AtomicU64::new(0);
+/// The blob this load sealed last and the one its last header feed was made on, by their SHA-256. After its first
+/// seal a load takes no other. The marks above say only that a blob is not older than this load's work: another
+/// load of this enclave can seal one that is as new, with almost nothing of the budget used in it.
+static OWN: [[AtomicU64; 4]; 2] = [const { [const { AtomicU64::new(0) }; 4] }; 2];
+static OWN_SET: AtomicBool = AtomicBool::new(false);
 /// R13 (rules 3 and 4): this load has verified a counter proof of an anchored lineage. From then on a keys-only
 /// `INSTALL` is `INSTALL_AFTER_ANCHOR` and a tpm-less blob is `TPM_REQUIRED` on every proof-gated op.
 static ANCHORED_SEEN: AtomicBool = AtomicBool::new(false);
@@ -163,10 +168,36 @@ pub fn raise(seq: u64) {
     HWM.fetch_max(seq, Ordering::AcqRel);
 }
 /// R13 rule 2: a blob at or past the operation mark may be worked on; one below it is a rollback. REQ-r23 B2: and
-/// so is one whose owner-message number is below the highest this load has sealed.
-pub fn check_ops(ops: u64, nonce: u64) -> bool {
+/// so is one whose owner-message number is below the highest this load has sealed, and one this load did not seal.
+pub fn check_ops(ops: u64, nonce: u64, blob: &[u8]) -> bool {
     ensure();
-    ops >= HWM_OPS.load(Ordering::Acquire) && nonce >= HWM_NONCE.load(Ordering::Acquire)
+    ops >= HWM_OPS.load(Ordering::Acquire) && nonce >= HWM_NONCE.load(Ordering::Acquire) && own(blob)
+}
+/// Before this load's first seal every blob; after it the two of `OWN`.
+fn own(blob: &[u8]) -> bool {
+    let hash = signer_core::sha256(blob);
+    let is =
+        |at: &[AtomicU64; 4]| at.iter().zip(hash.chunks_exact(8)).all(|(w, c)| w.load(Ordering::Relaxed) == word(c));
+    !OWN_SET.load(Ordering::Acquire) || OWN.iter().any(is)
+}
+/// This load sealed `blob`. A header feed names the blob it was made on as well: it does not raise the count, and a
+/// host that could not write its result goes on with the blob it had.
+pub fn note_sealed(blob: &[u8], fed: Option<&[u8]>) {
+    ensure();
+    for (at, b) in OWN.iter().zip([blob, fed.unwrap_or(blob)]) {
+        for (w, c) in at.iter().zip(signer_core::sha256(b).chunks_exact(8)) {
+            w.store(word(c), Ordering::Relaxed);
+        }
+    }
+    OWN_SET.store(true, Ordering::Release);
+}
+/// Test builds only: the operation mark and the owner-message mark as they stand. Since REQ-r23 B3 a load takes
+/// only its own last blob after its first seal, so the two marks no longer show in any answer; a test reads them
+/// here, or a mark that stopped rising would go unseen.
+#[cfg(feature = "test-init")]
+pub fn marks() -> (u64, u64) {
+    ensure();
+    (HWM_OPS.load(Ordering::Acquire), HWM_NONCE.load(Ordering::Acquire))
 }
 /// R13 rule 2, REQ-r23 B2: ratchet both marks to a blob this load sealed (never lowered).
 pub fn raise_ops(ops: u64, nonce: u64) {
@@ -337,6 +368,7 @@ pub fn reset() {
     HWM.store(0, Ordering::Release);
     HWM_OPS.store(0, Ordering::Release);
     HWM_NONCE.store(0, Ordering::Release);
+    OWN_SET.store(false, Ordering::Release);
     ANCHORED_SEEN.store(false, Ordering::Release);
     #[cfg(not(feature = "auto-arm"))]
     {
@@ -386,17 +418,24 @@ mod arm_binding {
 
     fn the_operation_mark_ratchets_and_the_anchor_flag_is_sticky_until_reset() {
         reset();
-        assert!(check_ops(0, 0) && check_ops(5, 0));
+        assert!(check_ops(0, 0, &[]) && check_ops(5, 0, &[]));
         raise_ops(5, 1);
-        assert!(!check_ops(4, 1) && check_ops(5, 1) && check_ops(6, 2));
-        assert!(!check_ops(9, 0), "a count raised by freezing does not make up for a message of the owner's");
+        assert!(!check_ops(4, 1, &[]) && check_ops(5, 1, &[]) && check_ops(6, 2, &[]));
+        assert!(!check_ops(9, 0, &[]), "a count raised by freezing does not make up for a message of the owner's");
         raise_ops(2, 0);
-        assert!(!check_ops(4, 1) && !check_ops(5, 0), "never lowered");
+        assert!(!check_ops(4, 1, &[]) && !check_ops(5, 0, &[]), "never lowered");
         assert!(!anchored_seen());
         note_anchored();
         assert!(anchored_seen());
         reset();
-        assert!(check_ops(0, 0) && !anchored_seen());
+        assert!(check_ops(0, 0, &[]) && !anchored_seen());
+        note_sealed(b"a", None);
+        assert!(check_ops(0, 0, b"a") && !check_ops(9, 9, b"b"), "only what this load sealed last");
+        note_sealed(b"b", Some(b"a"));
+        assert!(check_ops(0, 0, b"a") && check_ops(0, 0, b"b"), "or what the header feed was made on");
+        note_sealed(b"c", None);
+        assert!(!check_ops(0, 0, b"a") && !check_ops(0, 0, b"b"));
+        reset();
     }
 }
 

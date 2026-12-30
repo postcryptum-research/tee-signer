@@ -533,6 +533,7 @@ fn seal_or(env: &mut Envelope, advance_ops: bool) -> Result<Vec<u8>, Response> {
         session::raise_ops(s.ops, s.nonce);
     }
     let sealed = env.seal().ok_or_else(|| refuse_code("SEAL_FAILED"))?;
+    session::note_sealed(&sealed, None);
     if let Some((a, k_pk)) = auth.as_ref() {
         keep_chain_auth(a, k_pk); // only for a blob that was sealed
     }
@@ -742,7 +743,7 @@ fn install(input: &[u8]) -> Response {
     }
     // a keys-only blob (count 0) behind the operation mark is an older blob like any other
 
-    if !session::check_ops(0, 0) {
+    if !session::check_ops(0, 0, &req.sealed) {
         return refuse(Reason::StateRollback.into());
     }
     let Some(sig_bytes) = req.extra.as_deref() else { return refuse(Reason::PolicySig.into()) };
@@ -972,7 +973,7 @@ fn apply_message(input: &[u8]) -> Response {
     if !session::check_seq(s.seq) {
         return refuse(Reason::SeqBehindSession.into());
     }
-    if !session::check_ops(s.ops, s.nonce) {
+    if !session::check_ops(s.ops, s.nonce, &req.sealed) {
         // the op did not apply: the freshness flag reads false, as after every other refusal of a proof-gated op
         session::tpm_set_last_fresh(false);
         return refuse(Reason::StateRollback.into());
@@ -1026,7 +1027,7 @@ fn freeze(input: &[u8]) -> Response {
     if !session::check_seq(s.seq) {
         return refuse(Reason::SeqBehindSession.into());
     }
-    if !session::check_ops(s.ops, s.nonce) {
+    if !session::check_ops(s.ops, s.nonce, input) {
         // the op did not apply: the freshness flag reads false, as after every other refusal of a proof-gated op
         session::tpm_set_last_fresh(false);
         return refuse(Reason::StateRollback.into());
@@ -1055,7 +1056,7 @@ fn headers(input: &[u8]) -> Response {
     if !session::check_seq(s.seq) {
         return refuse(Reason::SeqBehindSession.into());
     }
-    if !session::check_ops(s.ops, s.nonce) {
+    if !session::check_ops(s.ops, s.nonce, &req.sealed) {
         // the op did not apply: the freshness flag reads false, as after every other refusal of a proof-gated op
         session::tpm_set_last_fresh(false);
         return refuse(Reason::StateRollback.into());
@@ -1086,6 +1087,7 @@ fn headers(input: &[u8]) -> Response {
         Ok(x) => x,
         Err(r) => return r,
     };
+    session::note_sealed(&sealed, Some(&req.sealed));
     match res {
         Ok(accepted) => Response::ok(proto::HeadersResponse { sealed, accepted, best_height }.encode()),
         // a freeze is a state change the host must persist even though the batch refused
@@ -1105,7 +1107,7 @@ fn judge_op(input: &[u8]) -> Response {
     if !session::check_seq(s.seq) {
         return refuse(Reason::SeqBehindSession.into());
     }
-    if !session::check_ops(s.ops, s.nonce) {
+    if !session::check_ops(s.ops, s.nonce, &req.sealed) {
         // the op did not apply: the freshness flag reads false, as after every other refusal of a proof-gated op
         session::tpm_set_last_fresh(false);
         return refuse(Reason::StateRollback.into());
@@ -1176,7 +1178,7 @@ fn sign_op(input: &[u8]) -> Response {
     if !session::check_seq(s.seq) {
         return refuse(Reason::SeqBehindSession.into());
     }
-    if !session::check_ops(s.ops, s.nonce) {
+    if !session::check_ops(s.ops, s.nonce, &req.sealed) {
         // the op did not apply: the freshness flag reads false, as after every other refusal of a proof-gated op
         session::tpm_set_last_fresh(false);
         return refuse(Reason::StateRollback.into());

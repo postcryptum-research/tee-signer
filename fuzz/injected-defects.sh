@@ -54,7 +54,8 @@ case_core() { GATE=gate_core case_ "$@"; }
 gate_r23() {
   local raw
   raw=$( (cd core && cargo test -q --test window_r15) 2>&1
-         (cd fuzz && cargo test -q --no-default-features --test findings_r23 --test findings_r23_freeze) 2>&1
+         (cd fuzz && cargo test -q --no-default-features --test findings_r23 --test findings_r23_freeze --test foreign_state -- --test-threads=1) 2>&1
+         (cd enclave/rcore && cargo test -q --features nosgx,test-init --lib the_session_statics_in_sequence) 2>&1
          (cd enclave/rcore && cargo test -q --features nosgx,test-init --test replay finding_issue_16) 2>&1 )
   with_raw_tail "$raw" "$(grep -E 'test result|panicked|left:|right:' <<<"$raw" | sed 's/^thread.*panicked at //' | sort -u)"
 }
@@ -192,14 +193,17 @@ case_ "R12 C-R12-4: the status attestation signs the wrong bytes (the digest dom
 # rules 2 and 4 and by every verified proof re-arming, so its vectors are the session.rs unit tests, not a gate case;
 # the F-03 ordering (activation before classification) has its vector in the rcore replay test (a due pending mandate
 # is not reachable from the dispatch seeds). The dispatch seeds S19/S20 reach every refusal below. ---
-case_ "R13 rule 2 (F-2026-12-02-02 (d), L-01): the operation mark no longer refuses an older blob" \
+# Since REQ-r23 B3 a load takes only its own last blob after its first seal, so no answer of the dispatcher shows the
+# two marks any more; they stay as a second line (the auditor's answer B3-2) and are held by the named tests: the
+# session's own unit test, and `finding_issue_163_the_marks_rise_at_every_seal`, which reads them.
+case_r23 "R13 rule 2 (F-2026-12-02-02 (d), L-01): the operation mark no longer refuses an older blob" \
   enclave/rcore/src/session.rs 's/ops >= HWM_OPS\.load\(Ordering::Acquire\)/ops.saturating_add(1) > 0/' 'ops.saturating_add(1) > 0'
-case_ "R13 rule 2: the operation mark no longer rises at the seal (a FREEZE or a tightening leaves the mark behind)" \
+case_r23 "R13 rule 2: the operation mark no longer rises at the seal (a FREEZE or a tightening leaves the mark behind)" \
   enclave/rcore/src/ops.rs 's/^(\s+)session::raise_ops\(s\.ops, s\.nonce\);$/\1let _ = s.ops;/' 'let _ = s.ops;'
 case_ "R13 rule 3 (F-2026-12-02-02 (a)): INSTALL no longer refused in a load that worked on an anchored lineage" \
   enclave/rcore/src/ops.rs 's/^            if session::anchored_seen\(\) \{$/            if session::anchored_seen() \&\& false {/' 'if session::anchored_seen() && false {'
-case_ "R13 rule 3, the second kill: INSTALL's count-zero check against the mark dropped" \
-  enclave/rcore/src/ops.rs 's/if !session::check_ops\(0, 0\) \{/if !session::check_ops(0, 0) \&\& false {/' 'if !session::check_ops(0, 0) && false {'
+case_r23 "R13 rule 3, the second kill: INSTALL's count-zero check against the mark dropped" \
+  enclave/rcore/src/ops.rs 's/if !session::check_ops\(0, 0, &req\.sealed\) \{/if !session::check_ops(0, 0, \&req.sealed) \&\& false {/' 'if !session::check_ops(0, 0, &req.sealed) && false {'
 case_ "R13 rule 4 (F-2026-12-02-02 (b)): a tpm-less blob opens for free in a load that verified an anchored lineage" \
   enclave/rcore/src/ops.rs 's/^        if session::anchored_seen\(\) \{$/        if false \&\& session::anchored_seen() {/' 'if false && session::anchored_seen() {'
 case_ "R13 F-2026-12-02-04: the status attestation signs a subset again (the frozen flag left out of the body)" \
@@ -324,11 +328,21 @@ case_r23 "R23 A (#166): the restart approval no longer names the wallet (the ide
 case_ "R23 B (#163): FREEZE no longer checks the sequence mark" \
   enclave/rcore/src/ops.rs '/^fn freeze/,/^fn headers/ s/if !session::check_seq\(s\.seq\) \{/if false \&\& !session::check_seq(s.seq) {/' 'if false && !session::check_seq(s.seq) {'
 case_r23 "R23 B (#163): FREEZE no longer checks the operation mark (an older state is frozen in the same load)" \
-  enclave/rcore/src/ops.rs '/^fn freeze/,/^fn headers/ s/if !session::check_ops\(s\.ops, s\.nonce\) \{/if false \&\& !session::check_ops(s.ops, s.nonce) {/' 'if false && !session::check_ops(s.ops, s.nonce) {'
+  enclave/rcore/src/ops.rs '/^fn freeze/,/^fn headers/ s/if !session::check_ops\(s\.ops, s\.nonce, input\) \{/if false \&\& !session::check_ops(s.ops, s.nonce, input) {/' 'if false && !session::check_ops(s.ops, s.nonce, input) {'
 case_r23 "R23 B2 (#163): the owner-message half of the mark no longer refuses (a state frozen in another load comes back)" \
   enclave/rcore/src/session.rs 's/ \&\& nonce >= HWM_NONCE\.load\(Ordering::Acquire\)/ \&\& nonce.saturating_add(1) > 0/' 'nonce.saturating_add(1) > 0'
 case_r23 "R23 B2 (#163): the owner-message mark no longer rises at the seal" \
   enclave/rcore/src/ops.rs 's/^(\s+)session::raise_ops\(s\.ops, s\.nonce\);$/\1session::raise_ops(s.ops, 0);/' 'session::raise_ops(s.ops, 0);'
+# B3 (issue #171; RESP-r23, fourth message). The first case is the auditor's condition on B3-4: with B3 alone taken
+# out, the two #166 tests answer NOT_ARMED where they expect STATE_ROLLBACK — part A is still there underneath.
+case_r23 "R23 B3 (#171): a load works on a blob another load sealed again (part A must show underneath: NOT_ARMED)" \
+  enclave/rcore/src/session.rs 's/ \&\& own\(blob\)$/ \&\& (own(blob) || true)/' '&& (own(blob) || true)'
+case_r23 "R23 B3 (#171): the seal no longer notes the blob it sealed" \
+  enclave/rcore/src/ops.rs 's/^(\s+)session::note_sealed\(&sealed, None\);$/\1let _ = \&sealed;/' 'let _ = &sealed;'
+case_r23 "R23 B3 (#171): the blob a header update was made on is no longer taken (a host that could not write the update stops)" \
+  enclave/rcore/src/ops.rs 's/^(\s+)session::note_sealed\(&sealed, Some\(&req\.sealed\)\);$/\1let _ = \&req.sealed;/' 'let _ = &req.sealed;'
+case_r23 "R23 B3 (#171): the blob a header update was made on stays good after a later seal" \
+  enclave/rcore/src/session.rs 's/for \(at, b\) in OWN\.iter\(\)\.zip\(\[blob, fed\.unwrap_or\(blob\)\]\) \{/for (at, b) in OWN.iter().zip([blob, fed.unwrap_or(blob)]).take(if OWN_SET.load(Ordering::Acquire) \&\& fed.is_none() { 1 } else { 2 }) {/' 'fed.is_none() { 1 } else { 2 }'
 case_r23 "R23 C (#164): a tightening no longer moves the window to its new length (it collapses at every request again)" \
   core/src/state.rs 's/^(\s+)s\.rebucket\(best\); \/\/ REQ-r23 C.*$/\1let _ = best;/' 'let _ = best;'
 case_r23 "R23 D2 (#165): an own input lifts the index bound to its own index again" \

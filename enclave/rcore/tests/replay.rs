@@ -3263,6 +3263,14 @@ fn no_tpm_wallet(owner: &P256Key, recovery: &P256Key, entropy: [u8; 32], identit
 
 /// The first mandate of a keys-only blob, signed by its owner and installed.
 fn install_first(owner: &P256Key, ir: proto::InitResponse) -> (Vec<u8>, [u8; 32]) {
+    let (install, enclave_id) = install_request(owner, ir);
+    let r = call(op::INSTALL, &install);
+    assert!(r.ok, "{:?}", r.reasons);
+    (proto::SealedResponse::decode(&r.payload).unwrap().sealed, enclave_id)
+}
+
+/// The `INSTALL` request of the regtest mandate for a keys-only blob, signed by `owner`.
+fn install_request(owner: &P256Key, ir: proto::InitResponse) -> (Vec<u8>, [u8; 32]) {
     let genesis = Header {
         version: bitcoin::block::Version::TWO,
         prev_blockhash: bitcoin::BlockHash::all_zeros(),
@@ -3276,9 +3284,7 @@ fn install_first(owner: &P256Key, ir: proto::InitResponse) -> (Vec<u8>, [u8; 32]
     let mut m = Message::PolicyUpdate { enclave_id, nonce: 0, mandate: mandate.clone(), sig: [0; 64] };
     owner.sign(&mut m);
     let install = proto::SealedWith { sealed: ir.sealed, data: mandate, extra: Some(m.sig().to_vec()) };
-    let r = call(op::INSTALL, &install.encode());
-    assert!(r.ok, "{:?}", r.reasons);
-    (proto::SealedResponse::decode(&r.payload).unwrap().sealed, enclave_id)
+    (install.encode(), enclave_id)
 }
 
 /// The owner's `Arm` over this load's challenge for the state in hand.
@@ -3335,13 +3341,17 @@ fn finding_issue_166_the_restart_approval_names_the_wallet() {
         call(op::TEST_RESET_SESSION, &[]); // a restart: this wallet waits for its owner
         assert_eq!(call(op::JUDGE, &pay).reasons, vec!["NOT_ARMED"], "round {round}: after the restart");
         assert!(call(op::INIT, &other.encode()).ok);
+        // REQ-r23 B3 (issue #171): that INIT is a seal, and from its first seal on a load works only on the blob it
+        // sealed last, so this wallet's state is refused as STATE_ROLLBACK before the approval is asked for. Part A
+        // is what the status shows underneath: the load is not armed for this wallet (with B3 taken out, the two
+        // calls answer NOT_ARMED — `fuzz/injected-defects.sh` has that case)
         assert_eq!(
             call(op::JUDGE, &pay).reasons,
-            vec!["NOT_ARMED"],
-            "round {round}: the INIT of another wallet armed this one"
+            vec!["STATE_ROLLBACK"],
+            "round {round}: a load that sealed another wallet's blob worked on this one"
         );
-        assert_eq!(call(op::SIGN, &pay).reasons, vec!["NOT_ARMED"], "round {round}: SIGN");
-        assert!(!status_of(&state).boot_armed, "round {round}: the status says so too");
+        assert_eq!(call(op::SIGN, &pay).reasons, vec!["STATE_ROLLBACK"], "round {round}: SIGN");
+        assert!(!status_of(&state).boot_armed, "round {round}: the INIT of another wallet armed this one");
     }
 
     // vector 2: the other wallet installed, a restart, and an Arm signed by ITS owner: it arms that wallet only
@@ -3353,10 +3363,13 @@ fn finding_issue_166_the_restart_approval_names_the_wallet() {
     assert!(r.ok, "{:?}", r.reasons);
     let other_state = proto::SealedResponse::decode(&r.payload).unwrap().sealed;
     assert!(status_of(&other_state).boot_armed, "the other wallet is armed by its own owner");
-    assert_eq!(call(op::JUDGE, &pay).reasons, vec!["NOT_ARMED"], "the Arm of another wallet's owner armed this one");
-    assert!(!status_of(&state).boot_armed);
+    assert_eq!(call(op::JUDGE, &pay).reasons, vec!["STATE_ROLLBACK"], "B3: the load sealed the other wallet's state");
+    assert!(!status_of(&state).boot_armed, "the Arm of another wallet's owner armed this one");
+    // B3: this load takes no other blob any more, this wallet's own owner included
+    assert_eq!(bare_apply(&state, &arm_for(&owner, enclave_id, &state)).reasons, vec!["STATE_ROLLBACK"]);
 
-    // vector 4: this wallet's own owner arms it, and that does not arm the other one
+    // vector 4: after a restart this wallet's own owner arms it, and that does not arm the other one
+    call(op::TEST_RESET_SESSION, &[]);
     let r = bare_apply(&state, &arm_for(&owner, enclave_id, &state));
     assert!(r.ok, "{:?}", r.reasons);
     let state = proto::SealedResponse::decode(&r.payload).unwrap().sealed;
@@ -3404,6 +3417,31 @@ fn finding_issue_163_freeze_refuses_a_blob_below_the_mark() {
     assert!(!status_of(&back).frozen);
 }
 
+/// REQ-r23 B, B2 and B3 (issues #163, #171). The operation mark and the owner-message mark stay beside B3 as a second
+/// line (the auditor's answer B3-2). After a load's first seal B3 refuses every blob the marks would refuse, so no
+/// answer shows whether they still rise; this reads them.
+#[test]
+fn finding_issue_163_the_marks_rise_at_every_seal() {
+    let _guard = SESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (owner, recovery) = (p256_key(0xa5), p256_key(0xb6));
+    call(op::TEST_RESET_SESSION, &[]);
+    assert_eq!(rcore::test_support::marks(), (0, 0), "a fresh load");
+    let (state, enclave_id) = no_tpm_wallet(&owner, &recovery, [0x37u8; 32], [0x59; 32]);
+    let of = |blob: &[u8]| {
+        let s = rcore::test_support::unseal_state(blob).expect("a state");
+        (s.ops, s.nonce)
+    };
+    assert_eq!(rcore::test_support::marks(), of(&state), "after INSTALL");
+    let frozen = proto::SealedResponse::decode(&call(op::FREEZE, &state).payload).unwrap().sealed;
+    assert_eq!(of(&frozen), (of(&state).0.checked_add(1).unwrap(), 0));
+    assert_eq!(rcore::test_support::marks(), of(&frozen), "after FREEZE");
+    let mut m = Message::Unfreeze { enclave_id, nonce: 1, sig: [0; 64] };
+    owner.sign(&mut m);
+    let lifted = proto::SealedResponse::decode(&bare_apply(&frozen, &m).payload).unwrap().sealed;
+    assert_eq!(of(&lifted).1, 1);
+    assert_eq!(rcore::test_support::marks(), of(&lifted), "after an owner message");
+}
+
 /// REQ-r23 A, vector 5 (issue #166): a wallet created without a TPM and bound by a later `Anchor`. Its state from
 /// before the `Anchor`, and a new `INSTALL` of its first blob, are states without a TPM. After a restart the `INIT`
 /// of another wallet must not arm them. The threat model's row on the keys-only install (C-R13-1) rests on that.
@@ -3448,15 +3486,22 @@ fn finding_issue_166_the_lineage_before_an_anchor_is_not_armed_by_another_wallet
     let data = payout_psbt(&secp, &w, 1, 5, 2_000_000, 900_000, 2_000).serialize();
     // the state from before the Anchor
     let pay = proto::SealedWith { sealed: before.clone(), data: data.clone(), extra: None }.encode();
-    assert_eq!(call(op::JUDGE, &pay).reasons, vec!["NOT_ARMED"], "the state from before the Anchor");
-    assert!(!status_of(&before).boot_armed);
+    assert_eq!(call(op::JUDGE, &pay).reasons, vec!["STATE_ROLLBACK"], "B3: the load sealed another wallet's blob");
+    assert!(!status_of(&before).boot_armed, "the state from before the Anchor");
     // the first blob: its status says unarmed, and what a new INSTALL makes of it is unarmed too
     assert!(!status_of(&first_blob).boot_armed, "the keys-only blob");
     let mut again = proto::InitResponse::decode(&call(op::TEST_INIT, &treq.encode()).payload).unwrap();
     again.sealed = first_blob;
+    let (install, _) = install_request(&owner, again);
     call(op::TEST_RESET_SESSION, &[]); // the TEST_INIT above armed its own load: start over, then the foreign INIT
     assert!(call(op::INIT, &other.encode()).ok);
-    let (reinstalled, _) = install_first(&owner, again);
+    // B3: a new INSTALL of the first blob in this load is refused outright (the load sealed the other wallet's blob)
+    assert_eq!(call(op::INSTALL, &install).reasons, vec!["STATE_ROLLBACK"], "the first blob in another wallet's load");
+    // and in a load of its own it starts a lineage that is unarmed (C-R13-1)
+    call(op::TEST_RESET_SESSION, &[]);
+    let r = call(op::INSTALL, &install);
+    assert!(r.ok, "{:?}", r.reasons);
+    let reinstalled = proto::SealedResponse::decode(&r.payload).unwrap().sealed;
     assert!(!status_of(&reinstalled).boot_armed, "a new INSTALL of the first blob");
     let pay = proto::SealedWith { sealed: reinstalled, data, extra: None }.encode();
     assert_eq!(call(op::JUDGE, &pay).reasons, vec!["NOT_ARMED"], "the re-installed lineage");
