@@ -22,11 +22,11 @@ an owner-signed `PolicyUpdate` with the next nonce (`DESIGN.md §6`). `owner-cli
 prints, field by field, the installed mandate next to a file, marking every `DIFF` — the same habit
 as TPM_sign's `permission show`.
 
-## 2. Example — a merchant with daily sweeps to cold storage and small customer payouts
+## 2. Example — a merchant with daily sweeps to cold storage, refunds and a few signed payouts
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "network": "signet",
   "wallet": {
     "fingerprint": "d34db33f",
@@ -35,18 +35,20 @@ as TPM_sign's `permission show`.
   },
   "destinations": {
     "trusted": [
-      { "label": "cold", "descriptor": "wpkh([aabbccdd/84'/1'/0']tpub.../0/*)", "gap": 20,
+      { "label": "cold", "descriptor": "wpkh([73c5da0a/84'/1'/0']tpubDC8msFGeGuwnKG9Upg7DM2b4DaRqg3CUZa5g8v2SRQ6K4NSkxUgd7HsL2XVWbVm39yBA4LAxysQAm397zwQSQoQgewGiYZqrA9DsP4zbQ1M/0/*)", "gap": 20,
         "maxPerTx": 100000000, "maxPerWindow": 500000000 },
-      { "label": "exchange-deposit", "address": "tb1q...",
+      { "label": "exchange-deposit", "address": "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx",
         "maxPerTx": 20000000, "maxPerWindow": 50000000 }
     ],
-    "unlisted": { "maxPerTx": 1000000, "maxPerWindow": 5000000 }
+    "return":  { "maxPerTx": 1000000, "maxPerWindow": 5000000 },
+    "voucher": { "maxPerWindow": 5000000 }
   },
   "limits": {
     "maxPerTx": 100000000,
     "window": { "blocks": 144, "maxOutflow": 500000000 },
     "maxFeeAbs": 100000,
     "maxFeeRate": 100,
+    "maxFeePerWindow": 500000,
     "maxInputs": 64,
     "maxOutputs": 32,
     "ownIndexGap": 100,
@@ -58,12 +60,28 @@ as TPM_sign's `permission show`.
     "opReturn": "none",
     "rbf": true
   },
-  "chain": { "checkpoint": { "hash": "0000...", "height": 250000 } },
-  "freshness": { "required": true, "witnessPubKey": "04...", "maxTipLag": 6 },
-  "validity": { "notAfterHeight": 300000 },
+  "freshness": { "required": false, "maxTipLag": 6 },
+  "validity": { "notAfterHeight": 390000 },
   "timelockBlocks": 144
 }
 ```
+
+This file is read by `owner-cli` as it stands (a test of the tool reads it out of this page). Before you use it:
+
+- **It is a version 2 mandate and needs a build with REQ-r20** (the project's node runs one since 2026-12-27). The
+  release `v0.1.0` knows version 1 only and refuses this file at the install. For `v0.1.0` write `"version": 1`,
+  take out `return` and `voucher`, and add `"unlisted": { "maxPerTx": 0, "maxPerWindow": 0 }` to `destinations`.
+  Keep `maxFeePerWindow`: that release enforces it.
+- **The key and the address are published test values** (the test vector of BIP 84 and the example address of
+  BIP 173). Nobody should send coins to them: put your own cold-storage descriptor and your own addresses in their
+  place, and your wallet's fingerprint in `wallet.fingerprint`.
+- **There is no `chain` here.** `owner-cli policy-build` reads the checkpoint from your node or a block explorer and
+  writes it in; a `chain` you type by hand needs all six fields of `chain.checkpoint` (§3).
+- **`validity.notAfterHeight` must lie above the checkpoint**, or the mandate is refused. 390000 is about a year
+  ahead of signet's height at the end of 2026; set it from the height you see.
+- **One entry for every address.** The first trusted entry that covers an address decides its caps. Do not list an
+  address by itself when one of your descriptors already covers it, and do not list it twice.
+- `freshness.required` is `false`: the witness is a developer option and not part of the product.
 
 ## 3. Fields
 
@@ -71,7 +89,7 @@ as TPM_sign's `permission show`.
 
 | Field | Required | Type | Meaning |
 |---|---|---|---|
-| `version` | yes | `1` \| `2` | the mandate's version. Version 2 has `return` and `voucher` in place of `unlisted` (see `destinations`, version 2); anything else is refused |
+| `version` | yes | `1` or `2` | the mandate's version. Version 2 has `return` and `voucher` in place of `unlisted` (see `destinations`, version 2) and needs a build with REQ-r20; anything else is refused |
 | `network` | yes | `mainnet` \| `testnet4` \| `signet` \| `regtest` | selects chain parameters and the address encoding; must equal the network sealed at init |
 | `wallet` | yes | object | the wallet this mandate governs; must equal the sealed wallet |
 | `destinations` | yes | object | destination classes and their caps |
