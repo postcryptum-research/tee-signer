@@ -10,8 +10,8 @@ issues from the first day.
 
 The project's owner decided these rules on 2026-12-30
 ([#160](https://github.com/postcryptum-research/tee-signer/pull/160)). Where a rule is older, the text links to
-the document that holds it. What is still **open** says so and carries a proposal, and the maintainers settle it
-before the first wallet holds real coins. The list at the end gathers what is left to do.
+the document that holds it. The list at the end gathers what is left to do before the first wallet holds real
+coins.
 
 "Owner" on this page is the person who holds a wallet's owner key. "Maintainers" are the people who run this
 project.
@@ -40,7 +40,7 @@ flaw in a library that the enclave contains.
 | Move the coins with the signer | the owner, through BTCPay | a payment to a trusted address | the caps, so a large balance takes several windows | yes |
 | Move the coins without the signer | the owner, with the recovery key and `wallet.json` | restores the seed on another machine and sends every coin to a new wallet | the recovery key leaves its safe place, and the old seed is used up | yes, but the move is not rehearsed yet |
 | A release with the fix | the maintainers | gives owners a build or a program they can check | as fast as each owner acts | yes: [`RELEASES.md`](RELEASES.md) |
-| A list of withdrawn builds in `owner-cli` | the maintainers | the tool refuses or names a build that should not be used any more | reaches only those who update the tool | not yet ([#172](https://github.com/postcryptum-research/tee-signer/issues/172)) |
+| A list of withdrawn builds in `owner-cli` | the maintainers | the tool refuses or names a build that should not be used any more | reaches only those who update the tool | yes: `init` refuses, `attest` and `monitor` name it (`WITHDRAWN_BUILD`); every message says the date of the list the tool carries |
 
 Which lever helps depends on the fault. A freeze and a cap are rules that the enclave applies. If the finding is
 that the enclave does not apply its rules, only moving the coins helps.
@@ -70,8 +70,8 @@ What exists:
   ([`SECURITY.md`](../SECURITY.md)).
 - **Release notes.** They say what changed and what an owner must do ([`RELEASES.md`](RELEASES.md), "What a
   release is").
-- **The measurement.** `owner-cli attest` refuses a build other than the one the owner expects. It does not know
-  whether that build is still recommended.
+- **The measurement.** `owner-cli attest` refuses a build other than the one the owner expects. It names a build
+  that is on its list of withdrawn builds, and says how old that list is.
 
 **How an owner is reached.** The project has no list of owners and no contact for a wallet. So every notice is
 published as a security advisory of the repository and in the release notes, and the README tells owners how to
@@ -105,17 +105,18 @@ The fix, its design and its tests become public together with the release.
 
 ## The version a fix replaces
 
-An old build runs for as long as its owner leaves a wallet in it. Nobody else can switch it off. What is open in
-the release `v0.1.0` can be read only in documents today, for instance #63 in [`RELEASES.md`](RELEASES.md). No tool
-says it.
+An old build runs for as long as its owner leaves a wallet in it. Nobody else can switch it off, so the record and
+the owner's tool have to say when a build should not be used any more.
 
-**How a build is withdrawn.** The record in [`RELEASES.md`](RELEASES.md) gets a column "Withdrawn" with the date and
-the reason, and `owner-cli` carries the same list by measurement. `init` refuses a withdrawn build, `attest` and
+**How a build is withdrawn.** The record in [`RELEASES.md`](RELEASES.md) has a column "Withdrawn" with the date,
+the wallets it is for and the reason, and `owner-cli` carries the same list by measurement
+(`owner/owner-cli/src/withdrawn.rs`; a test holds the two equal). `init` refuses a withdrawn build, `attest` and
 `monitor` name it at every run. A build that was replaced for another reason than a finding is not on the list.
-Neither the column nor the list exists yet ([#172](https://github.com/postcryptum-research/tee-signer/issues/172)).
+The first entry is the release `v0.1.0`.
 
-**Open: which wallets an entry is for.** A finding can concern only some wallets, for instance those without a TPM.
-Proposal: the entry says so, and the tool refuses or names the build only for those.
+**Which wallets an entry is for.** A finding can concern only some wallets, for instance those without a TPM. The
+entry says so: it is for every wallet, or for wallets without the chain index (no TPM, or bound to the counter
+alone). The tool refuses or names the build only for those.
 
 ## Disclosure
 
@@ -137,7 +138,7 @@ A fault in somebody else's code goes to that project first, in private.
 |---|---|
 | The finding, its design, its fix and the auditor's answer | the issue, the pull request and [`audit/`](audit/PROTOCOL.md), with what is still carried in [`audit/CONDITIONS.md`](audit/CONDITIONS.md) |
 | The release, its measurement and what is still open in it | [`RELEASES.md`](RELEASES.md) and [`REPRODUCIBLE-BUILD.md`](REPRODUCIBLE-BUILD.md) |
-| The incident: what was reported and when (UTC), which lever was pulled, when owners were told, what was learned | **open.** Proposal: one page for each under `docs/incidents/` |
+| The incident: what was reported and when (UTC), which lever was pulled, when owners were told, what was learned | one page for each under `docs/incidents/` (no incident so far, so no page yet) |
 
 ## Before the first wallet with real coins
 
@@ -156,15 +157,15 @@ What the rules above still need:
 
 - [ ] The release workflow can tag a branch that starts at the last release. Today it tags merges to `main` only
       ([`release.yml`](../.github/workflows/release.yml)), and by then `main` can hold more than the urgent fix.
-- [ ] The list of withdrawn builds exists ([#172](https://github.com/postcryptum-research/tee-signer/issues/172)).
+- [x] The list of withdrawn builds exists ([#172](https://github.com/postcryptum-research/tee-signer/issues/172)).
 - [ ] The README tells owners how to follow the security advisories and the releases.
 - [ ] [`SECURITY.md`](../SECURITY.md) gives the levels and times above in place of its one time for every report.
 
-**Open:** what should be added. Proposal:
+What the project's owner added on 2026-12-30:
 
 - [ ] No Critical or High finding is open in the build for the kind of wallet that holds the coins. Today that would
       be #163, #166 and #171, for a wallet without a TPM.
 - [ ] The design of [REQ-r21](audit/REQ-r21-enclave-time-design-2026-12-28.md) is built and deployed, so that the
       code closes #122 and #138 and not only the text describes them.
 - [ ] The loss of the owner key is rehearsed as well (#154).
-- [ ] Everything on this page that still says "open" is decided, and the page is read again.
+- [ ] This page is read again.

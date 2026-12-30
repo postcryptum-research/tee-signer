@@ -26,6 +26,7 @@ mod monitor;
 mod piv_attest;
 mod psbt;
 mod tpm_provenance;
+mod withdrawn;
 
 // ---------------------------------------------------------------- keys
 
@@ -3601,6 +3602,8 @@ fn main() -> Result<()> {
             if *counter_only && rec.genesis.as_ref().is_some_and(|g| g.chain.is_none()) {
                 rec.counter_only_chosen = Some(format!("{} init --counter-only", now_utc()));
             }
+            // #172: no record for a wallet of this kind in a build the project has withdrawn
+            withdrawn::refuse_init(&rec.mrenclave, rec.genesis.as_ref().is_some_and(|g| g.chain.is_some()))?;
             if is_auto_arm(&rec.tier) {
                 eprintln!("AUTO_ARM: this enclave was built with the pause after a restart compiled OUT (REQ-r7 §2.6). Rollback protection is OFF: the loss bound against root is the hot-wallet float. It has its own MRENCLAVE and is never ceremony-signed.");
                 if !*accept_auto_arm {
@@ -4572,6 +4575,8 @@ fn attest_record(
         bail!("step 3 refused: MRENCLAVE quote {q_mr} / card {} / expected {expected_mr}", hex::encode(card.mrenclave));
     }
     println!("step 3 ok: MRENCLAVE {q_mr}");
+    // #172: attest names a withdrawn build at every run; it does not refuse, the owner needs it to move the coins
+    eprintln!("{}", withdrawn::attest_line(&q_mr, w.genesis.as_ref().is_some_and(|g| g.chain.is_some())));
 
     // 4. MRSIGNER / ProdID / SVN
     let q_ms = hex::encode(body.mr_signer);

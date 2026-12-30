@@ -161,7 +161,8 @@ adversaries, invariants and residual risks: [`docs/THREAT-MODEL.md`](docs/THREAT
 fixes of its findings. Its notes: [`releases/v0.1.0.md`](releases/v0.1.0.md); what a release is, and the record of
 what was found after one: [`docs/RELEASES.md`](docs/RELEASES.md). Found after it: [issue #63](https://github.com/postcryptum-research/tee-signer/issues/63)
 (High): on a wallet bound to the TPM counter, root could sign the window's budget once per copy of one state.
-R18 fixes it on `main`; no release carries the fix yet. The trusted core of `v0.1.0` is on crates.io as
+R18 fixes it on `main`; no release carries the fix yet. `v0.1.0` was withdrawn on 2026-12-30, so create no new
+wallet in it ([why, and what to use instead](docs/RELEASES.md#the-record)). The trusted core of `v0.1.0` is on crates.io as
 [`tee-signer`](https://crates.io/crates/tee-signer); the library alone protects nothing.
 
 **The project's T2 node** runs, since 2026-12-27, the ceremony-signed build from `main` at `29113da` (R19 and R20),
