@@ -251,9 +251,9 @@ case_ "R16 (issue #41): a state of an older version number is decoded" \
 # --- R17 (the re-audit of 2026-12-06): H-1 the class property, F1 the gate at SIGN, F3 the freeze after the
 # verification, F4 no activation on a frozen chain ---
 case_ "R17 H-1: the removal check dropped (a trusted entry removed is a tightening again)" \
-  core/src/mandate.rs 's/^        clear\(new\.destinations\.trusted\.iter\(\)\.any\(\|n\| n\.label == o\.label\)\);$/        let _ = o;/' '        let _ = o;'
+  core/src/mandate.rs 's/^    clear\(ot\.len\(\) == nt\.len\(\)\);$/    clear(ot.len() >= nt.len());/' 'clear(ot.len() >= nt.len());'
 case_ "R17 H-1: the matcher equality relaxed (a narrower descriptor of the same kind is a tightening again)" \
-  core/src/mandate.rs 's/^                clear\(o\.matcher == n\.matcher\);$/                clear(core::mem::discriminant(\&o.matcher) == core::mem::discriminant(\&n.matcher));/' 'clear(core::mem::discriminant(&o.matcher) == core::mem::discriminant(&n.matcher));'
+  core/src/mandate.rs 's/^        clear\(o\.matcher == n\.matcher\);$/        clear(core::mem::discriminant(\&o.matcher) == core::mem::discriminant(\&n.matcher));/' 'clear(core::mem::discriminant(&o.matcher) == core::mem::discriminant(&n.matcher));'
 case_ "R17 F1: SIGN no longer reads the liveness gate (a judged payout is signed after FREEZE)" \
   enclave/rcore/src/ops.rs 's/^    if let Err\(r\) = liveness_gate\(&s\) \{$/    if let (Err(r), true) = (liveness_gate(\&s), false) {/' 'if let (Err(r), true) = (liveness_gate(&s), false) {'
 case_ "R17 F1: the gate's owner-freeze branch dropped (JUDGE and SIGN both)" \
