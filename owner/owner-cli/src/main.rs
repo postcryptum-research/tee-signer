@@ -3379,6 +3379,11 @@ fn main() -> Result<()> {
             tpm_provenance,
             counter_only,
         } => {
+            // before anything is asked of the enclave (it gives the blob out once): never over an existing record —
+            // that file may hold the only copy of ANOTHER wallet's recovery blob (review of #145)
+            if out.exists() {
+                bail!("REFUSED: {} exists. `init` writes the record of a NEW wallet and never over another file: the one there may hold the only copy of an older wallet's recovery blob. Keep it under another name (for example wallet-<its fingerprint>.json) or give another --out; nothing was sent to the signer", out.display());
+            }
             let recovery_pk = &value_or_file(recovery_pk, recovery_pk_file, "--recovery-pk or --recovery-pk-file")?;
             // R14: the TPM the wallet is born bound to, verified on THIS machine before anything is sent
             let genesis = match (tpm_info_file, tpm_proof_file, tpm_proof_nonce_file) {
@@ -3548,8 +3553,9 @@ fn main() -> Result<()> {
                 ));
                 println!("WARNING: {} (not attested)", rec.trust_label.as_deref().unwrap_or(""));
             }
-            std::fs::write(out, serde_json::to_string_pretty(&rec)?)?;
+            write_record(out, &rec)?; // synced before the line below says it was written: the blob's only copy
             println!("wallet record written to {}", out.display());
+            println!("The recovery blob (the wallet's seed, encrypted to your recovery key) is in this file, and the signer does not store it: the only other copy is the init answer this record was made from, if it came as a file. Copy {} to a second place now — if this machine is lost and the server fails after it, the recovery key has nothing left to open — and then delete the init answer file, here and on the server. The record shows the wallet's addresses and balance (through the xpub) to whoever reads it, and next to the recovery key it is the seed behind that key's passphrase.", out.display());
             println!("tier:        {}", rec.tier);
             println!("MRENCLAVE:   {}", rec.mrenclave);
             println!("xpub:        {}", rec.xpub);
@@ -3684,6 +3690,9 @@ fn main() -> Result<()> {
                     None => false,
                 };
                 install_allowed(cli.wallet_record.is_some(), history, nonce_typed)?;
+                // what the tool cannot see and the owner knows (the co-author's re-read of #144): a record without
+                // history cannot tell a first install from a state rolled back to before one
+                println!("FIRST INSTALL: the signer says that no mandate was ever installed on this wallet. If this wallet ever had a mandate, or has ever paid out, STOP and do not sign: a state from before your install is answering.");
             }
             println!(
                 "signing mandate {} for enclave {} at nonce {nonce}",
@@ -4300,34 +4309,16 @@ fn attest(
     Ok(())
 }
 
-/// The one measurement whose `REPORT` returns the card of a chain-born wallet without the chain's birth (issue #78):
-/// the R18 build, deployed 2026-12-15. Every later build returns the card `INIT` signed (REQ-r19 B).
-const MRENCLAVE_WITH_THE_SHORT_REPORT_CARD: &str = "7aab5535e4b64ff74d03f2e88dd0119e9e575a1ac947aedc8070d364ad2363a9";
-
-/// Step 5 of the verifier (issue #78): is the card that came with the quote the card of the record? **Byte-equal** —
-/// the only accepted form for every build from REQ-r19 on, whose `REPORT` builds the card with the function `INIT`
-/// uses. One exception, held to one measurement by value ([`MRENCLAVE_WITH_THE_SHORT_REPORT_CARD`]): that build's
-/// `REPORT` left the chain's birth out of the card, so for a wallet born with a chain under it the quoted card is the
-/// record's card without that field. The birth is not lost by it: the quote binds the identity key to the
-/// measurement, and the caller verifies that key's signature of INIT over the record's card, the birth included.
-/// Nothing else may differ, and a quoted card that names a birth the record does not is refused. Returns the record's
-/// card, the one the signature is over. The exception goes when no wallet of that measurement is left.
+/// Step 5 of the verifier (issue #78): is the card that came with the quote the card of the record? **Byte-equal**,
+/// for every build: `REPORT` builds the card with the function `INIT` uses (REQ-r19 B). The one exception there was
+/// — the R18 build `7aab5535…`, whose `REPORT` left the chain's birth out — went with that build's last wallet
+/// (retired 2026-12-27). Returns the record's card, the one INIT's signature is over.
 fn quoted_card_is_the_records(rec_card: &[u8], quoted: &[u8]) -> Result<IdentityCard> {
-    let refuse =
-        || anyhow!("step 5 refused: the enclave's card differs from the wallet record's (xpub/identity/tier changed?)");
-    let mut rec =
+    let rec =
         IdentityCard::decode(rec_card).map_err(|_| anyhow!("step 5 refused: the record's card does not decode"))?;
-    if rec_card == quoted {
-        return Ok(rec);
+    if rec_card != quoted {
+        bail!("step 5 refused: the enclave's card differs from the wallet record's (xpub/identity/tier changed?)");
     }
-    if hex::encode(rec.mrenclave) != MRENCLAVE_WITH_THE_SHORT_REPORT_CARD {
-        return Err(refuse()); // any other build: byte equality or nothing
-    }
-    let Some(birth) = rec.chain_birth.take() else { return Err(refuse()) };
-    if rec.genesis.as_ref().is_none_or(|(g, _)| g.chain.is_none()) || rec.encode() != quoted {
-        return Err(refuse());
-    }
-    rec.chain_birth = Some(birth);
     Ok(rec)
 }
 
@@ -5380,18 +5371,21 @@ pub(crate) mod reaudit_r13 {
         assert!(check_card_chain(&card, true).unwrap_err().to_string().starts_with("CARD_CHAIN_INCONSISTENT"));
     }
 
-    /// Issue #78: the card that comes with a quote of a wallet born with a chain is INIT's card without the chain's
-    /// birth (the enclave's REPORT, as built in R18). The verifier takes exactly that difference and no other, and
-    /// only under that build's measurement.
+    /// Issue #78, after the R18 build was retired: the card that comes with a quote is the record's card byte for
+    /// byte, under every measurement — the retired build's own included, whose short card (INIT's card without the
+    /// chain's birth) was once accepted.
     #[test]
-    fn the_quoted_card_of_a_chain_born_wallet_lacks_only_the_birth() {
+    fn the_quoted_card_is_the_records_byte_for_byte() {
         let ak = [0x04; 65];
         let mut nv = [0x5a; 34];
         nv[0] = 0x00;
         nv[1] = 0x0b;
         let mut k_pk = [0x37u8; 65];
         k_pk[0] = 0x04;
-        let r18: [u8; 32] = hex::decode(MRENCLAVE_WITH_THE_SHORT_REPORT_CARD).unwrap().try_into().unwrap();
+        let r18: [u8; 32] = hex::decode("7aab5535e4b64ff74d03f2e88dd0119e9e575a1ac947aedc8070d364ad2363a9")
+            .unwrap()
+            .try_into()
+            .unwrap();
         let card_of = |mrenclave: [u8; 32], chain: Option<u32>, birth: bool| IdentityCard {
             mrenclave,
             network: 3,
@@ -5404,43 +5398,23 @@ pub(crate) mod reaudit_r13 {
             genesis: Some((signer_core::proto::GenesisId { ak_pk: ak, nv_name: nv, chain }, 2000)),
             chain_birth: birth.then_some((k_pk, [0x11; 32])),
         };
-        // REQ-r19 B4: the short card is the R18 build's alone. Under any other measurement — one bit away, or the
-        // next build — the same pair of cards is refused: byte equality or nothing.
-        for other in [[7u8; 32], {
-            let mut m = r18;
-            m[31] ^= 1;
-            m
-        }] {
-            let (full, short) = (card_of(other, Some(0x0180_0201), true), card_of(other, Some(0x0180_0201), false));
-            assert!(quoted_card_is_the_records(&full.encode(), &short.encode()).is_err(), "another measurement");
+        for m in [r18, [7u8; 32]] {
+            let (full, short) = (card_of(m, Some(0x0180_0201), true), card_of(m, Some(0x0180_0201), false));
             assert_eq!(quoted_card_is_the_records(&full.encode(), &full.encode()).unwrap(), full);
+            let e = quoted_card_is_the_records(&full.encode(), &short.encode()).unwrap_err().to_string();
+            assert!(e.starts_with("step 5 refused"), "the short card, under {}: {e}", hex::encode(m));
+            assert!(quoted_card_is_the_records(&short.encode(), &full.encode()).is_err(), "the reverse");
+            let plain = card_of(m, None, false).encode();
+            assert_eq!(quoted_card_is_the_records(&plain, &plain).unwrap().encode(), plain);
+            let init = full.encode();
+            for i in 0..init.len() {
+                let mut q = init.clone();
+                q[i] ^= 1;
+                assert!(quoted_card_is_the_records(&init, &q).is_err(), "byte {i} of the quoted card changed");
+            }
+            assert!(quoted_card_is_the_records(&init, &init[..init.len().saturating_sub(1)]).is_err(), "truncated");
         }
-        let card = |chain: Option<u32>, birth: bool| card_of(r18, chain, birth);
-        let init = card(Some(0x0180_0201), true).encode();
-        let quoted = card(Some(0x0180_0201), false).encode();
-        assert_eq!(init.len().checked_sub(quoted.len()), Some(97), "the birth is 65 + 32 bytes");
-        // the enclave's two cards: accepted, and what comes back is INIT's card (the signed one)
-        assert_eq!(quoted_card_is_the_records(&init, &quoted).unwrap().encode(), init);
-        assert_eq!(quoted_card_is_the_records(&init, &init).unwrap().encode(), init, "byte-equal stays accepted");
-        // a counter-only wallet: byte-equal or nothing
-        let plain = card(None, false).encode();
-        assert_eq!(quoted_card_is_the_records(&plain, &plain).unwrap().encode(), plain);
-        let refused = |rec: &[u8], q: &[u8]| quoted_card_is_the_records(rec, q).unwrap_err().to_string();
-        // the reverse (a quoted card naming a birth the record does not) is not the same wallet
-        assert!(refused(&quoted, &init).starts_with("step 5 refused"), "the record without the birth");
-        assert!(refused(&plain, &quoted).starts_with("step 5 refused"), "a chain the record does not name");
-        assert!(refused(&init, &plain).starts_with("step 5 refused"), "the chain handle dropped");
-        // any other field differing is refused, with or without the birth
-        for i in 0..quoted.len() {
-            let mut q = quoted.clone();
-            q[i] ^= 1;
-            assert!(quoted_card_is_the_records(&init, &q).is_err(), "byte {i} of the quoted card changed");
-        }
-        let mut other = card(Some(0x0180_0201), true);
-        other.chain_birth = Some((k_pk, [0x12; 32]));
-        assert!(quoted_card_is_the_records(&init, &other.encode()).is_err(), "another birth value");
-        assert!(quoted_card_is_the_records(&init, &quoted[..quoted.len().saturating_sub(1)]).is_err(), "truncated");
-        assert!(refused(&[0u8; 3], &quoted).contains("does not decode"));
+        assert!(quoted_card_is_the_records(&[0u8; 3], &[0u8; 3]).unwrap_err().to_string().contains("does not decode"));
     }
 
     /// REQ-r18 (the co-author's review of #67): the anchor that would bind a state WITHOUT a chain to the counter

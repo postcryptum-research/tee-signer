@@ -14,6 +14,9 @@ export SIGNERD_URL=http://127.0.0.1:7391 SIGNERD_TOKEN_FILE=$S/state/token OWNER
 "$OC" keygen --out "$S/owner.key" --role owner >/dev/null; "$OC" keygen --out "$S/recovery.key" --role recovery >/dev/null
 OPK=$("$OC" pubkey --key "$S/owner.key"); RPK=$("$OC" pubkey --key "$S/recovery.key")
 "$OC" init --network regtest --owner "$S/owner.key" --recovery-pk "$RPK" --out "$S/wallet.json" | grep -E "tier|xpub|fingerprint"
+# init never writes over a record: the file may hold the only copy of another wallet's recovery blob (#132)
+if "$OC" init --network regtest --owner "$S/owner.key" --recovery-pk "$RPK" --out "$S/wallet.json" > "$S/refused.txt" 2>&1; then echo "UNEXPECTED: init wrote over a record"; exit 1; fi
+grep -q "REFUSED: .*wallet.json exists" "$S/refused.txt" || { echo "UNEXPECTED refusal:"; cat "$S/refused.txt"; exit 1; }; echo "  refused: a second init over the record"
 "$OC" recovery-verify --wallet "$S/wallet.json" --recovery-key "$S/recovery.key"
 FP=$(python3 -c "import json;print(json.load(open('$S/wallet.json'))['fingerprint'])")
 cat > "$S/mandate.json" <<JSON

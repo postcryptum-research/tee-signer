@@ -41,6 +41,7 @@ case "${1:-help}" in
     [ -f "$S/file-owner.key" ] || "$OC" keygen --out "$S/file-owner.key" --role owner >/dev/null
     RPK=$("$OC" pubkey --key "$S/recovery.key")
     # init takes the owner as a LOCATOR: the PIV slot is attested to Yubico's pinned root here, or refused
+    [ ! -f "$S/wallet.json" ] || mv "$S/wallet.json" "$S/wallet-before-$(date +%s).json"   # init never writes over a record
     run "$OC" init --network regtest --owner "$PIV" --recovery-pk "$RPK" --out "$S/wallet.json" | grep -E "tier|xpub|fingerprint|TOFU|ATTESTED|owner key" || true
     FP=$(python3 -c "import json;print(json.load(open('$S/wallet.json'))['fingerprint'])")
     cat > "$S/mandate.json" <<JSON

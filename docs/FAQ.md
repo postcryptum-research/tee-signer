@@ -167,6 +167,34 @@ command reads it. `recovery-verify` decrypts the blob with the recovery key, der
 from the mnemonic, compares it with the xpub the enclave reported, and prints only whether they
 match — never the words. Do it before any money arrives.
 
+**Then copy `wallet.json` to a second place.** The recovery blob is made once, at `init`; the signer does not
+store it. After this step it is in `wallet.json` and in the answer file `init-response.json`, which still lies in
+the exchange folder on the server and on the laptop — the same two machines, so that is no backup. If the laptop
+is lost and the server fails afterwards — or a cloud VM comes back on another physical host — the recovery key
+has nothing left to open, and the coins are gone with both recovery drives intact.
+
+- *For the seed, one copy is enough:* the blob never changes. Once the copy exists, delete the answer file in
+  both places (`rm ~/tee-owner/exchange/init-response.json`, and `ssh you@your-server rm
+  tee-signer-exchange/init-response.json`): for someone who finds a drive with the recovery key, that file is the
+  other half.
+- *For the check against a rollback, copy again:* a copy made now holds no policy and no counts. Its first status
+  read takes both from whatever the signer shows at that moment — a rolled-back state or someone else's mandate
+  becomes its starting point without a word. So copy `wallet.json` and the signed mandate file again after the
+  install and after every change of the mandate; and after restoring an older copy, compare the mandate in the
+  first status with that file before you approve anything (`arm`, `anchor`). The status shows only the mandate's
+  hash, `mandate_hash`; `./owner-cli policy-show --json <the signed mandate file> --installed-file <policy.json from the server>` prints
+  the hash of your file in its `hash` row (after `file:` when it differs from `policy.json`), and that value must
+  equal `mandate_hash` (with the tunnel of the monitor open, one pass of `monitor --once` with that file does the
+  same comparison and says `MANDATE_FILE_DIFFERS`). A copy older than your last change
+  reports `POLICY DIFFERS` — that is the copy being old, not an attack, but check it the same way.
+
+Where the copy goes is your decision; know two things about it. The file shows a reader the wallet's addresses
+and balance, through the xpub, and the hint on where the PIN is kept if you set one. And on the same medium as
+the recovery key it is the seed behind that key's passphrase alone — the reason that passphrase must be long
+(above). If you later want the two apart, deleting the copy does not do it — a deleted file can often be read
+back from a flash drive; what does is a fresh medium for the key, checked with `recovery-verify`, and the old
+medium destroyed.
+
 **5. Import the wallet into BTCPay as cold.** In the store's wallet setup, import
 `[<fingerprint>/84'/1'/0']<xpub>` (signet; both values are in `wallet.json`) as a watch-only
 wallet. The plugin's settings page shows whether the signer's xpub matches the store wallet;
@@ -731,17 +759,24 @@ take both files together (an older `policy.json` is refused, `POLICY_SHOWN_MISMA
 without `--wallet-record` (`POLICY_UPDATE_UNVERIFIED`; for an install `POLICY_INSTALL_UNVERIFIED`), and nothing while a change is
 pending (`POLICY_PENDING`: cancel it or wait for it). If the status says that nothing is installed while your record
 holds a policy, the tool stops (`POLICY_INSTALL_OVER_HISTORY`): a state from before your install is answering —
-look at the server; `--nonce 0` repeats an install message that was lost.
+look at the server; `--nonce 0` repeats an install message that was lost. When the change loosens the mandate the
+tool says so and waits for you to type `LOOSEN`; in a script, where there is no terminal, the same is said with
+`--confirm-loosening`. `policy-show` stays as a look without a key.
 
 One limit of that last check, said plainly. It rests on your record holding history. A record with none — a copy
 of `wallet.json` made right after `init` and restored later — looks to the tool exactly like a wallet before its
 first install. On a wallet **born bound to a TPM** the enclave itself refuses an install over an installed state
 (the counter's proof and the chain index say the state is old). On a wallet **without a TPM** nothing does: a
 server that restarts the signer on the state from before your install gets your next mandate as a first install,
-with no difference shown and no timelock. That is the absence of a counter the server cannot turn back, not
-something a host tool can supply; the bound for it is the TPM binding at `init`. When the change loosens the mandate the tool says so and
-waits for you to type `LOOSEN`; in a script, where there is no terminal, the same is said with
-`--confirm-loosening`. `policy-show` stays as a look without a key.
+with no difference shown and no timelock. What closes it is a counter the server cannot turn back — the TPM
+binding at `init`. Without one, two things narrow it, and both are yours to do:
+
+- **Copy `wallet.json` again after the install** (the setup's step 4 says the same). From then on the record holds
+  a policy, and a restored copy of it stops the tool with `POLICY_INSTALL_OVER_HISTORY`. Only a copy from before
+  the install is blind.
+- **Read the line the tool prints at an install.** At nonce 0 `policy-sign` says `FIRST INSTALL: the signer says
+  that no mandate was ever installed on this wallet` before it asks for the key. You know what the tool cannot
+  see: if this wallet ever had a mandate, or has ever paid out, do not sign.
 
 The result file says applied (a tightening) or pending with its activation height (a
 loosening). The file is intent; the sealed state is law: editing a JSON file changes nothing
@@ -765,12 +800,14 @@ by design. So an upgrade is a retire-and-reinit, and the coins of the old wallet
    TEE_FRAGMENT=opt-add-tee-signer-t2.custom TEE_EXTRA_FRAGMENTS=opt-save-storage-xxs btcpay/docker/stack.sh up --no-deps tee-signer
    ```
    The sidecar starts with an empty state and mints a new token; the old token stops working.
-3. **Init, verify, mandate, BTCPay:** setup 1 steps 3–7 again (`init`, `quote`, the laptop's
+3. **Laptop: set the old record aside first.** `mv ~/tee-owner/wallet.json ~/tee-owner/wallet-<old fingerprint>.json`,
+   and keep it next to the new one: it holds the recovery blob of the old seed, which you still need if any coin is
+   left on the old wallet. (`init` refuses to write over an existing file, for this reason.)
+4. **Init, verify, mandate, BTCPay:** setup 1 steps 3–7 again (`init`, `quote`, the laptop's
    verification against the new build's MRENCLAVE, `recovery-verify`, the mandate signed at nonce 0,
    the store wallet re-imported with the new xpub, the plugin given the new token). A rescan (step 5)
    if coins arrived before the import. Then the restart drill of step 8 once, so you have seen the
    pause and the `arm` on this build.
-4. Keep the old wallet record (it holds the recovery blob of the old seed) next to the new one.
 
 The project's own run of this on 2026-11-10 is `scripts/t2-r7-redeploy.sh` (the dev stack: the
 laptop carries the files through a relay box); it is a worked example, not a product tool — and not
@@ -831,15 +868,6 @@ that this handle is free: the signer creates the index itself at `init`, because
 makes for that wallet. A wallet has a chain only if it was born with one — on a server whose transport names
 `chain=` (the overlay below does). A wallet born without a TPM and anchored afterwards is bound to the counter
 alone: its first `anchor` refuses until you add `--counter-only`, once, and the record keeps that choice.
-
-To attest a wallet born with a chain on the build `7aab5535…`, use `owner-cli` built from `main` at `2e13343` or
-later. On that build the card that comes with a quote leaves out the chain's birth (the chain key and the first
-value), which the card of `init` carries (issue #78). An older `owner-cli` compares the two byte for byte and
-stops at `step 5 refused: the enclave's card differs from the wallet record's`; nothing is recorded, and nothing
-is wrong with the wallet. The current tool accepts exactly that one difference and checks the birth through the
-signature the enclave put on the full card at `init`, under the identity key the quote vouches for. If you meet
-that refusal after `init`, do not initialise again: rebuild the tool and repeat the laptop's step over the same
-files.
 
 Now start the stack with the TPM overlay, which maps `/dev/tpmrm0` into the sidecar and hands it the transport and the password:
 
@@ -926,8 +954,8 @@ file this tool has already accepted, never from a value copied by hand from the 
 Then `init` names the TPM — on the server with the identity, on your machine with your proof and verdict:
 
 ```sh
-docker exec tee-btcpay-tee-signer-1 signerd init --state-dir /var/lib/signerd --network signet --owner-pk-file /exchange/owner.pub --recovery-pk-file /exchange/recovery.pub --tpm-info-file /exchange/tpm-info.json --out /exchange/init.json
-./owner-cli init --network signet --owner piv:9a --recovery-pk-file ~/tee-owner/recovery.pub --out ~/tee-owner/wallet.json --response ~/tee-owner/exchange/init.json --expect-mrenclave <the release's MRENCLAVE> --quote ~/tee-owner/exchange/quote.json --nonce-file ~/tee-owner/exchange/nonce.txt --tpm-info-file ~/tee-owner/exchange/tpm-info.json --tpm-proof-file ~/tee-owner/exchange/anchor-proof.json --tpm-proof-nonce-file ~/tee-owner/exchange/tpm-nonce.txt --tpm-provenance ~/tee-owner/exchange/ak-verdict.json
+docker exec tee-btcpay-tee-signer-1 signerd init --state-dir /var/lib/signerd --network signet --owner-pk-file /exchange/owner.pub --recovery-pk-file /exchange/recovery.pub --tpm-info-file /exchange/tpm-info.json --out /exchange/init-response.json
+./owner-cli init --network signet --owner piv:9a --recovery-pk-file ~/tee-owner/recovery.pub --out ~/tee-owner/wallet.json --response ~/tee-owner/exchange/init-response.json --expect-mrenclave <the release's MRENCLAVE> --quote ~/tee-owner/exchange/quote.json --nonce-file ~/tee-owner/exchange/nonce.txt --tpm-info-file ~/tee-owner/exchange/tpm-info.json --tpm-proof-file ~/tee-owner/exchange/anchor-proof.json --tpm-proof-nonce-file ~/tee-owner/exchange/tpm-nonce.txt --tpm-provenance ~/tee-owner/exchange/ak-verdict.json
 ```
 
 `owner-cli init` refuses — and writes no record — when the attested identity card names another TPM than
@@ -1090,8 +1118,9 @@ and never leave it.
 
 ### The server died / the disk is gone / the provider deleted the VM. Are the coins lost?
 
-No. The seed exists in two places: inside the enclave, and in the **recovery blob** encrypted at
-init to your recovery key. (A cloud VM that comes back on a **different physical host** — after
+No — as long as you still have a copy of `wallet.json`. The seed exists in two places: inside the enclave, and
+in the **recovery blob** encrypted at init to your recovery key; after setup it is in `wallet.json` and nowhere else (setup 1,
+step 4). (A cloud VM that comes back on a **different physical host** — after
 `az vm deallocate`/`start`, a Trusted Launch conversion, provider maintenance — is the same case even
 though the disk is intact: SGX seals to the CPU, so the signer answers `STATE_UNSEALABLE` and the
 enclave's copy of the seed is gone.) Decrypt the blob on an offline machine (`recovery-verify` checks it
