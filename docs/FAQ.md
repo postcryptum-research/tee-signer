@@ -503,7 +503,10 @@ root — so give the tunnel an SSH key of its own that the server limits to forw
 ourselves). And `ssh -N -L` in the background does not come back after the laptop slept: three passes later
 that is `STATUS_SILENT`, an alarm every morning, soon ignored — run the tunnel under something that restarts
 it (`autossh`, or a user service with a restart rule). The tool keeps a small `wallet.json.lock` beside the
-record, so that the monitor and a command you run at the same time do not overwrite each other's change.
+record, so that the monitor and a command you run at the same time do not overwrite each other's change. Three
+commands write the record without that lock — `arm`, `anchor` and `attest --pin`: do not run one of them while you
+sign something in another window, or the other change can drop out of the record (the monitor would then report it
+as `POLICY_DIFFERS`).
 
 Each pass it reads the signer's status **only as signed by the enclave's stamp key** and compares it with
 your wallet record, the way `status`, `arm` and `anchor` do: the three counts first, then the policy. On an ALARM it sends a freeze (`--no-freeze`
@@ -512,6 +515,7 @@ turns that off) — a freeze only stops signing, and lifting it takes your owner
 | code | verdict | what it means, what to do |
 |---|---|---|
 | `POLICY_DIFFERS` | ALARM | the enclave holds a pending mandate change, a pending owner-key rotation, another owner or recovery key, another mandate than your record signed, or a freeze of yours lifted. If it is yours — signed on another machine or without `--wallet-record` — run `status` with the record you signed it with and give the monitor that record. If it is not, someone has your owner key, and what helps depends on what you see. A change still **pending**: `cancel --key <owner or recovery key>` before its height buys time only — the thief still has the key and can hand the change in again; `recover` with the recovery key voids what is pending and replaces the owner key in one step. A change **already in force**, or a lifted freeze: a cancel does nothing, and `recover` replaces the key but leaves the thief's mandate in force — keep the signer frozen (the monitor froze it), `recover`, sign your own mandate again with the new key, and `unfreeze` only when the status shows yours installed. An owner key **already replaced**: only the recovery key still works (`recover`). And whoever handed the change in had the signer's token or a shell on the server, so root cannot be ruled out — against root `recover` does not hold ("What can an attacker still steal?", case 4): restore the seed on another machine and move the coins to a wallet with a new seed. |
+| `STATUS_BEHIND_RECEIPT` | ALARM | the enclave attests a lower `seq` than a receipt it signed itself carries: it runs on a state from before that signing. Unlike `COUNTS_BEHIND` this needs nothing from your record, so a restored old `wallet.json` sees it too. Root who keeps the signed payments back, and so their receipts, is not seen by it. After a rollback you accepted, the alarms do not end on this wallet. This code stays until the signer's `seq` has passed that receipt's, and from the first new payment on `SEQ_FORK` stays for good, because two payments then carry one `seq`. The monitor freezes the signer again in every pass, so an `unfreeze` lasts only until the next one. Move the coins to a new wallet, and run the monitor with `--no-freeze` only until that is done. With `freshness.required` the signer gets no token from the monitor during an alarm: there, restore the seed on another machine and move the coins from it. |
 | `COUNTS_BEHIND` | ALARM | the enclave attests a lower `seq`, `ops` or `nonce` than your record has seen: a signer restarted on an older state. Do not approve a start (`arm`, `anchor`) before you know why ("Before I re-arm or re-anchor, the tool now shows counts and a policy…"). |
 | `NOT_ARMED` | WARN | the signer restarted. On a wallet bound to the TPM nothing waits for you: the signer approves the start itself, with the counter's proof, at its next block or payout; if the warning stays while new blocks arrive, the proof does not agree with the state, and that is `anchor` — after you know why. On a wallet without a TPM the signer waits for your `arm` and refuses every payout until then; a restart you did not make is worth a look at the server first. |
 | `MANDATE_FILE_DIFFERS` | WARN | the `--mandate` file is not the mandate the enclave has installed — for instance you edited it for the next mandate, which is not signed or still waits. The caps and the end of the mandate in the report are then the file's: give the monitor a copy of the mandate in force. |
@@ -635,7 +639,10 @@ owner-cli voucher --wallet wallet.json --key piv:9a \
 
 `wallet.json` is your wallet record (it names the enclave the voucher is for). `--not-after` is a block height: the
 enclave refuses the voucher after it, and refuses one that reaches more than 2 016 blocks (about two weeks) above its
-chain tip. You enter the PIN and touch the key as for any owner signature. The command prints `voucher hex: …`; that
+chain tip. With `--status-file <status.json from the server>` before the word `voucher`, the command checks both
+against the height in that file — as the enclave signed it, verified under the identity key in `wallet.json` (a status
+that does not verify is refused, `STATUS_UNATTESTED`) — and signs nothing if the voucher could not pay (`VOUCHER_EXPIRED`,
+`VOUCHER_TOO_FAR`); without it, it says that the height was not checked. You enter the PIN and touch the key as for any owner signature. The command prints `voucher hex: …`; that
 line is what pays. It is not a secret — it pays only the address in it — and the enclave pays it once.
 
 **Paying with it, and returning a coin, from your machine:**
@@ -759,7 +766,9 @@ take both files together (an older `policy.json` is refused, `POLICY_SHOWN_MISMA
 without `--wallet-record` (`POLICY_UPDATE_UNVERIFIED`; for an install `POLICY_INSTALL_UNVERIFIED`), and nothing while a change is
 pending (`POLICY_PENDING`: cancel it or wait for it). If the status says that nothing is installed while your record
 holds a policy, the tool stops (`POLICY_INSTALL_OVER_HISTORY`): a state from before your install is answering —
-look at the server; `--nonce 0` repeats an install message that was lost. When the change loosens the mandate the
+look at the server; `--nonce 0` repeats an install message that was lost. The other way round — `--nonce 0` typed
+while the status shows an installed mandate — is refused too (`POLICY_ALREADY_INSTALLED`): the signer takes no
+install over an installed mandate; leave `--nonce` out for a change. When the change loosens the mandate the
 tool says so and waits for you to type `LOOSEN`; in a script, where there is no terminal, the same is said with
 `--confirm-loosening`. `policy-show` stays as a look without a key.
 
@@ -769,7 +778,8 @@ first install. On a wallet **born bound to a TPM** the enclave itself refuses an
 (the counter's proof and the chain index say the state is old). On a wallet **without a TPM** nothing does: a
 server that restarts the signer on the state from before your install gets your next mandate as a first install,
 with no difference shown and no timelock. What closes it is a counter the server cannot turn back — the TPM
-binding at `init`. Without one, two things narrow it, and both are yours to do:
+binding at `init`. **We do not recommend a wallet without a TPM binding; whoever runs one does so at their own
+risk**, and this limit is part of that risk. Without a TPM, two things narrow it, and both are yours to do:
 
 - **Copy `wallet.json` again after the install** (the setup's step 4 says the same). From then on the record holds
   a policy, and a restored copy of it stops the tool with `POLICY_INSTALL_OVER_HISTORY`. Only a copy from before

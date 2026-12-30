@@ -1137,6 +1137,17 @@ pub fn pass(sd: &Signerd, cfg: &Cfg) -> Result<i32> {
                 codes.push("COUNTS_BEHIND".into());
                 notes.push(format!("the enclave attests {d} — the signature of a rollback: do not approve a start (`arm`, `anchor`) before you know why; FAQ, \"Before I re-arm or re-anchor…\""));
             }
+            // two numbers signed by the same enclave (#146): a receipt carries the count of signings it was made at,
+            // the status the count now. The enclave's state is written before its receipt leaves, and this pass read
+            // the receipts before the status, so an honest signer never attests less than a receipt it has issued:
+            // a lower status is a signer running from an older state, whatever the record remembers
+            if let Some(now) = st["seq"].as_u64() {
+                if now < max_seq {
+                    alarm = true;
+                    codes.push("STATUS_BEHIND_RECEIPT".into());
+                    notes.push(format!("the enclave attests seq {now}, and a receipt it signed carries seq {max_seq}: {} signings are missing from the state it runs on — a rollback: do not approve a start (`arm`, `anchor`) before you know why; FAQ, \"Before I re-arm or re-anchor…\"", max_seq.saturating_sub(now)));
+                }
+            }
             // a signer that waits for the owner's approval of this start signs nothing
             if st["initialised"].as_bool() == Some(true) && st["boot_armed"].as_bool() == Some(false) {
                 warn = true;
@@ -1976,6 +1987,33 @@ mod tests {
         assert!(!j.contains("POLICY_DIFFERS"), "{j}");
         assert_eq!(count(&calls, "POST /v1/freeze"), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #146: the status attests fewer signings than a receipt the same enclave signed. The record holds no counts
+    /// here, so `COUNTS_BEHIND` is silent: the two signed numbers alone show the older state. The twin, with the
+    /// status at the receipt's count, raises nothing.
+    #[test]
+    fn a_status_below_a_verified_receipt_is_an_alarm() {
+        use crate::reaudit_r13 as r13;
+        let (sk, pk, _) = r13::identity();
+        let eid = hex::encode(signer_core::sha256(&pk));
+        for (status_seq, behind) in [(1u64, true), (3, false)] {
+            let r = r13::attested(INSTALLED, false, 3, status_seq, 1, true);
+            let receipts = serde_json::json!([receipt_line(&sk, &eid, "s1", 3, 1, 5000, false)]);
+            let (url, calls) = fake_signerd_status(receipts, r13::daemon_json(&r, "", false));
+            let (dir, cfg) = monitored(if behind { "status-behind" } else { "status-level" }, &url, &[], false);
+            let sd = Signerd { url, token: "t".into(), record: None, offline: None, out: None };
+            let code = pass(&sd, &cfg).unwrap();
+            let j = std::fs::read_to_string(dir.join("monitor.jsonl")).unwrap();
+            assert_eq!(j.contains("STATUS_BEHIND_RECEIPT"), behind, "{j}");
+            assert!(!j.contains("COUNTS_BEHIND"), "{j}");
+            if behind {
+                assert_eq!(code, 2, "{j}");
+                assert!(j.contains("attests seq 1") && j.contains("carries seq 3"), "{j}");
+                assert_eq!(count(&calls, "POST /v1/freeze"), 1);
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// Second review of #143, point 5: another command of the owner records a NEWER status while the pass runs.
