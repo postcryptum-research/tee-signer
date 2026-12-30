@@ -70,8 +70,8 @@ This file is read by `owner-cli` as it stands (a test of the tool reads it out o
 
 - **It is a version 2 mandate and needs a build with REQ-r20** (the project's node runs one since 2026-12-27). The
   release `v0.1.0` knows version 1 only and refuses this file at the install. For `v0.1.0` write `"version": 1`,
-  take out `return`, `voucher` and `maxFeePerWindow`, and add `"unlisted": { "maxPerTx": 0, "maxPerWindow": 0 }`
-  to `destinations`.
+  take out `return` and `voucher`, and add `"unlisted": { "maxPerTx": 0, "maxPerWindow": 0 }` to `destinations`.
+  Keep `maxFeePerWindow`: that release enforces it.
 - **The key and the address are published test values** (the test vector of BIP 84 and the example address of
   BIP 173). Nobody should send coins to them: put your own cold-storage descriptor and your own addresses in their
   place, and your wallet's fingerprint in `wallet.fingerprint`.

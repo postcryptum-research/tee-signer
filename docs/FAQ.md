@@ -308,9 +308,9 @@ below.
 **What you get:** the seed is never a file; a stolen admin login, a bad plugin or a hacked BTCPay
 container can at most do what the mandate lists. With the setup's version 2 example that is a
 payment to one of your trusted addresses, a return of a received coin to the address that paid
-it, and a payment you signed a voucher for, each within its caps; an address of the attacker's
-own is not paid. Under a version 1 mandate with an `unlisted` budget they can also spend that
-budget in every window. Root on the server cannot read the
+it, and a payment you signed a voucher for, each within its caps. An address of the attacker's
+own is paid only if the coin came from it. Under a version 1 mandate with an `unlisted` budget
+they can also spend that budget in every window. Root on the server cannot read the
 seed, and cannot replay a window's payouts while you are away: that needs a restart, and a
 restarted enclave waits for your key (without a TPM, an earlier copy you approved and root left running does not wait: see "What can an attacker still steal?", case 3). You change the mandate, unfreeze or cancel by handing the
 server a signed file; nobody has to be present for routine payouts.
@@ -422,7 +422,7 @@ a version 1 mandate whose `unlisted` class, the allowance to any address, is cap
 per transaction and 0.05 BTC per window of 144 blocks. The example in [`POLICY.md`](POLICY.md)
 is a version 2 mandate and has no such class. Under it the attacker of case 1 can pay one of
 your trusted addresses, send a coin back to the address that paid it within the `return` caps,
-or use a voucher that you signed, and cannot pay an address of their own.
+or use a voucher that you signed. They can pay an address of their own only if the coin came from it.
 
 1. **Logged in as your BTCPay admin, or running a plugin they planted** (the November 2026 attack, as the press reported it). They make the enclave pay to their own addresses: 0.01 BTC per transaction, 0.05 BTC
    per window, then nothing until the next window — whether or not you are awake. They cannot take the rest
