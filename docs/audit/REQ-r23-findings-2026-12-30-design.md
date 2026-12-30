@@ -176,6 +176,86 @@ TPM rests on. The full audit then reads the range up to that commit, and the cod
 `docs/RELEASES.md` keeps a fix cycle's measurement in the generation that was audited, so the round does not start
 a second audit. The host-side stopgaps (`owner-cli unfreeze`, the monitor's range) do not wait.
 
+## 6a. After the co-author's review of the same day: parts B and D change, and need your word again
+
+His review of PR #168 (2026-12-30, 11:26 UTC) is the source of both points. Your DESIGN-PASS of parts A and C is
+not touched. Parts B and D as passed are in the branch of PR #169; what follows would replace them.
+
+### B2. A third mark: the number of the owner's last message (#163, across two starts)
+
+**The gap in part B.** The marks live in one load. In a load nobody has approved they are 0, and `FREEZE` needs no
+approval. Root freezes the older state there until its count is past the current state's, and presents it in the
+next load, which the owner approves for the current state. An old `unfreeze` then applies to it.
+
+**Confirmed by a run** (build box, the code of PR #169 at `1cae074`, no TPM, his vector as a file in `fuzz/tests/`):
+`a_state_frozen_in_another_start_stays_a_rollback` fails with `left: []`, `right: ["STATE_ROLLBACK"]`; with three
+prints of mine added, the old `unfreeze` is accepted, the 0.99 BTC payment is judged, and it is signed. The bound of
+#163 holds: the gain is the older mandate's limits.
+
+Read in the code, not run: `HEADERS` does not open a second way, because it is the one seal that does not advance
+the operation count (`enclave/rcore/src/ops.rs`, `seal_or(&mut env, false)`); `JUDGE` and `SIGN` ask for the
+approval; every other seal that advances the count applies a signed message. So `FREEZE` is the only operation
+that raises a count without a signature and without an approval.
+
+**Proposed (his rule).** The load keeps a third mark beside the two it has: the highest `nonce` of any state it
+has sealed. A state whose `nonce` is below it is `STATE_ROLLBACK`, checked wherever the operation mark is checked
+(`APPLY_MESSAGE`, `FREEZE`, `HEADERS`, `JUDGE`, `SIGN`); `INSTALL` presents 0. Why it holds where the count does
+not: `nonce` moves only in `core/src/state.rs` and only with a verified signature of the owner's key or of the
+recovery key, and an `Arm` uses one up (`apply_arm`, `s.nonce = next`). So in a load the owner approved, the mark
+is one past every state from before that approval, whatever was done to those states' counts elsewhere. An honest
+server never meets the mark, because every message that raises `nonce` raises the count too.
+
+**What it does not cover, and what does.** (1) An `unfreeze` the owner signs anew for the older state brings it
+level with the current one: the comparison in `owner-cli unfreeze` (status against the wallet record) is the guard,
+and it comes as a host pull request first. (2) Two states with the same `nonce` that differ only in payments are
+the sequence mark's and the `Arm`'s bindings (`seq_seen`, `ops_seen`), as today. (3) A wallet bound to a TPM is
+not reached, as before.
+
+**Vectors (B2).** (1) His vector: an older state frozen in an unapproved load, the next load approved for the
+current state, the old `unfreeze` on the older state → `STATE_ROLLBACK`. (2) The current state freezes twice in a
+row and the owner lifts it. (3) The unit test of the marks: a count raised without a message does not pass
+(`check_ops(9, 0)` after `raise_ops(5, 1)` is false). (4) A harness property of its own, since the model follows
+the same rule and could not have seen this: in an approved load nothing is signed on a state whose `nonce` is
+below the `Arm`'s. (5) Cases for `fuzz/injected-defects.sh`: the sequence check in `FREEZE` removed, the `nonce`
+half of the mark removed; the existing case at its line 189 follows the new signature. (6) Not run by anyone yet:
+a second copy of the enclave beside the running one in place of the unapproved load. The rule is the same; I will
+state in the implementation request whether a test covers it.
+
+**Question B2.** Is the `nonce` mark the right third mark, and is "every place that checks the operation mark"
+the right set of places?
+
+### D2. An input beyond the range raises the bound by at most `ownIndexGap` per signing (#165)
+
+**What part D takes away.** D-5 of the first round was on purpose (`docs/audit/REQ-r1-signer-core-2026-11-03.md:63`,
+accepted in `docs/audit/RESP-r1-signer-core-2026-11-03.md:29`): the enclave learns receive indices only from
+spends, and without it a payment to the wallet's own recent receive address is refused. With part D as passed, a
+store that spends coins at receive indices 150, 300, 450 and 600 keeps the bound 0, and a payment to its own
+address 602 is `CHANGE_INDEX_BEYOND_GAP`; no mandate helps, because `ownIndexGap` is at most 100
+(`core/src/mandate.rs:36`). His run; I have read the rule and agree, and have not run it.
+
+**Proposed (his rule).** An own input at any index raises the bound, but to no more than the bound the state held
+at entry plus `ownIndexGap`: `new = max(old, min(index + 1, entry + gap))`. An own output can already move the
+bound that far in one signing, so root gains nothing over today's outputs, and the single far coin of #165 moves
+the bound by one gap, not by two billion. Still measured against the bound at entry, as your D1 asks.
+
+**Stays as a documented limit:** a store that takes more than `ownIndexGap` new receive addresses per payout falls
+behind; a payment to its own far address is refused, and change goes to a change address. This goes into
+`docs/POLICY.md` and the FAQ with the code, and `docs/DESIGN.md:192` is corrected to the rule that is built.
+
+**Vectors (D2).** (1) The coin at index 2,000,000,000: after the spend the bound is `gap`, and the payment to
+index 2,000,000,050 is refused. (2) The store at 150, 300, 450, 600: the bound rises by one gap per signing and
+the payment to 602 is accepted once it is within range (his run: caught up after ten payouts from 600). (3) Many
+far inputs in one transaction raise the bound by one gap, not by one gap each.
+
+**Question D2.** Do you accept the softer rule in place of part D as passed?
+
+### Order (addition to section 6)
+
+The co-author agrees with the order and asks that it be named for what it is: an exception to
+`docs/RELEASES.md:65-66`, where a full audit comes before the next round of changes to `core/` or `enclave/`. The
+reason is part A. The build of this round is deployed on the node before the audit reads it, since the audit reads
+code that has run. I will write the exception into `docs/RELEASES.md` with the implementation, if you agree.
+
 ## 7. The reproducers
 
 The four test files are in the issues, word for word, and were run unchanged. They are not committed here: two
