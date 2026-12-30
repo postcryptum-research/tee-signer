@@ -258,6 +258,105 @@ The co-author agrees with the order and asks that it be named for what it is: an
 reason is part A. The build of this round is deployed on the node before the audit reads it, since the audit reads
 code that has run. I will write the exception into `docs/RELEASES.md` with the implementation, if you agree.
 
+## 6b. After issue #171 of the same day: part B3, and it needs your word before any of it is code
+
+**The finding (the co-author's, #171; the dev ran his test on the build box at `b1d3aa0`, the head of PR #169).** B2
+is not enough. A load asks of a state only that its counts are not below the load's marks and that the approval
+covers it. It does not ask which load sealed it. For a wallet without a TPM:
+
+- Root leaves the approved enclave running and starts a second one. To the owner that is an ordinary restart, and
+  he approves it (#141). The newer copy's states carry a higher owner-message number, so the **older** copy accepts
+  them. One copy is judged for 1,000 sat a round and signs nothing; its state goes to the other, which signs almost
+  a whole budget on it. The dev's run of his test, budget 5,000,000 sat per window, ten rounds at one height:
+
+  | root gives an approved copy | the branch (`b1d3aa0`) | with the rule below |
+  |---|---|---|
+  | the states kept from before its restart | 4,990,000 sat | 4,990,000 sat |
+  | the states of the older copy | 0 sat | 0 sat |
+  | the states of the newer copy | **49,900,000 sat** | 0 sat |
+
+  Only the ten rounds end it; the bound is the balance, not one budget per approved copy.
+- Two messages of the owner for one number (an `unfreeze` that seemed lost, then a tightening): root applies the
+  `unfreeze` in a load nobody approved, and the approved copy accepts that state — not frozen, the older mandate,
+  the same `nonce`, `ops` and `seq` as the current one. No mark can tell the two apart. On the branch his test
+  signs there; it is the residual (1) of B2, without the owner signing anything anew.
+
+Your third message named two kinds of second copy. This is a third: the running copy is given states from **after**
+its own approval. The dev's single-process test used only states from before the approval and could not show it;
+your ruling on condition (c) was given on that test and should be read again with this.
+
+Not affected, by his runs on `main`: a wallet born with the TPM's chain index (every kept state `STATE_STALE`).
+
+### B3. After its first seal a load works only on the blob it sealed last
+
+**Rule.** A load keeps the SHA-256 of the blob it sealed last. Before its first seal it takes any blob, as today.
+After it, `APPLY_MESSAGE`, `FREEZE`, `HEADERS`, `JUDGE`, `SIGN` and `INSTALL` refuse every other blob with
+`STATE_ROLLBACK`. One exception: `HEADERS` does not raise the operation count, and `signerd` goes on with the blob it
+had when it could not write a feed's result (`host/signerd/src/main.rs:335-371`). So the blob the last header feed
+was made on stays good, beside the feed's result, until the next seal.
+
+**Where.** The co-author's change, as posted in #171, is the candidate: `check_ops` takes the presented blob as a
+third argument, so the compiler names every site; `seal_or` notes the sealed blob (`enclave/rcore/src/ops.rs:535`,
+the one place a blob is sealed — the seven callers at `:678`, `:787`, `:1000`, `:1036`, `:1085`, `:1148`, `:1157`);
+`headers` notes the blob it was fed on as the second one. Two hashes and a flag in `session.rs`, cleared by a
+reload. Nothing sealed changes; no format, no message, no reason code is added. `STATUS`, `POLICY` and `REPORT` stay
+ungated reads.
+
+**What the dev checked.** With the change on top of `b1d3aa0`: his six tests pass (two of them with a second
+process as the second copy); all of `fuzz` passes; `enclave/rcore` passes except the two #166 tests of part A,
+which expect `NOT_ARMED` and now get `STATE_ROLLBACK` — the new rule refuses first, because the `INIT` of the other
+wallet is a seal. One ecall runs at a time (`TCSNum 1`, `Enclave.config.xml:17`), so the two hashes are never read
+half-written. Read, not run: every seal goes through `seal_or`.
+
+**What it costs.**
+1. After any seal, the blob before it is dead in this load. For every seal that raises the count this is already
+   so (R13 rule 2); the header feed is the one seal that did not, hence the exception.
+2. An `INIT` in a running load makes that load's wallet `STATE_ROLLBACK` until a restart (and, without a TPM, a new
+   approval). `INIT` needs no signature, so root can do it. Root can stop the signer in a hundred ways; this one
+   is fail-closed and loses nothing.
+3. Part A can no longer be seen at `JUDGE` after a foreign `INIT` or `Arm`: both are seals, so B3 refuses first. The
+   dev proposes: the two #166 tests expect `STATE_ROLLBACK` at `JUDGE`/`SIGN` and show part A where it is still
+   visible — `STATUS` of the waiting wallet's blob reads `boot_armed` false — and an injected-defect case removes
+   B3 and expects the `NOT_ARMED` of part A underneath.
+
+**What it does not close.** A load before its first seal takes any blob: a rollback across a restart that the
+owner does not notice (#138), and each approved copy on its own lineage (#141). Those are the bounds the documents
+give today, and with B3 they are true.
+
+**Relation to B and B2.** After the first seal B3 implies both marks of B and the third mark of B2 (the only blobs
+taken are the load's last, which carry its highest counts); before it all three marks are 0. The dev proposes to
+keep them as a second line — they are graded, cheap, and independent of the hash — and says so plainly. If you
+would rather have one mechanism, the marks of R13 rule 2 and B2 can go; that is a larger diff in graded code.
+
+**Vectors (B3).** (1) His six tests in `fuzz/tests/foreign_state.rs` as they stand: each copy alone keeps one
+budget; neither copy takes a state of the other; a start takes no state kept from the start before beyond what B2
+allows; the header exception, both sides (the fed-on blob good until the next seal, the lost result not); the twin
+message. (2) The `session` unit test of the two hashes. (3) An `INIT` in a running load: the wallet's blob is
+`STATE_ROLLBACK` at all five operations; after a reload and its `Arm` it works. (4) The dispatch model
+(`fuzz/src/dispatch.rs`) carries the rule (`Shell.own`), and every seed that presents an older or mutated blob
+keeps its verdict or changes it to `STATE_ROLLBACK` — each change listed in the PR. (5) Injected defects, red each:
+the check removed; the note at the seal removed; the exception removed; the exception widened to every seal; and
+the existing `check_ops` cases in their new form. (6) The #166 tests as in cost 3.
+
+**Documents with the fix.** The places #171 lists (`docs/DESIGN.md:113`, `:152-156`; `docs/THREAT-MODEL.md:39`,
+`:102`, `:158`, `:211`, `:212`; `docs/FAQ.md:443-445`, `docs/HOW_IT_WORKS.md:86-88`, both languages): the bounds
+there become true with this build, and the row says from which build. `docs/ENCLAVE.md`: the rule beside the
+marks. FAQ, `STATE_ROLLBACK`: one more cause and what to do (restart; without a TPM, approve). The three sentences
+the co-author named in his review of PR #169 (`fuzz/tests/findings_r23_freeze.rs:138`, `docs/ENCLAVE.md:147`,
+`docs/THREAT-MODEL.md:244`).
+
+**Questions.**
+- **B3-1.** Is the rule sound and enough for the class "a load works on a state another load sealed", for a wallet
+  without a TPM? Is the header exception safe as stated (the fed-on blob differs from the result only in headers)?
+- **B3-2.** Keep the marks of R13 rule 2 and B2 beside it, or remove them?
+- **B3-3.** `STATE_ROLLBACK` for a blob that is not older but foreign — reuse the code (proposed: no interface
+  change) or a code of its own?
+- **B3-4.** Cost 3: is showing part A through `STATUS` and an injected defect enough, or do you want the order of
+  the checks changed so that `NOT_ARMED` comes first?
+- **B3-5.** Your condition (c) on B2: does it stand as ruled, or is it replaced by the two-process tests of (1)?
+
+No code of B3 is on the branch. The run above was made in the dev's scratch clone and is not committed.
+
 ## 7. The reproducers
 
 The four test files are in the issues, word for word, and were run unchanged. They are not committed here: two
