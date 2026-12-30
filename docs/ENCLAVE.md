@@ -135,6 +135,14 @@ no-monotonic-counter limit of Q3 in its sharpest form.
   the replay tests: once a load has sealed a proven op, the superseded blob is a rollback for the rest of the load, even
   at the same seq. `FREEZE` checks both marks like every other op (REQ-r23 B, issue #163): until that fix it checked none and still
   raised the blob's count, so an older blob could be frozen until its count had caught up. Across a restart both marks are 0; that is the boot-arm's job (§4b) and the counter's (§4c).
+- **One load serves one wallet, and the marks are the load's, not a wallet's (stated with REQ-r23, the auditor's
+  ruling of 2026-12-30).** The two marks are the highest sequence and operation count of whatever this load has
+  sealed or opened. If a host puts a second wallet through the same load, a state of the first with a lower count is
+  refused by the marks (`SEQ_BEHIND_SESSION`, `STATE_ROLLBACK`), possibly before the approval is asked for
+  (`NOT_ARMED`). Both are refusals: a mark shared by two wallets can only add one. The approval itself names the
+  wallet — the arm identity is `SHA-256("tee-signer/arm-id/v1" ‖ enclave id ‖ the TPM's identity, or 32 zero bytes)`
+  (REQ-r23 A, issue #166) — so it refuses another wallet's state whatever the marks say. Nothing may come to rely on
+  a load that serves several wallets.
 - **Detection is the monitor's, and the chain is the ground truth.** A host that forks blobs will
   also withhold receipts, so receipt forwarding is a convenience, not detection. The owner's
   monitor (R4 spec) watches the wallet's UTXOs on-chain (it has the xpub) and alarms on **any spend

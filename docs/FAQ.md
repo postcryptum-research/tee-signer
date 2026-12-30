@@ -568,8 +568,9 @@ as `tee-signer: enclave refused …`), to `owner-cli sign`, and to `signerd`'s l
 
 Look at the reason. `CAP_UNLISTED_TX`: the payout is above the per-transaction cap for unlisted
 destinations — split it, or raise the cap (a loosening: it waits the timelock). `CAP_WINDOW` /
-`CAP_UNLISTED_WINDOW`: the window's budget is spent — wait for the next window (144 blocks from
-the window's start height, shown at `status`), or raise the budget (timelocked). `FEE_RATE`: lower
+`CAP_UNLISTED_WINDOW`: the window's budget is spent — wait until earlier payments leave the
+window (the budget a payment used comes back 145 to 156 blocks after it for a window of 144;
+`status` shows what is counted now), or raise the budget (timelocked). `FEE_RATE`: lower
 the fee target in BTCPay, or the plugin's fallback fee rate. `FROZEN`: find out who froze and why
 (the monitor's journal says) before you `unfreeze`. `MANDATE_EXPIRED`: install a new mandate with
 a later `notAfterHeight`. `CHAIN_STALE`: the sidecar's header feed from `bitcoind` is down — the
