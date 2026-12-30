@@ -252,6 +252,14 @@ fn verified_receipts(
     verify_receipt_lines(&lines, &w.identity_pk, &w.enclave_id, codes, notes)
 }
 
+/// #146, for `arm` and `anchor`: the highest `seq` among the receipts the daemon gives that verify under the
+/// record's identity. `Ok(None)`: the daemon gave none that verify. The server can keep receipts back, so a low
+/// answer proves nothing; a high one does — the enclave signed it.
+pub fn max_receipt_seq(sd: &Signerd, w: &WalletRecord) -> Result<Option<u64>> {
+    let (mut codes, mut notes) = (Vec::new(), Vec::new());
+    Ok(verified_receipts(sd, w, &mut codes, &mut notes)?.iter().map(|r| r.seq).max())
+}
+
 /// The pure part: host-supplied receipt lines → the verified subset, with a code per rejected line.
 fn verify_receipt_lines(
     lines: &serde_json::Value,

@@ -1606,6 +1606,32 @@ struct OverrideBindings {
     expected_policy: [u8; 32],
 }
 
+/// What `arm` and `anchor` compare the status with besides the record: the signer's own receipts (#146). With a
+/// live connection they are read and verified; without a tunnel, or when the read fails, the tool says that the
+/// comparison was not made — it never passes in silence.
+fn receipt_seq_for_override(sd: &Signerd, w: &WalletRecord) -> Option<u64> {
+    if sd.offline.is_some() {
+        println!("receipts: NOT compared (no tunnel: this run has only the status file). The monitor makes this comparison (STATUS_BEHIND_RECEIPT).");
+        return None;
+    }
+    match monitor::max_receipt_seq(sd, w) {
+        Ok(Some(r)) => {
+            println!("receipts: the highest seq among the signer's verified receipts is {r}");
+            Some(r)
+        }
+        Ok(None) => {
+            println!(
+                "receipts: the server gave no receipt that verifies, so there is nothing to compare the status with"
+            );
+            None
+        }
+        Err(e) => {
+            println!("receipts: NOT compared (could not be read: {e:#})");
+            None
+        }
+    }
+}
+
 fn override_check(
     w: &mut WalletRecord,
     rec_path: &Path,
@@ -1613,6 +1639,7 @@ fn override_check(
     investigated: bool,
     accept_policy: &Option<String>,
     what: &str,
+    receipt_seq: Option<u64>,
 ) -> Result<OverrideBindings> {
     let seq = json_u64(&st["seq"], "status seq")?;
     let ops = json_u64(&st["ops"], "status ops")?;
@@ -1633,6 +1660,14 @@ fn override_check(
     if nonce < last_nonce {
         regressions
             .push(format!("nonce {nonce} < {last_nonce} ({} owner messages undone)", last_nonce.saturating_sub(nonce)));
+    }
+    // #146: a receipt carries the state's seq after its signing, so the enclave can never attest less than a
+    // receipt it signed. This needs nothing from the record: a restored old `wallet.json` sees it too.
+    if let Some(r) = receipt_seq.filter(|r| seq < *r) {
+        regressions.push(format!(
+            "seq {seq} < {r}, the seq of a receipt this enclave signed ({} signings undone; STATUS_BEHIND_RECEIPT)",
+            r.saturating_sub(seq)
+        ));
     }
     // REQ-r18 (RESP-r18 c5): a second child of the same parent, or a state from before unseen writes
     let chain_now = chain_seen(st);
@@ -3989,7 +4024,8 @@ fn main() -> Result<()> {
                 bail!("this enclave load is already armed (session {session}); nothing to do");
             }
             println!("enclave load {session}: boot challenge {challenge_hex}");
-            let b = override_check(&mut w, &rec_path, &st, *i_have_investigated, accept_policy, "arm")?;
+            let receipt_seq = receipt_seq_for_override(&sd, &w);
+            let b = override_check(&mut w, &rec_path, &st, *i_have_investigated, accept_policy, "arm", receipt_seq)?;
             let boot_challenge = <[u8; 32]>::try_from(hex::decode(&challenge_hex)?.as_slice())
                 .map_err(|_| anyhow!("boot challenge is not 32 bytes"))?;
             let okey = open_locator(key)?;
@@ -4081,7 +4117,8 @@ fn main() -> Result<()> {
             // enclave takes the chain's value from the TPM's attestation, and refuses another handle). An anchor
             // never starts a chain and never drops one.
             let chain = anchor_chain(&mut w, &st, *counter_only)?;
-            let b = override_check(&mut w, &rec_path, &st, *i_have_investigated, accept_policy, "anchor")?;
+            let receipt_seq = receipt_seq_for_override(&sd, &w);
+            let b = override_check(&mut w, &rec_path, &st, *i_have_investigated, accept_policy, "anchor", receipt_seq)?;
             let boot_challenge = <[u8; 32]>::try_from(hex::decode(&challenge_hex)?.as_slice())
                 .map_err(|_| anyhow!("boot challenge is not 32 bytes"))?;
             let okey = open_locator(key)?;
@@ -5196,14 +5233,16 @@ pub(crate) mod reaudit_r13 {
         };
         let path = record_file(Some(p), 7, 1);
         let mut w = read(&path);
-        let e = override_check(&mut w, &path, &st, false, &None, "arm").err().expect("refused").to_string();
+        let e = override_check(&mut w, &path, &st, false, &None, "arm", None).err().expect("refused").to_string();
         assert!(e.contains("REFUSED to arm: the policy the enclave holds is not the one your record expects"), "{e}");
         let w = read(&path);
         assert_eq!(w.policy.as_ref().unwrap().mandate_hash, new_hash, "the record still expects bb");
         // --accept-policy must name the ATTESTED digest, never the shown one
         let mut w = read(&path);
-        let e =
-            override_check(&mut w, &path, &st, true, &Some("00".repeat(32)), "arm").err().expect("refused").to_string();
+        let e = override_check(&mut w, &path, &st, true, &Some("00".repeat(32)), "arm", None)
+            .err()
+            .expect("refused")
+            .to_string();
         assert!(e.contains("is not the digest the enclave attests"), "{e}");
     }
 
@@ -5211,6 +5250,45 @@ pub(crate) mod reaudit_r13 {
     /// status — whose read raises the record's counts on disk — and `override_check` then wrote the copy it was
     /// handed, read BEFORE the raise. The counts on disk went back to what the owner had seen earlier, so a state
     /// rolled back to anything between the two readings was no longer a regression at the next arm.
+    /// #146: the status is at seq 2 and a receipt the enclave signed carries seq 5 — a state from before that
+    /// signing. The record is no help here (it has seen only seq 1, as a restored old copy would), so without the
+    /// receipts the check passes; with them it refuses, and `--i-have-investigated` is logged like any rollback.
+    /// A receipt at the status's own seq is the ordinary case and raises nothing.
+    #[test]
+    fn a_status_below_a_signed_receipt_is_refused_by_arm_and_anchor() {
+        let (_, _, pk_hex) = identity();
+        let p = PolicyRecord {
+            mandate_hash: hex::encode([0xaa; 32]),
+            digest: hex::encode(signer_core::state::policy_digest_parts(
+                &[0xaa; 32],
+                false,
+                None,
+                None,
+                &OWNER,
+                &RECOVERY,
+                false,
+            )),
+            ..PolicyRecord::default()
+        };
+        let now = attested([0xaa; 32], false, 9, 2, 4, true);
+        let st = verify_status_attestation(&daemon_json(&now, "", false), &pk_hex).expect("verifies");
+        for what in ["arm", "anchor"] {
+            let path = record_file(Some(p.clone()), 7, 1);
+            let mut w = read(&path);
+            override_check(&mut w, &path, &st, false, &None, what, None).expect("the record alone sees nothing");
+            let mut w = read(&path);
+            override_check(&mut w, &path, &st, false, &None, what, Some(2)).expect("a receipt at the status's seq");
+            let mut w = read(&path);
+            let e = override_check(&mut w, &path, &st, false, &None, what, Some(5)).err().expect("refused").to_string();
+            assert!(e.contains(&format!("REFUSED to {what} over a rollback signature")), "{e}");
+            assert!(read(&path).rollback_acceptances.is_none(), "a refusal logs no acceptance");
+            let mut w = read(&path);
+            override_check(&mut w, &path, &st, true, &None, what, Some(5)).expect("accepted by the owner");
+            let log = read(&path).rollback_acceptances.unwrap_or_default().join("\n");
+            assert!(log.contains("STATUS_BEHIND_RECEIPT") && log.contains("seq 2 < 5"), "{log}");
+        }
+    }
+
     #[test]
     fn reaudit_1206_f2_the_override_does_not_lower_the_counts_the_status_read_raised() {
         let (_, _, pk_hex) = identity();
@@ -5235,7 +5313,8 @@ pub(crate) mod reaudit_r13 {
         note_status(&path, &st).unwrap();
         let raised = read(&path);
         assert_eq!((raised.last_seen_ops, raised.last_seen_seq, raised.last_seen_nonce), (Some(9), Some(2), Some(4)));
-        let b = override_check(&mut w, &path, &st, false, &None, "arm").expect("no regression, the policy of record");
+        let b =
+            override_check(&mut w, &path, &st, false, &None, "arm", None).expect("no regression, the policy of record");
         assert_eq!((b.ops_seen, b.seq_seen), (9, 2), "the message binds the attested counts just read");
         let after = read(&path);
         assert_eq!(
@@ -5275,7 +5354,7 @@ pub(crate) mod reaudit_r13 {
             if noted {
                 note_status(&path, &st).unwrap();
             }
-            let b = override_check(&mut w, &path, &st, false, &None, "arm").expect("no regression");
+            let b = override_check(&mut w, &path, &st, false, &None, "arm", None).expect("no regression");
             assert_eq!(
                 (b.ops_seen, b.seq_seen),
                 (9, 2),
