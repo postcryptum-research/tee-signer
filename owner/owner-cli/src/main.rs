@@ -1661,8 +1661,8 @@ fn override_check(
         regressions
             .push(format!("nonce {nonce} < {last_nonce} ({} owner messages undone)", last_nonce.saturating_sub(nonce)));
     }
-    // #146: a receipt carries the state's seq after its signing, so the enclave can never attest less than a
-    // receipt it signed. This needs nothing from the record: a restored old `wallet.json` sees it too.
+    // #146: a receipt carries the state's seq after its signing, so a status read AFTER the receipts (the order of
+    // `arm` and `anchor`, and of the monitor) can never attest less than a receipt the enclave signed. This needs nothing from the record: a restored old `wallet.json` sees it too.
     if let Some(r) = receipt_seq.filter(|r| seq < *r) {
         regressions.push(format!(
             "seq {seq} < {r}, the seq of a receipt this enclave signed ({} signings undone; STATUS_BEHIND_RECEIPT)",
@@ -1681,7 +1681,7 @@ fn override_check(
     // must not hide a rollback); when the owner accepts a rollback below, these are the lower counts they accepted.
     let (seq_seen, ops_seen) = (seq, ops);
     if !regressions.is_empty() {
-        eprintln!("ROLLBACK SIGNATURE: {}. The enclave remembers less than you last saw: a rolled-back state. Do not {what} before you know why.", regressions.join("; "));
+        eprintln!("ROLLBACK SIGNATURE: {}. The enclave remembers less than you last saw, or less than a receipt it signed: a rolled-back state. Do not {what} before you know why.", regressions.join("; "));
         if !investigated {
             bail!("REFUSED to {what} over a rollback signature; after investigating, repeat with --i-have-investigated (logged in the record)");
         }
@@ -4020,6 +4020,9 @@ fn main() -> Result<()> {
             // the record FIRST: a status read raises its counts to the enclave's and reconciles the safe directions,
             // and the whole point of this command is to compare the enclave against what the owner saw BEFORE
             let mut w: WalletRecord = serde_json::from_str(&std::fs::read_to_string(&rec_path)?)?;
+            // the receipts BEFORE the status, as the monitor reads them: a payout signed between the two reads then
+            // leaves the status at or above every receipt read, and an honest signer is never called rolled back
+            let receipt_seq = receipt_seq_for_override(&sd, &w);
             let st = sd.get("/v1/status")?;
             let armed = st["boot_armed"].as_bool().unwrap_or(false);
             let challenge_hex = st["boot_challenge"].as_str().unwrap_or("").to_string();
@@ -4028,7 +4031,6 @@ fn main() -> Result<()> {
                 bail!("this enclave load is already armed (session {session}); nothing to do");
             }
             println!("enclave load {session}: boot challenge {challenge_hex}");
-            let receipt_seq = receipt_seq_for_override(&sd, &w);
             let b = override_check(&mut w, &rec_path, &st, *i_have_investigated, accept_policy, "arm", receipt_seq)?;
             let boot_challenge = <[u8; 32]>::try_from(hex::decode(&challenge_hex)?.as_slice())
                 .map_err(|_| anyhow!("boot challenge is not 32 bytes"))?;
@@ -4102,6 +4104,9 @@ fn main() -> Result<()> {
                 hex::encode(&nv_name[..6]),
                 hex::encode(&ak_pk[1..7])
             );
+            // the receipts BEFORE the status, as the monitor reads them: a payout signed between the two reads then
+            // leaves the status at or above every receipt read, and an honest signer is never called rolled back
+            let receipt_seq = receipt_seq_for_override(&sd, &w);
             let st = sd.get("/v1/status")?;
             let challenge_hex = st["boot_challenge"].as_str().unwrap_or("").to_string();
             let session = st["session_id"].as_str().unwrap_or("").to_string();
@@ -4121,7 +4126,6 @@ fn main() -> Result<()> {
             // enclave takes the chain's value from the TPM's attestation, and refuses another handle). An anchor
             // never starts a chain and never drops one.
             let chain = anchor_chain(&mut w, &st, *counter_only)?;
-            let receipt_seq = receipt_seq_for_override(&sd, &w);
             let b = override_check(&mut w, &rec_path, &st, *i_have_investigated, accept_policy, "anchor", receipt_seq)?;
             let boot_challenge = <[u8; 32]>::try_from(hex::decode(&challenge_hex)?.as_slice())
                 .map_err(|_| anyhow!("boot challenge is not 32 bytes"))?;
@@ -5250,10 +5254,6 @@ pub(crate) mod reaudit_r13 {
         assert!(e.contains("is not the digest the enclave attests"), "{e}");
     }
 
-    /// The re-audit of 2026-12-06, F2 (reproducer before the fix): `arm` and `anchor` read the record, then the
-    /// status — whose read raises the record's counts on disk — and `override_check` then wrote the copy it was
-    /// handed, read BEFORE the raise. The counts on disk went back to what the owner had seen earlier, so a state
-    /// rolled back to anything between the two readings was no longer a regression at the next arm.
     /// #146: the status is at seq 2 and a receipt the enclave signed carries seq 5 — a state from before that
     /// signing. The record is no help here (it has seen only seq 1, as a restored old copy would), so without the
     /// receipts the check passes; with them it refuses, and `--i-have-investigated` is logged like any rollback.
@@ -5293,6 +5293,10 @@ pub(crate) mod reaudit_r13 {
         }
     }
 
+    /// The re-audit of 2026-12-06, F2 (reproducer before the fix): `arm` and `anchor` read the record, then the
+    /// status — whose read raises the record's counts on disk — and `override_check` then wrote the copy it was
+    /// handed, read BEFORE the raise. The counts on disk went back to what the owner had seen earlier, so a state
+    /// rolled back to anything between the two readings was no longer a regression at the next arm.
     #[test]
     fn reaudit_1206_f2_the_override_does_not_lower_the_counts_the_status_read_raised() {
         let (_, _, pk_hex) = identity();

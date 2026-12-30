@@ -43,7 +43,7 @@ The words used below:
 The product runs on tier **T2**: SGX with Flexible Launch Control and DCAP attestation — Azure
 DCsv3 (what the project runs), or Xeon E-2200+/Ice Lake+ bare metal with FLC enabled in the
 firmware. Choose one with a TPM 2.0 as well, a physical one or the virtual one of a Trusted Launch VM: a
-wallet can be bound to it only when it is created (the setup below says where). (Cheap SGX1 servers without FLC are the project's **build-and-test tier T1**: the
+wallet gets the TPM's chain index only when it is created (the setup below says where). (Cheap SGX1 servers without FLC are the project's **build-and-test tier T1**: the
 enclave runs there, but not for money — root reads a debug enclave.)
 
 Three things, kept apart, and nothing passes between them but files:
