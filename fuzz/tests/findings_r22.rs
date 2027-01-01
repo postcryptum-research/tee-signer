@@ -164,3 +164,51 @@ fn the_harness_states_the_class_on_the_entry_that_decides() {
         tee_signer_fuzz::targets::mandate_compare(&data);
     }
 }
+
+/// Issue #176, item 2 (the co-author's review of #178, point 1): the harness's own probes see a gap that grows. Only
+/// the gap of the one descriptor entry differs; the first index the wider entry adds has no entry in the narrower
+/// list and the descriptor's entry in the wider one. With index 0 alone no probe differs, and the property on the
+/// deciding entry is silent about a `compare` that calls a wider descriptor a tightening.
+#[test]
+fn issue_176_the_order_probes_see_a_gap_that_grows() {
+    let (w, cold) = (wallet(0x01), wallet(0x02));
+    let wide = base_mandate(&w, &cold);
+    let mut narrow = wide.clone();
+    let Matcher::Descriptor { gap, .. } = &mut narrow.destinations.trusted[0].matcher else { panic!("the fixture") };
+    assert!(*gap >= 8, "the fixture's gap leaves room past the indices 0, 1, 2");
+    *gap /= 2;
+    assert_eq!((narrow.validate(), wide.validate()), (Ok(()), Ok(())));
+    let (_, fx, fy) = tee_signer_fuzz::targets::trusted_order_probes(&narrow, &wide).expect("inside the bound");
+    assert!(
+        fx.iter().zip(&fy).any(|(a, b)| a.is_none() && *b == Some(0)),
+        "no probe lies past the narrower gap: {fx:?} / {fy:?}"
+    );
+    // and `compare` itself: the wider descriptor waits the timelock, in both directions
+    assert_eq!(both_ways(&narrow, &wide), (Change::Loosening, Change::Loosening));
+}
+
+/// The co-author's review of #178, point 2: entries that overlap on one xpub made the wide set of probes too
+/// expensive for the harness's bound (the matcher scans a later entry only while a probe is unmatched), and the pair
+/// was not probed at all. It is now asked with index 0 alone, as before the wide set.
+#[test]
+fn issue_176_a_list_too_expensive_for_the_wide_probes_is_still_probed_at_index_zero() {
+    let (w, cold) = (wallet(0x01), wallet(0x02));
+    let mut m = base_mandate(&w, &cold);
+    let first = m.destinations.trusted[0].clone();
+    m.destinations.trusted.clear();
+    let mut branches_in_all = 0usize;
+    for (i, g) in [700u32, 800, 900, 1000].into_iter().enumerate() {
+        let mut e = first.clone();
+        e.label = format!("cold-{i}");
+        let Matcher::Descriptor { gap, branches, .. } = &mut e.matcher else { panic!("the fixture") };
+        *gap = g;
+        *branches = vec![0, 1];
+        branches_in_all += branches.len();
+        m.destinations.trusted.push(e);
+    }
+    assert_eq!(m.validate(), Ok(()));
+    let (probes, fx, fy) = tee_signer_fuzz::targets::trusted_order_probes(&m, &m).expect("probed at index 0");
+    // index 0 alone: one probe per branch of every entry of both lists, each decided by the first entry
+    assert_eq!(probes.len(), branches_in_all * 2);
+    assert!(fx.iter().chain(&fy).all(|d| *d == Some(0)), "{fx:?} / {fy:?}");
+}

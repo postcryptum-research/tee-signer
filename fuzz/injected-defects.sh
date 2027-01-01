@@ -363,6 +363,12 @@ case_ "R22 (#159): compare looks trusted entries up by label again — the repla
   core/src/mandate.rs 's/^    for \(o, n\) in ot\.iter\(\)\.zip\(nt\.iter\(\)\) \{$/    for (o, n) in ot.iter().filter_map(|o| nt.iter().find(|n| n.label == o.label).map(|n| (o, n))) {/' 'nt.iter().find(|n| n.label == o.label).map(|n| (o, n))) {' 'R22 (a→b): a Tightening moves the script'
 case_r23 "R22 (#159): a tightening no longer needs the two lists to be equally long" \
   core/src/mandate.rs 's/^    clear\(ot\.len\(\) == nt\.len\(\)\);$/    let _ = (ot.len(), nt.len());/' 'let _ = (ot.len(), nt.len());'
+# --- issue #176, item 2 (the co-author's review of #178): a wider descriptor of the same kind is a tightening again.
+# The R17 loop of the harness accepts it by design (`go <= gn`) and index 0 lies inside both gaps, so only a probe
+# past the narrower gap sees it: the pair `loosened-narrow-gap` → `base` of the seeds, through the property on the
+# deciding entry. The sign holds the case to that property. ---
+case_ "R22 (#176): compare calls a wider descriptor of the same xpub and branches a tightening — the replay gate, by the probes past index 0" \
+  core/src/mandate.rs 's/^        clear\(o\.matcher == n\.matcher\);$/        clear(match (\&o.matcher, \&n.matcher) { (Matcher::Descriptor { xpub: a, branches: b, gap: g }, Matcher::Descriptor { xpub: c, branches: d, gap: h }) => a == c \&\& b == d \&\& g <= h, (p, q) => p == q });/' 'gap: h }) => a == c && b == d && g <= h, (p, q) => p == q });' 'R22 ('
 echo "== $ran_cases of $idx cases run${SHARD:+ (shard $SHARD)}${ONLY:+ (ONLY=$ONLY)}"
 [ "$ran_cases" -gt 0 ] || { echo "== no case ran: nothing was proven"; exit 5; }
 if [ -n "${DRY:-}" ]; then [ "$rc" = 0 ] && echo "== dry run: every edit applies; no gate was run, so no defect was judged" || echo "== dry run: rc=$rc (an edit did not apply)"; exit $rc; fi

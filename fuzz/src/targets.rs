@@ -306,6 +306,51 @@ pub fn mandate_diff(a: &Mandate, b: &Mandate) -> Vec<String> {
 
 /// C-R10-5: `compare` is a proper partial order between two **valid** mandates (see `mandate_decode`
 /// for why validity is the precondition). On an invalid pair only totality is exercised.
+/// The scripts the trusted-order property is asked about, and for each the first entry of either list that covers it
+/// (REQ-r22; issue #176). The wide set is each address entry's script and, of each descriptor branch, the addresses
+/// at indices 0, 1, 2 and the last one inside the gap. The matcher scans a later descriptor entry only while a probe
+/// is unmatched, so the wide set costs more derivations than index 0 alone did; when it passes the harness's bound
+/// for either list, the question is asked again with index 0 alone, so no pair is probed less than before the wide
+/// set (the co-author's review of #178). `None`: too expensive even then — the pair is not probed.
+#[allow(clippy::type_complexity)]
+pub fn trusted_order_probes(
+    x: &Mandate,
+    y: &Mandate,
+) -> Option<(Vec<bitcoin::ScriptBuf>, Vec<Option<usize>>, Vec<Option<usize>>)> {
+    let ask = |wide: bool| {
+        let probes: Vec<bitcoin::ScriptBuf> = x
+            .destinations
+            .trusted
+            .iter()
+            .chain(&y.destinations.trusted)
+            .flat_map(|t| match &t.matcher {
+                Matcher::Address { script_pubkey } => vec![bitcoin::ScriptBuf::from_bytes(script_pubkey.clone())],
+                Matcher::Descriptor { xpub, branches, gap } if *gap > 0 => {
+                    let last = gap.saturating_sub(1);
+                    let mut idx = if wide { vec![0, 1, 2, last] } else { vec![0] };
+                    idx.retain(|i| *i <= last);
+                    idx.sort_unstable();
+                    idx.dedup();
+                    branches
+                        .iter()
+                        .flat_map(|b| idx.iter().filter_map(move |i| descriptor_script(xpub, *b, *i)))
+                        .collect()
+                }
+                Matcher::Descriptor { .. } => vec![],
+            })
+            .collect();
+        let refs: Vec<&bitcoin::Script> = probes.iter().map(|s| s.as_script()).collect();
+        let first = |m: &Mandate| {
+            signer_core::wallet::match_trusted_outputs(probe_secp(), &m.destinations.trusted, &refs, 4_096)
+                .ok()
+                .map(|f| f.dest)
+        };
+        let (fx, fy) = (first(x)?, first(y)?);
+        Some((probes, fx, fy))
+    };
+    ask(true).or_else(|| ask(false))
+}
+
 fn check_compare_pair(a: &Mandate, b: &Mandate) {
     let ab = compare(a, b);
     let ba = compare(b, a);
@@ -360,36 +405,9 @@ fn check_compare_pair(a: &Mandate, b: &Mandate) {
         // entries that cover one script passed it. Here: for every script either list names — each address entry's
         // script and, of each descriptor branch, the addresses at indices 0, 1, 2 and the last one inside the gap
         // (issue #176: index 0 alone left every other index unprobed) — the first entry that covers it has the same
-        // label in both lists, or none in both. Asked of the core's own matcher, with a small derivation bound; a
-        // list too expensive for the bound is not probed.
-        let probes: Vec<bitcoin::ScriptBuf> = x
-            .destinations
-            .trusted
-            .iter()
-            .chain(&y.destinations.trusted)
-            .flat_map(|t| match &t.matcher {
-                Matcher::Address { script_pubkey } => vec![bitcoin::ScriptBuf::from_bytes(script_pubkey.clone())],
-                Matcher::Descriptor { xpub, branches, gap } if *gap > 0 => {
-                    let last = gap.saturating_sub(1);
-                    let mut idx = vec![0, 1, 2, last];
-                    idx.retain(|i| *i <= last);
-                    idx.sort_unstable();
-                    idx.dedup();
-                    branches
-                        .iter()
-                        .flat_map(|b| idx.iter().filter_map(move |i| descriptor_script(xpub, *b, *i)))
-                        .collect()
-                }
-                Matcher::Descriptor { .. } => vec![],
-            })
-            .collect();
-        let refs: Vec<&bitcoin::Script> = probes.iter().map(|s| s.as_script()).collect();
-        let first = |m: &Mandate| {
-            signer_core::wallet::match_trusted_outputs(probe_secp(), &m.destinations.trusted, &refs, 4_096)
-                .ok()
-                .map(|f| f.dest)
-        };
-        if let (Some(fx), Some(fy)) = (first(x), first(y)) {
+        // label in both lists, or none in both. Asked of the core's own matcher, with a small derivation bound
+        // (`trusted_order_probes`).
+        if let Some((probes, fx, fy)) = trusted_order_probes(x, y) {
             let (tx, ty) = (&x.destinations.trusted, &y.destinations.trusted);
             for ((ix, iy), script) in fx.iter().zip(&fy).zip(&probes) {
                 let (lx, ly) = (ix.map(|i| tx[i].label.as_str()), iy.map(|i| ty[i].label.as_str()));
