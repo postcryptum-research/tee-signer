@@ -114,7 +114,7 @@ scp ~/tee-owner/exchange/owner.pub ~/tee-owner/exchange/recovery.pub you@your-se
 
 **On a server that has no TPM** steps 3 and 4 create a wallet without a TPM binding. We recommend a wallet that is
 born with the TPM's chain index; a later `anchor` cannot add it. Whoever runs a wallet without a TPM binding does so
-at their own risk, and `init` says so when it creates one. On the builds published so far (`v0.1.0`, the build of 2026-12-27) this risk includes two gaps that are fixed in the source: root can have such a wallet sign on an older state without your approval ([#166](https://github.com/postcryptum-research/tee-signer/issues/166)), and a restart you approve can cost the whole balance ([#171](https://github.com/postcryptum-research/tee-signer/issues/171)).
+at their own risk, and `init` says so when it creates one. On `v0.1.0` and the build of 2026-12-27 this risk includes two gaps, both fixed in the build the project's node runs since 2027-01-01 (`21c11dca…`): root can have such a wallet sign on an older state without your approval ([#166](https://github.com/postcryptum-research/tee-signer/issues/166)), and a restart you approve can cost the whole balance ([#171](https://github.com/postcryptum-research/tee-signer/issues/171)).
 
 **3. The server: `init`.** What happens physically: the two public keys go into the enclave.
 Inside it, 256 bits of hardware randomness become a 24-word BIP39 mnemonic and a BIP32 master
@@ -410,7 +410,7 @@ the BTCPay container) and talking to `signerd` with the token. Then they can:
   budget, within minutes and never more than the windows that have passed — `monitor` reports the standing feed as `FEED_STALL`); an older state is a **rollback** — but restoring the
   sidecar's state file needs root on the server, not a BTCPay login, and the restart it needs
   leaves the enclave unarmed until your key says otherwise (scenario 3 of "What can an attacker
-  still steal?", also on the gaps without a TPM in the builds so far, #166 and #171).
+  still steal?", also on the gaps without a TPM in `v0.1.0` and the build of 2026-12-27, #166 and #171).
 
 What they cannot do: change the mandate (it needs your owner key's signature with the next
 nonce), unfreeze, rotate the owner, or get the seed out of a T2 enclave. What you do: on the server,
@@ -444,7 +444,7 @@ or use a voucher that you signed. They can pay an address of their own only if t
    same window again — a restart takes seconds. Assume root drains the hot wallet's balance, a
    window at a time — *that was the gap R7 closes.* Restoring an old state file needs a restart,
    and a restarted enclave judges and signs nothing until you approve that start with your key
-   (`arm`): root gets a silent enclave, not a drain, while you are away. **Without a TPM this does not hold on the builds published so far** (`v0.1.0`, the build of 2026-12-27; both gaps are fixed in the source and closed from the next build on). There root can create an empty wallet of their own in the restarted enclave, and that counts as your approval too ([#166](https://github.com/postcryptum-research/tee-signer/issues/166)): the window's budget of such a wallet can be spent again after every restart, without you. And a start you do approve can cost the whole balance, because the approved copy also accepts states that another start has sealed ([#171](https://github.com/postcryptum-research/tee-signer/issues/171)). With both fixes a limit stays. Your approval belongs to one running copy and does not end the
+   (`arm`): root gets a silent enclave, not a drain, while you are away. **Without a TPM this does not hold on `v0.1.0` and the build of 2026-12-27** (both gaps are closed in the build the project's node runs since 2027-01-01, `21c11dca…`). There root can create an empty wallet of their own in the restarted enclave, and that counts as your approval too ([#166](https://github.com/postcryptum-research/tee-signer/issues/166)): the window's budget of such a wallet can be spent again after every restart, without you. And a start you do approve can cost the whole balance, because the approved copy also accepts states that another start has sealed ([#171](https://github.com/postcryptum-research/tee-signer/issues/171)). With both fixes a limit stays. Your approval belongs to one running copy and does not end the
    approval of an earlier one, so every start you approve can leave one more copy signing, each with its own budget
    in every window, until the mandate expires, the machine is reset or you move the coins; a copy root keeps idle
    and feeds the blocks later can spend one budget for every window since the two parted, within minutes, before the
@@ -689,7 +689,7 @@ transactions that funded the customer's payment from the block explorer and atta
 itself and trusts none of it. The tool refuses here, in words, what the enclave would refuse: a payment that came
 from several addresses (that refund needs a voucher), a coin on the change branch, an amount above the voucher.
 
-**What the BTCPay plugin does with such a payout** (in the source; the test node still runs the build of 15 December).
+**What the BTCPay plugin does with such a payout** (the version 2 plugin; installed on the project's node on 2026-12-27, `deploy/README.md`).
 It asks the enclave plainly first, and only when the answer is `DEST_UNKNOWN` looks for what the payout can ride on:
 
 - *A voucher you gave it.* On the plugin's page (**tee-signer → Payouts to addresses that are not on the mandate's
@@ -1128,7 +1128,7 @@ the fixes are one round, R13 (`audit/REQ-r13-reaudit-*.md`). What you see:
   and is re-created at the migration.
 - **One thing stays, stated.** A fresh server process has no memory of a lineage: root can restart and install the kept
   keys-only blob into a new, unanchored wallet state. On the production (PAUSE) build that state signs nothing until you
-  `arm` it (on the builds so far root can get past this too, #166), and the tool refuses that `arm` on three distinct regressions —
+  `arm` it (on `v0.1.0` and the build of 2026-12-27 root can get past this too, #166), and the tool refuses that `arm` on three distinct regressions —
   operations, the TPM binding, the policy —
   unless you override explicitly (and logs that you did). The counter proof at install time that closes this
   mechanically is the next round (R14).
