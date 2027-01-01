@@ -1993,8 +1993,24 @@ mod tests {
         let note = withdrawn_build(&rec("4f3722033b6dc934bfa966e5ebd3cf62be6bae3c212f9ed698f1bc3ef26e6aef")).unwrap();
         assert!(note.contains("was withdrawn on 2026-12-30 for every wallet") && note.contains("#63"), "{note}");
         assert!(note.contains("list of withdrawn builds is of "), "{note}");
-        assert_eq!(withdrawn_build(&rec("c5329419be872709e64a37f71b12134eec3170265b08fc5946733838f003dfe2")), None);
+        assert_eq!(withdrawn_build(&rec("21c11dca98c2c47cf974fce5df2bb9546207647cb85b0aecb8b4982da2afe068")), None);
         assert_eq!(withdrawn_build(&rec("")), None, "a T0 record carries no measurement");
+        // the build of 2026-12-27 is withdrawn for a wallet without the chain index only: the record's kind decides
+        let r20 = "c5329419be872709e64a37f71b12134eec3170265b08fc5946733838f003dfe2";
+        let born = |chain: bool| -> WalletRecord {
+            let mut j = wallet_json(&throwaway_xpub(), &"02".repeat(33), &"00".repeat(32));
+            j["mrenclave"] = serde_json::json!(r20);
+            j["genesis"] = serde_json::json!({ "ak_pk": "", "nv_name": "", "counter_at_init": 1, "owner_read": 1 });
+            if chain {
+                j["genesis"]["chain"] =
+                    serde_json::json!({ "handle": "0x01800202", "k_pk": "", "birth_value": "", "name": "" });
+            }
+            serde_json::from_value(j).unwrap()
+        };
+        let note = withdrawn_build(&rec(r20)).unwrap();
+        assert!(note.contains("for wallets without the chain index") && note.contains("#171"), "{note}");
+        assert!(withdrawn_build(&born(false)).is_some(), "a wallet on the counter alone is named");
+        assert_eq!(withdrawn_build(&born(true)), None, "a wallet born with the chain index hears nothing");
     }
 
     /// Review of #142: an explorer that gives its tip and then fails on the addresses leaves a pass with a tip and

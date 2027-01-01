@@ -96,6 +96,12 @@ every change and goes on between full audits regardless. A **full audit** reads 
 
 **Found after `v0.1.0`.** Issue #63 (a TPM-bound wallet: the counter binds the count, not the blob) is open in the tag `v0.1.0`. It is fixed on `main` by R18 (`docs/ENCLAVE.md §4d`) and is not yet in a release; the row of the release that carries the fix will say so. For a wallet without a TPM, #163, #166 and #171 are open in it as well; their fix is in no release yet. It is in the build the project's node runs since 2027-01-01 (`21c11dca…`), and not in the build of 2026-12-27. The build to use until the next release is the one the [`README`](../README.md#status) names, with a wallet born with the TPM's chain index.
 
+**Builds that are not releases.** A build the project ran on its own node and has withdrawn stands here, so that the tool's list and this record name the same builds.
+
+| Build | MRENCLAVE | Withdrawn |
+|---|---|---|
+| `main` at `29113da`, on the project's signet node 2026-12-27 → 2027-01-01 (`docs/REPRODUCIBLE-BUILD.md`) | `c5329419be872709e64a37f71b12134eec3170265b08fc5946733838f003dfe2` | 2027-01-01, wallets without the chain index: root on the server can spend beyond the policy, through #63 with the TPM counter alone and through #163, #166 and #171 without a TPM |
+
 **The column "Withdrawn"** ([`PRODUCTION.md`](PRODUCTION.md), "The version a fix replaces"): the day, the wallets the entry is for (every wallet, or wallets without the chain index) and what is open in the build; "—" where a build is not withdrawn. `owner-cli` carries the same entries by measurement (`owner/owner-cli/src/withdrawn.rs`): `init` refuses such a build, `attest` and `monitor` name it. A test of `owner-cli` fails when the column and the tool's list differ.
 
 ## The names
