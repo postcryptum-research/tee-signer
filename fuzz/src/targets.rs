@@ -358,7 +358,8 @@ fn check_compare_pair(a: &Mandate, b: &Mandate) {
         // REQ-r22 (issue #159; the co-author's restatement in his review of the request): the property on the entry
         // that DECIDES. The loop above looks an entry up by its label, as `compare` once did, so a swap of two
         // entries that cover one script passed it. Here: for every script either list names — each address entry's
-        // script and the first address of each descriptor branch — the first entry that covers it has the same
+        // script and, of each descriptor branch, the addresses at indices 0, 1, 2 and the last one inside the gap
+        // (issue #176: index 0 alone left every other index unprobed) — the first entry that covers it has the same
         // label in both lists, or none in both. Asked of the core's own matcher, with a small derivation bound; a
         // list too expensive for the bound is not probed.
         let probes: Vec<bitcoin::ScriptBuf> = x
@@ -369,7 +370,15 @@ fn check_compare_pair(a: &Mandate, b: &Mandate) {
             .flat_map(|t| match &t.matcher {
                 Matcher::Address { script_pubkey } => vec![bitcoin::ScriptBuf::from_bytes(script_pubkey.clone())],
                 Matcher::Descriptor { xpub, branches, gap } if *gap > 0 => {
-                    branches.iter().filter_map(|b| descriptor_script(xpub, *b, 0)).collect()
+                    let last = gap.saturating_sub(1);
+                    let mut idx = vec![0, 1, 2, last];
+                    idx.retain(|i| *i <= last);
+                    idx.sort_unstable();
+                    idx.dedup();
+                    branches
+                        .iter()
+                        .flat_map(|b| idx.iter().filter_map(move |i| descriptor_script(xpub, *b, *i)))
+                        .collect()
                 }
                 Matcher::Descriptor { .. } => vec![],
             })
