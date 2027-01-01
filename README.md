@@ -104,7 +104,7 @@ no SGX hardware is needed:
 
 ```sh
 git clone https://github.com/postcryptum-research/tee-signer.git && cd tee-signer
-git checkout 29113da            # the source of the build the T2 node runs
+git checkout 68017c3            # the source of the build the T2 node runs
 SIGN=dev ENCLAVE_KEY=$PWD/out/dev-key.pem OUT=$PWD/out/build-1 docker/build-enclave.sh
 ```
 
@@ -112,7 +112,7 @@ The run ends with its verdict, and the `MRENCLAVE` line must equal the published
 
 ```
 build+gates: OK
-MRENCLAVE: c5329419be872709e64a37f71b12134eec3170265b08fc5946733838f003dfe2
+MRENCLAVE: 21c11dca98c2c47cf974fce5df2bb9546207647cb85b0aecb8b4982da2afe068
 ```
 
 The policy engine and its refusal vectors test on any machine with Rust:
@@ -131,7 +131,7 @@ on a cheap SGX1 box or on Azure DCsv3 with a YubiKey: the two worked setups in [
 |---|---|---|
 | The attacker logs in as BTCPay admin (the November 2026 attack, as reported) | the whole wallet is swept | at most the current window's budget; the merchant freezes |
 | A malicious plugin, or code execution inside the BTCPay container | same | same: the plugin can only *ask* the enclave |
-| Root on the server | same | **T2:** the seed stays out of reach. A rollback needs a restart, and a restarted enclave signs nothing until the owner arms it or the TPM proves the state is the latest; with the TPM's chain index (R18) only one copy of a state can sign, while a wallet on the counter alone keeps [issue #63](https://github.com/postcryptum-research/tee-signer/issues/63), and without a TPM root can get past the owner's approval today ([issue #166](https://github.com/postcryptum-research/tee-signer/issues/166)) and an approved signer accepts states that another start sealed ([issue #171](https://github.com/postcryptum-research/tee-signer/issues/171)), and every start the owner approves can leave an earlier approved copy signing beside the new one ([issue #141](https://github.com/postcryptum-research/tee-signer/issues/141)). **T1:** no better than today |
+| Root on the server | same | **T2:** the seed stays out of reach. A rollback needs a restart, and a restarted enclave signs nothing until the owner arms it or the TPM proves the state is the latest; with the TPM's chain index (R18) only one copy of a state can sign, while a wallet on the counter alone keeps [issue #63](https://github.com/postcryptum-research/tee-signer/issues/63), and without a TPM, on `v0.1.0` and the build of 2026-12-27, root can get past the owner's approval ([issue #166](https://github.com/postcryptum-research/tee-signer/issues/166)) and an approved signer accepts states that another start sealed ([issue #171](https://github.com/postcryptum-research/tee-signer/issues/171); both fixed in the build the project's node runs since 2027-01-01), and on any build every start the owner approves can leave an earlier approved copy signing beside the new one ([issue #141](https://github.com/postcryptum-research/tee-signer/issues/141)). **T1:** no better than today |
 | The owner's device is stolen | — | a loosening waits the timelock; the recovery key cancels it |
 | The server dies, the disk is lost | the seed is in a backup, or gone | the recovery blob restores into any BIP84 wallet |
 
@@ -165,15 +165,17 @@ R18 fixes it on `main`; no release carries the fix yet. `v0.1.0` was withdrawn o
 wallet in it ([why, and what to use instead](docs/RELEASES.md#the-record)). The trusted core of `v0.1.0` is on crates.io as
 [`tee-signer`](https://crates.io/crates/tee-signer); the library alone protects nothing.
 
-**The project's T2 node** runs, since 2026-12-27, the ceremony-signed build from `main` at `29113da` (R19 and R20),
-DCAP-attested. Its wallet is bound from birth to a vTPM monotonic counter and to a chain index beside it, under an
+**The project's T2 node** runs, since 2027-01-01, the ceremony-signed build from `main` at `68017c3` (R19, R20 and the
+fix round of 2026-12-30), DCAP-attested. Its wallet is bound from birth to a vTPM monotonic counter and to a chain index beside it, under an
 attestation key Microsoft's certificate chain vouches for, and is re-armed by them after an unattended restart. Its
 mandate is version 2: no `unlisted` budget; an address off the list is paid only as a return or by a voucher.
 
-`MRENCLAVE c5329419be872709e64a37f71b12134eec3170265b08fc5946733838f003dfe2`
+`MRENCLAVE 21c11dca98c2c47cf974fce5df2bb9546207647cb85b0aecb8b4982da2afe068`
 
 That build is later than the release `v0.1.0`: it carries the fixes of the full audit (R17), R18, the curve stack of
-R19 (which replaces the dependency of the timing advisory, issue #76) and the second version of the mandate (R20).
+R19 (which replaces the dependency of the timing advisory, issue #76), the second version of the mandate (R20) and the
+fixes of the findings of 2026-12-30 (REQ-r22 and REQ-r23: issues #159, #163, #164, #165, #166 and #171). `v0.1.0` and
+the build the node ran from 2026-12-27 to 2027-01-01 (`c5329419…`) do not have those fixes.
 The same measurement is built on a GitHub runner by the `enclave-measure` workflow, on a machine that is neither the
 project's nor a developer's. Open on it and current work: with the owner key and root on the server, or the owner key
 on a signer that stood still for a timelock, neither the window caps nor the timelock hold (issue #122; the text says

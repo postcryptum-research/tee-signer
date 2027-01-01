@@ -177,13 +177,13 @@ the record run above is the one to read for control flow and memory access.
 
 `records/<first 8 hex digits of MRENCLAVE>/` holds, per measured binary: `ct-check.log` (the run), `overflow-sites.txt`,
 `raw.txt` (the tool's output and the script per function), and `BUILD` (the full MRENCLAVE, the commit and the
-runner's run with the same measurement). The node runs `c5329419` (R19 and R20) since 2026-12-27; its record is one complete run of the same script
+runner's run with the same measurement). The node ran `c5329419` (R19 and R20) from 2026-12-27 to 2027-01-01. Since 2027-01-01 it runs `21c11dca` (the fix round of 2026-12-30 on top of R19 and R20), and no record was made for that binary: the records remain those of `c5329419` and earlier. What was checked for it is the lock files alone: `git diff 29113da 68017c3 -- core/Cargo.lock enclave/rcore/Cargo.lock` is empty, so every dependency is at the same version in the two commits; the object code of `21c11dca` was not run through the script and not compared with `c5329419`'s. The record of `c5329419` is one complete run of the same script
 (2026-12-27 19:48Z to 2026-12-28 05:04Z), function by function only: the whole-operation scripts and the multiplication
 pass below are tied to `b4a68619`'s addresses and were not repeated on it. What ties the two builds instead is `compare-builds.py` (this directory): it compares the instructions of the checked crates' functions, and of any function named after them, between two `enclave.so`, with addresses normalised; its output for the two builds is `records/c5329419/compare-builds.txt`, the command in `BUILD`. The two earlier records are one complete run each of the script as committed
 (2026-12-17 21:26Z to 2026-12-18 06:54Z, limits 900 s and 6000 s); the earlier logs, made while the script was
 still changing and patched by partial reruns, are in the branch's history only.
 
-| | `7aab5535` (R18, on the node until 2026-12-27) | `b4a68619` (R19, never on the node) | `c5329419` (R19 and R20, on the node since 2026-12-27) |
+| | `7aab5535` (R18, on the node until 2026-12-27) | `b4a68619` (R19, never on the node) | `c5329419` (R19 and R20, on the node 2026-12-27 → 2027-01-01) |
 |---|---|---|---|
 | addresses checked | 43 | 63 | 63 |
 | `secure` | 43 | 50 | 50 |
