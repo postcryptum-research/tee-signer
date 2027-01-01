@@ -1993,7 +1993,7 @@ mod tests {
         let note = withdrawn_build(&rec("4f3722033b6dc934bfa966e5ebd3cf62be6bae3c212f9ed698f1bc3ef26e6aef")).unwrap();
         assert!(note.contains("was withdrawn on 2026-12-30 for every wallet") && note.contains("#63"), "{note}");
         assert!(note.contains("list of withdrawn builds is of "), "{note}");
-        assert_eq!(withdrawn_build(&rec("c5329419be872709e64a37f71b12134eec3170265b08fc5946733838f003dfe2")), None);
+        assert_eq!(withdrawn_build(&rec("21c11dca98c2c47cf974fce5df2bb9546207647cb85b0aecb8b4982da2afe068")), None);
         assert_eq!(withdrawn_build(&rec("")), None, "a T0 record carries no measurement");
     }
 
