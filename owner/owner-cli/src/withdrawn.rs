@@ -54,7 +54,7 @@ pub const LIST: &[Withdrawn] = &[Withdrawn {
     mrenclave: "c5329419be872709e64a37f71b12134eec3170265b08fc5946733838f003dfe2",
     date: "2027-01-01",
     scope: Scope::WithoutChainIndex,
-    reason: "root on the server can spend beyond the policy, through #163, #166 and #171",
+    reason: "root on the server can spend beyond the policy, through #63 with the TPM counter alone and through #163, #166 and #171 without a TPM",
 }];
 
 /// The entry that concerns a wallet of this kind in this build, if any.
@@ -155,7 +155,8 @@ mod tests {
     fn the_build_of_27_december_is_refused_without_the_chain_index_only() {
         let e = refuse_init(R20, false).unwrap_err().to_string();
         assert!(e.starts_with("REFUSED: WITHDRAWN_BUILD"), "{e}");
-        assert!(e.contains(R20) && e.contains("wallets without the chain index") && e.contains("#171"), "{e}");
+        assert!(e.contains(R20) && e.contains("wallets without the chain index"), "{e}");
+        assert!(e.contains("#63 with the TPM counter alone") && e.contains("#171 without a TPM"), "{e}");
         assert!(refuse_init(R20, true).is_ok());
         assert!(attest_line(R20, false).starts_with("WITHDRAWN_BUILD: "));
         let l = attest_line(R20, true);

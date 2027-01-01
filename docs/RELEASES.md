@@ -100,7 +100,7 @@ every change and goes on between full audits regardless. A **full audit** reads 
 
 | Build | MRENCLAVE | Withdrawn |
 |---|---|---|
-| `main` at `29113da`, on the project's signet node 2026-12-27 → 2027-01-01 (`docs/REPRODUCIBLE-BUILD.md`) | `c5329419be872709e64a37f71b12134eec3170265b08fc5946733838f003dfe2` | 2027-01-01, wallets without the chain index: root on the server can spend beyond the policy, through #163, #166 and #171 |
+| `main` at `29113da`, on the project's signet node 2026-12-27 → 2027-01-01 (`docs/REPRODUCIBLE-BUILD.md`) | `c5329419be872709e64a37f71b12134eec3170265b08fc5946733838f003dfe2` | 2027-01-01, wallets without the chain index: root on the server can spend beyond the policy, through #63 with the TPM counter alone and through #163, #166 and #171 without a TPM |
 
 **The column "Withdrawn"** ([`PRODUCTION.md`](PRODUCTION.md), "The version a fix replaces"): the day, the wallets the entry is for (every wallet, or wallets without the chain index) and what is open in the build; "—" where a build is not withdrawn. `owner-cli` carries the same entries by measurement (`owner/owner-cli/src/withdrawn.rs`): `init` refuses such a build, `attest` and `monitor` name it. A test of `owner-cli` fails when the column and the tool's list differ.
 
