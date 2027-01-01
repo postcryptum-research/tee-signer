@@ -144,7 +144,7 @@ relies on, the first two are developer and audit tooling:
   the last link (the status itself is signed by the identity key; the owner's tool refuses one that is not). The
   nonce is consumed; a successful `Arm` ratchets the session mark to the armed blob's sequence, so
   an armed process can never be handed a blob older than the one it was armed on. Nobody has to be
-  awake: a rollback at night yields an enclave that is up and silent. (Without a TPM this holds from the build with REQ-r23 on. Before it the arm is bound to the operation count and the TPM, not to the wallet, so an `INIT` of any other wallet arms the load too, #166, and an approved load takes states that another load sealed, #171. `v0.1.0` and the build of 2026-12-27 do not have the fix.)
+  awake: a rollback at night yields an enclave that is up and silent. (Without a TPM this holds from the build with REQ-r23 on, `21c11dca…`, which the project's node runs since 2027-01-01. Before it the arm is bound to the operation count and the TPM, not to the wallet, so an `INIT` of any other wallet arms the load too, #166, and an approved load takes states that another load sealed, #171. `v0.1.0` and the build of 2026-12-27 do not have the fix.)
   Owner messages other than
   `Arm` are accepted while unarmed (a cancel or a tightening must not need an extra signature in
   an emergency; a loosening still waits its timelock, a freeze persists into the armed state).
