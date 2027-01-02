@@ -89,7 +89,7 @@ or use a voucher that you signed. They can pay an address of their own only if t
    and feeds the blocks later can spend one budget for every window since the two parted, within minutes, before the
    first alarm; a freeze or a tightening reaches only the copy root passes it to (#141; a wallet born with the TPM's
    chain index does not have this). What remains, per start you approve after a rollback you did not notice: one
-   window's budget for every window begun since the copy was made, and at least one (root can feed
+   window's budget for every window begun since the copy and the state it replaces parted, and at least one (root can feed
    the blocks that already exist one window at a time, #138) — `arm` refuses when
    the enclave remembers fewer operations than you last saw, unless you override it in writing.
    **With a TPM** (R9) the TPM's monotonic counter stands in for your approval: a restarted enclave

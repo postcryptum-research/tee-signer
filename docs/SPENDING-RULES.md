@@ -196,7 +196,7 @@ While the chain view is not frozen, a changed checkpoint has to be a header the 
 
 **(A)** marks what rests on one assumption: the host always presents the newest sealed state and runs no second armed copy. A wallet born with the TPM's chain index enforces this itself, until the owner approves an older state with an `Anchor`. Any other wallet does not. Without the assumption:
 
-- an older state the owner approves brings one budget for every window begun since ([#138](https://github.com/postcryptum-research/tee-signer/issues/138))
+- an older state the owner approves brings one budget for every window begun since it and the state it replaces parted ([#138](https://github.com/postcryptum-research/tee-signer/issues/138))
 - an earlier approved copy keeps budgets of its own ([#141](https://github.com/postcryptum-research/tee-signer/issues/141))
 - without a TPM, on `v0.1.0` and the build of 2026-12-27, both cost more, up to the whole balance, because an approved load also takes states that another start has sealed [D7]
 - on a wallet bound to the TPM's counter alone, root can start several copies from one state, each with budgets of its own, and needs no approval ([#63](https://github.com/postcryptum-research/tee-signer/issues/63))

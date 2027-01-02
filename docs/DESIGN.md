@@ -110,7 +110,7 @@ the hot wallet's balance (`THREAT-MODEL.md §5`). Three layers; the third is wha
 relies on, the first two are developer and audit tooling:
 
 - **Detection** (always on): the receipt sequence inside the blob; the owner's monitor sees `seq`
-  go backwards. Bound without the next layer: one window's budget for every window begun since the copy was made, and at least one, per rollback (the headers that already exist can be fed one window at a time, #138).
+  go backwards. Bound without the next layer: one window's budget for every window begun since the copy and the state it replaces parted, and at least one, per rollback (the headers that already exist can be fed one window at a time, #138).
 - **Prevention as a liveness pause** (`freshness.required = true` in the mandate): a **freshness
   witness** — the owner's monitor, off the box, holding a low-privilege P-256 key — periodically
   signs a token `{tip_hash, tip_height, last_seen_seq, nonce}`. The enclave signs a transaction
@@ -153,7 +153,7 @@ relies on, the first two are developer and audit tooling:
   explicit override. The approval belongs to one running enclave and has no end of its own: on a wallet without a
   TPM, an earlier approved enclave that root left running keeps signing beside the newly approved one, each with
   its own window and budget (#141); the chain index of R18 is what leaves one of them. Residual, per start the owner approves over a rollback they did not notice: one window's
-  budget for every window begun since the copy was made, and at least one (#138: the approval compares
+  budget for every window begun since the copy and the state it replaces parted, and at least one (#138: the approval compares
   counts, not the block height, and the existing headers can then be fed one window at a time). Opt-out only at build time (`AUTO_ARM=1`: the pause compiled out, its own
   MRENCLAVE, `auto_arm` in the card and status, never ceremony-signed); never a runtime switch.
   The chain-anchored budget (a control coin every signed transaction spends and recreates, so a
