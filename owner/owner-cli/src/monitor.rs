@@ -72,6 +72,9 @@ struct Hwm {
     /// Issue #124: consecutive passes without an attested status.
     #[serde(default)]
     silent_passes: u32,
+    /// Issue #187: consecutive passes in which a bound, armed signer's last TPM-gated call was not fresh.
+    #[serde(default)]
+    stale_passes: u32,
     /// Verified receipt txids seen so far (display order), so a receipt line that vanishes from
     /// the host's log is itself visible as a regression.
     #[serde(default)]
@@ -176,6 +179,9 @@ fn mandate_end(tip_height: u32, not_after_height: u32, margin: u32) -> Option<(&
         )
     })
 }
+
+/// Issue #187 (seen in the fork drill of 2027-01-02): what the pair `boot_armed` true, `tpm_last_fresh` false means.
+const TPM_NOT_FRESH_TEXT: &str = "the signer is armed from its last start, but its last call that needed the TPM's proof was refused. Four readings: another copy of the state is running and has moved the TPM (look for a second signer process or container on the server); the state file was replaced by an older one; a state was written and the TPM's update after it failed; or one TPM read failed or gave no proof, which clears at the next block. The daemon's log names the refusal (STATE_STALE, STATE_ROLLBACK, TPM_REQUIRED, TPM_PARSE, TPM_NONCE) and tells them apart. Find out which before any `anchor`: an `anchor` makes the state this signer holds the current one";
 
 fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
@@ -1177,6 +1183,37 @@ pub fn pass(sd: &Signerd, cfg: &Cfg) -> Result<i32> {
                 codes.push("NOT_ARMED".into());
                 notes.push(not_armed_text(&st).into());
             }
+            // #187: bound and armed, and the last call that needed the TPM's proof was refused. The refusal is per
+            // call, so `boot_armed` stays true from the earlier start. Between two blocks nothing asks the enclave
+            // for a proof (the daemon's feed returns before any call while the node's tip is not above the enclave's
+            // best), so the flag keeps the verdict of one call and passes alone measure time. A pass counts only when
+            // a block is waiting — the enclave's best is below the tip this monitor read itself — because then the
+            // feed has asked since and was refused again. `stall_after` such passes in a row are an alarm; anything
+            // less, and every pass without a tip of the monitor's own, is a warning.
+            if st["tpm_bound"].as_bool() == Some(true)
+                && st["boot_armed"].as_bool() == Some(true)
+                && st["tpm_last_fresh"].as_bool() == Some(false)
+            {
+                codes.push("TPM_NOT_FRESH".into());
+                if enclave_best < tip_height {
+                    hwm.stale_passes = hwm.stale_passes.saturating_add(1);
+                    notes.push(format!(
+                        "{TPM_NOT_FRESH_TEXT}; the enclave's best {enclave_best} is below the chain tip {tip_height}, so the feed has asked since and was refused: {} consecutive passes",
+                        hwm.stale_passes
+                    ));
+                } else {
+                    notes.push(format!(
+                        "{TPM_NOT_FRESH_TEXT}; no block is waiting (enclave best {enclave_best}, chain tip {tip_height}), so nothing has asked the enclave again: a warning until one does"
+                    ));
+                }
+                if hwm.stale_passes >= cfg.stall_after {
+                    alarm = true;
+                } else {
+                    warn = true;
+                }
+            } else {
+                hwm.stale_passes = 0;
+            }
             // the mandate file this monitor judges by (caps, the end of the mandate) against the one in force
             match (to_mandate(&m), st["mandate_hash"].as_str()) {
                 (Ok(file), Some(attested)) if st["installed"].as_bool() == Some(true) => {
@@ -2102,6 +2139,104 @@ mod tests {
         assert!(!j.contains("POLICY_DIFFERS"), "{j}");
         assert_eq!(count(&calls, "POST /v1/freeze"), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #187: a bound, armed signer whose last TPM-gated call was not fresh (another copy moved the index, an older
+    /// state file, a failed TPM write, one failed read) is said at the first pass. It is an alarm only when it stays
+    /// while a block is waiting (the enclave's best below the monitor's own tip): passes between two blocks measure
+    /// time, not a repeated refusal, and stay a warning. A fresh pass starts the count again; an unbound wallet or
+    /// an unarmed signer does not raise it.
+    #[test]
+    fn an_armed_signer_whose_tpm_proof_is_not_fresh_is_said_and_then_an_alarm() {
+        use crate::reaudit_r13 as r13;
+        let (sk, _, _) = r13::identity();
+        let status = |bound: bool, armed: bool, fresh: bool| {
+            let mut r = r13::attested(INSTALLED, false, 1, 0, 1, true);
+            r.tpm_bound = bound;
+            r.boot_armed = armed;
+            r.tpm_last_fresh = fresh;
+            r.policy_digest = signer_core::state::policy_digest_parts(
+                &r.mandate_hash,
+                false,
+                None,
+                None,
+                &r13::OWNER,
+                &r13::RECOVERY,
+                bound,
+            );
+            r.attest_sig = signer_core::sign::sign_digest_secp(&Secp256k1::new(), &sk, &r.attest_digest());
+            r13::daemon_json(&r, "", false)
+        };
+        const BEST: u32 = 120; // the fixture's attested best height
+                               // one monitor (one journal, one high-water mark) over a sequence of (bound, armed, fresh, the explorer's tip)
+        let run = |name: &str, seq: &[(bool, bool, bool, u32)]| -> (Vec<i32>, String) {
+            let (dir, mut cfg) = monitored(name, "http://unused", &[], false);
+            let rec = dir.join("wallet.json");
+            let mut w: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&rec).unwrap()).unwrap();
+            w["policy"]["tpm_bound"] = seq[0].0.into();
+            std::fs::write(&rec, w.to_string()).unwrap();
+            let mut exits = Vec::new();
+            for (bound, armed, fresh, tip) in seq {
+                let (url, _) = fake_signerd_full(
+                    serde_json::json!([]),
+                    status(*bound, *armed, *fresh),
+                    Some(*tip),
+                    Box::new(|| {}),
+                );
+                cfg.esplora = url.clone();
+                let sd = Signerd { url, token: "t".into(), record: None, offline: None, out: None };
+                exits.push(pass(&sd, &cfg).unwrap());
+            }
+            let j = std::fs::read_to_string(dir.join("monitor.jsonl")).unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+            (exits, j)
+        };
+        let behind = BEST.checked_add(1).unwrap();
+        // stays while a block is waiting: warning, warning, alarm (stall_after = 3) — the fork drill's picture
+        let (codes, j) = run(
+            "tpm-not-fresh",
+            &[(true, true, false, behind), (true, true, false, behind), (true, true, false, behind)],
+        );
+        assert_eq!(codes, vec![1, 1, 2], "{j}");
+        assert_eq!(j.matches("\"TPM_NOT_FRESH\"").count(), 3, "{j}");
+        assert!(j.contains("another copy of the state is running") && j.contains("3 consecutive passes"), "{j}");
+        // the other side: no block between the passes (best equal to the tip) — however many, a warning
+        let (codes, j) = run("tpm-not-fresh-no-block", &[(true, true, false, BEST); 5]);
+        assert_eq!(codes, vec![1; 5], "{j}");
+        assert_eq!(j.matches("\"TPM_NOT_FRESH\"").count(), 5, "{j}");
+        assert!(j.contains("no block is waiting") && !j.contains("consecutive passes"), "{j}");
+        // quiet passes do not count towards the alarm: three of them, then a block — the first counted pass
+        let (codes, j) = run(
+            "tpm-not-fresh-then-block",
+            &[
+                (true, true, false, BEST),
+                (true, true, false, BEST),
+                (true, true, false, BEST),
+                (true, true, false, behind),
+            ],
+        );
+        assert_eq!(codes, vec![1, 1, 1, 1], "{j}");
+        assert!(j.lines().nth(3).unwrap().contains("refused: 1 consecutive passes"), "{j}");
+        // a fresh pass between starts the count again
+        let (codes, j) = run(
+            "tpm-not-fresh-reset",
+            &[
+                (true, true, false, behind),
+                (true, true, false, behind),
+                (true, true, true, behind),
+                (true, true, false, behind),
+            ],
+        );
+        // (the fixture's pass warns for reasons of its own, so the exit stays 1: the journal's lines are what is read)
+        assert_eq!(codes, vec![1, 1, 1, 1], "{j}");
+        let lines: Vec<&str> = j.lines().collect();
+        assert!(!lines[2].contains("TPM_NOT_FRESH"), "{j}");
+        assert!(lines[3].contains("TPM_NOT_FRESH") && lines[3].contains("refused: 1 consecutive passes"), "{j}");
+        // no TPM binding, or a signer that is not armed (its own finding): not this one
+        let (_, j) = run("tpm-not-fresh-unbound", &[(false, true, false, behind)]);
+        assert!(!j.contains("TPM_NOT_FRESH"), "{j}");
+        let (_, j) = run("tpm-not-fresh-unarmed", &[(true, false, false, behind)]);
+        assert!(!j.contains("TPM_NOT_FRESH") && j.contains("NOT_ARMED"), "{j}");
     }
 
     /// #146: the status attests fewer signings than a receipt the same enclave signed. The record holds no counts
