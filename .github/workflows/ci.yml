@@ -16,6 +16,7 @@ jobs:
   core:
     name: signer-core (no_std, host tests)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30 # issue #181: a hung step ends here, not at the default 360 minutes
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy,rustfmt && rustup default "$RUST_TOOLCHAIN"
@@ -32,6 +33,7 @@ jobs:
   packaging:
     name: pointer packages (they hold names and do nothing)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30 # issue #181: a hung step ends here, not at the default 360 minutes
     steps:
       - uses: actions/checkout@v4
       - run: packaging/check.sh
@@ -39,6 +41,7 @@ jobs:
   release-tag:
     name: release tag (the declared tag, checked; placed by release.yml on the merge)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30 # issue #181: a hung step ends here, not at the default 360 minutes
     steps:
       - uses: actions/checkout@v4
         with:
@@ -50,6 +53,7 @@ jobs:
   fuzz-run:
     name: fuzz/run.sh keeps to the build box's resources (check before the start, watch during the run)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30 # issue #181: a hung step ends here, not at the default 360 minutes
     steps:
       - uses: actions/checkout@v4
       - run: scripts/fuzz-run-test.sh
@@ -57,6 +61,7 @@ jobs:
   c-surface:
     name: C surface (two files, no text formatting; the quote helper under the analyzers and sanitizers)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30 # issue #181: a hung step ends here, not at the default 360 minutes
     steps:
       - uses: actions/checkout@v4
       # #57: the gate's own cases first — it must refuse each defect it exists for — then the tree
@@ -68,6 +73,7 @@ jobs:
   rcore-nosgx:
     name: rcore (nosgx replay tests)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30 # issue #181: a hung step ends here, not at the default 360 minutes
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy,rustfmt && rustup default "$RUST_TOOLCHAIN"
@@ -80,6 +86,7 @@ jobs:
   signerd-nosgx:
     name: signerd (nosgx)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30 # issue #181: a hung step ends here, not at the default 360 minutes
     steps:
       - uses: actions/checkout@v4
       # libtss2-dev: the `tss` transport is linted too (rule 9 covers every line of the crate); the tests run without it
@@ -92,6 +99,7 @@ jobs:
   owner-cli:
     name: owner-cli
     runs-on: ubuntu-24.04
+    timeout-minutes: 30 # issue #181: a hung step ends here, not at the default 360 minutes
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libtss2-dev libpcsclite-dev clang pkg-config
@@ -103,6 +111,7 @@ jobs:
   fuzz-replay:
     name: fuzz replay (corpus + regressions on stable, REQ-r10)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30 # issue #181: a hung step ends here, not at the default 360 minutes
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy,rustfmt && rustup default "$RUST_TOOLCHAIN"
@@ -113,6 +122,7 @@ jobs:
   plugin-checks:
     name: BTCPay plugin (pure checks)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30 # issue #181: a hung step ends here, not at the default 360 minutes
     steps:
       - uses: actions/checkout@v4
       # the plugin's checks on the daemon's URL and on the xpub guard, without BTCPay Server (the re-audit of 2026-12-06, F5 and F10)
